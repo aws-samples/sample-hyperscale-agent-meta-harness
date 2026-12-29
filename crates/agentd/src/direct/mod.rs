@@ -134,7 +134,9 @@ use creds_fn::CredsFn;
 use harness_core::engine_profile::{
     fixtures_dir, hidden_paths_union, load_profile, load_profiles, resolve_launch,
 };
-use harness_protocol::api::internal::{ProcessCredentials, TurnCompleteRequest};
+use harness_protocol::api::internal::{
+    ProcessCredentials, ReportCompleteRequest, TurnCompleteRequest,
+};
 use harness_protocol::api::v1::StartDirectRunRequest;
 use harness_protocol::bundle_header::{self, HEADER_BYTES_MAX};
 use harness_protocol::common::{Engine, Transport};
@@ -5642,12 +5644,7 @@ async fn finish(
     let run = req.run_id.as_str();
     // Nothing the engine said may carry the session's secrets out: the invocation's and every one a refresh minted since (the set the
     // credential store grew for the whole run), read at each redaction.
-    let HookEnv {
-        rec,
-        agent_data,
-        secrets,
-        ..
-    } = hook_env;
+    let HookEnv { rec, secrets, .. } = hook_env;
     let mut classified = end::classify_end(&mut end, st.exit_note.as_deref(), run, secrets);
     let mut errors: Vec<String> = Vec::new();
     // The engine is gone and nothing writes the tree any more: the modules stop what ran for it, whatever the ending was.
@@ -5736,7 +5733,7 @@ async fn finish(
     // The flow the run declared: a fact read from the commits, never a part of the classification.
     summary.flow = done.flow;
     // Issue 1148: the files the end commit left out, a fact the harness recorded; run-session names them in `run.completed`.
-    summary.left_out = done.left_out;
+    summary.left_out = done.left_out.take();
     // Issue 1240: the self-check did not run before the time limit; run-session names it in `run.completed`.
     summary.self_check_not_run = self_check_not_run;
     // The modules add their members to the summary; it is checked and written after.
@@ -5763,41 +5760,26 @@ async fn finish(
     )
     .await;
 
-    let reported = report_step(
+    let ends_first = end::turn_ends_first(
         session,
-        &classified,
-        done.conflict,
-        &git,
-        done.bundle_file.as_deref(),
-        received,
+        classified.outcome,
+        Work::of(&git, &done).as_ref(),
+        &done.pins,
+        time_left(req, received),
     )
     .await;
-    done.pins.test_report = reported.pin;
-    if let Some(object) = reported.conflict {
-        // The report module already recorded the one conflict event. Make the refused create-only write the hard final result,
-        // without rewriting the summary that was made durable before the report step. The classification detail is the final
-        // error's single source for this conflict; bundle and summary upload errors keep their existing composition.
-        classified = classify::upload_conflict(object);
-    }
-    // Issue 1406: nothing of the end reads the bundle on the checkout's mount after the report step; it is in the bucket or not, and the
-    // copy of the end holds the work either way.
-    if let Some(file) = done
-        .bundle_file
-        .filter(|f| *f != end_file(agent_data, "bundle"))
-        && let Err(e) = std::fs::remove_file(&file)
-    {
-        app.log.line(&format!(
-            "direct turn bundle on the checkout's mount not removed: {}: {e}",
-            file.display()
-        ));
-    }
-    // The proxy and the container runtime stop once the engine is gone, the tree is delivered and the report step is over; best effort,
-    // bounded by their launchers.
-    if let Some(p) = st.proxy.take() {
-        p.stop().await;
-    }
-    if let Some(c) = st.containers.take() {
-        c.stop().await;
+    let mut owed = false;
+    if !ends_first {
+        let reported = report_and_stop(session, &mut st, &classified, &git, &done, received, false);
+        let reported = reported.await;
+        owed = reported.owed;
+        done.pins.test_report = reported.pin;
+        if let Some(object) = reported.conflict {
+            // The report module already recorded the one conflict event. Make the refused create-only write the hard final result,
+            // without rewriting the summary that was made durable before the report step. The classification detail is the final
+            // error's single source for this conflict; bundle and summary upload errors keep their existing composition.
+            classified = classify::upload_conflict(object);
+        }
     }
 
     // 6. turn.ended, then the final flush
@@ -5812,15 +5794,17 @@ async fn finish(
     if let Some(late) = end.late_answers.as_mut() {
         late.drain();
     }
-    let _pending = flusher.stop().await;
-    // Issue 1335: no beat is left to carry a figure: the live usage source goes with the turn.
+    // Issue 1527: with the report still to run, the flusher goes on with the heartbeats and the report's events.
+    let reporting = if ends_first {
+        flusher.flush().await;
+        Some(flusher)
+    } else {
+        flusher.stop().await;
+        note_cancel_read(session);
+        None
+    };
+    // Issue 1335: the turn's use is final: the live usage source goes with the turn.
     rec.stop_live_usage();
-    // The first read of the user's cancel, noted at this fixed place of the log: what the driver held the run for at
-    // that read, and when. A read can come at any moment of a run; its line stands here so that the log's order is the same
-    // from run to run. It is a note: nothing reads it.
-    if let Some(read) = hook_env.controls.cancel_read() {
-        app.log.line(&read.line());
-    }
     app.log.line(&format!(
         "direct turn ended: run={run} outcome={} label={:?}",
         classified.outcome.as_str(),
@@ -5837,7 +5821,29 @@ async fn finish(
         &git,
         compose_error(&classified, &done.upload_error, &errors, secrets),
     );
-    end::complete_turn(session, sink, &resp, &classified, reported.owed, done.pins).await;
+    let pins = std::mem::take(&mut done.pins);
+    let complete = end::turn_complete(session, &resp, &classified, owed, pins, ends_first).await;
+    let told = end::tell(app, "turn-complete", || sink.turn_complete(&complete)).await;
+    if let Some(flusher) = reporting {
+        let reported = report_and_stop(session, &mut st, &classified, &git, &done, received, true);
+        let reported = reported.await;
+        if let Some(late) = end.late_answers.as_mut() {
+            late.drain();
+        }
+        flusher.stop().await;
+        note_cancel_read(session);
+        if !told {
+            end::tell(app, "turn-complete", || sink.turn_complete(&complete)).await;
+        }
+        // The label was said: a foreign object that came since drops the report and changes nothing else.
+        let word = ReportCompleteRequest {
+            run_id: req.run_id.clone(),
+            agent_id: DIRECT_AGENT_ID.to_string(),
+            turn: req.turn,
+            report: reported.pin.filter(|_| reported.conflict.is_none()),
+        };
+        end::tell(app, "report-complete", || sink.report_complete(&word)).await;
+    }
 
     // 8. result.json, by rename
     let path = turn_result_path(&app.cfg.data_root, run, DIRECT_AGENT_ID, req.turn);
@@ -6051,6 +6057,73 @@ fn settle_label(
     classified
 }
 
+/// The stored work a report is made of.
+struct Work<'a> {
+    head: &'a str,
+    uri: &'a str,
+    bundle: &'a Path,
+}
+
+impl<'a> Work<'a> {
+    /// `None` without a delivered head, and after a conflict: the run already ends `stopped_other` and a failed replacement may have left a
+    /// foreign bundle or summary under the key.
+    fn of(git: &'a DirectGit, done: &'a Delivered) -> Option<Self> {
+        done.conflict.is_none().then_some(())?;
+        Some(Self {
+            head: git.head_sha.as_deref()?,
+            uri: git.bundle_uri.as_deref()?,
+            bundle: done.bundle_file.as_deref()?,
+        })
+    }
+}
+
+/// What is left before the session's deadline.
+fn time_left(req: &DirectInvocationRequest, received: Instant) -> Duration {
+    Duration::from_secs(u64::from(req.timeout_s)).saturating_sub(received.elapsed())
+}
+
+/// The first read of the user's cancel, noted at a fixed place of the log, after the flusher's last post: what the driver held the run for
+/// at that read, and when. A read can come at any moment of a run; its line stands here so that the log's order is the same from run to run. It
+/// is a note: nothing reads it.
+fn note_cancel_read(Session { app, hook_env, .. }: Session<'_>) {
+    if let Some(read) = hook_env.controls.cancel_read() {
+        app.log.line(&read.line());
+    }
+}
+
+/// The modules' report step and the stop of what ran for it; `after_the_turn` (issue 1527): the turn was reported complete before it.
+async fn report_and_stop(
+    session @ Session { app, hook_env, .. }: Session<'_>,
+    st: &mut State,
+    classified: &Classified,
+    git: &DirectGit,
+    done: &Delivered,
+    received: Instant,
+    after_the_turn: bool,
+) -> hooks::ReportOutcome {
+    let reported = report_step(session, classified, git, done, received, after_the_turn).await;
+    // Issue 1406: nothing of the end reads the bundle on the checkout's mount after the report step; it is in the bucket or not, and the
+    // copy of the end holds the work either way.
+    if let Some(file) = &done.bundle_file
+        && *file != end_file(&hook_env.agent_data, "bundle")
+        && let Err(e) = std::fs::remove_file(file)
+    {
+        app.log.line(&format!(
+            "direct turn bundle on the checkout's mount not removed: {}: {e}",
+            file.display()
+        ));
+    }
+    // The proxy and the container runtime stop once the engine is gone, the tree is delivered and the report step is over; best effort,
+    // bounded by their launchers.
+    if let Some(p) = st.proxy.take() {
+        p.stop().await;
+    }
+    if let Some(c) = st.containers.take() {
+        c.stop().await;
+    }
+    reported
+}
+
 /// The modules' report step; what it left for the end.
 async fn report_step(
     Session {
@@ -6060,11 +6133,12 @@ async fn report_step(
         hook_env,
     }: Session<'_>,
     classified: &Classified,
-    conflict: Option<&'static str>,
     git: &DirectGit,
-    bundle_file: Option<&Path>,
+    done: &Delivered,
     received: Instant,
+    after_the_turn: bool,
 ) -> hooks::ReportOutcome {
+    let conflict = done.conflict;
     // The modules' report step: the head is delivered (committed, bundled, uploaded) and `summary.json` is in the bucket, so the
     // pre-report label and the head are durable whatever happens next. The package proxy and the container runtime still run and the
     // flusher goes on with the heartbeat, so a module can work on the head for a while (the clean-checkout test report). Bounded by
@@ -6075,27 +6149,23 @@ async fn report_step(
         app.log
             .line("direct turn report step skipped: an object of the run already existed");
     } else if report_step_applies(classified.outcome)
-        && let (Some(head), Some(uri), Some(bundle)) = (
-            git.head_sha.as_deref(),
-            git.bundle_uri.as_deref(),
-            bundle_file,
-        )
+        && let Some(work) = Work::of(git, done)
     {
-        let time_left =
-            Duration::from_secs(u64::from(req.timeout_s)).saturating_sub(received.elapsed());
         // Issue 1339: the invocation said the run has time for one more session after this one (`slice.reportSessionOk`, which run-session
         // sets for an engine session and for the repair session after a secret-scan refusal alike; review finding 2), so a report its own
         // time is too short for is owed to a report session of the run, not skipped. `last` is not read here: the repair session is the
         // run's last and may still have run time after it.
-        let more_run_time = req.slice.as_ref().is_some_and(|s| s.report_session_ok);
+        // Issue 1527: nothing follows a turn that was reported complete, so what its report leaves undone is said and not owed.
+        let more_run_time =
+            !after_the_turn && req.slice.as_ref().is_some_and(|s| s.report_session_ok);
         return hooks
             .report(
                 hook_env,
                 classified,
-                head,
-                bundle,
-                uri,
-                time_left,
+                work.head,
+                work.bundle,
+                work.uri,
+                time_left(req, received),
                 more_run_time,
             )
             .await;

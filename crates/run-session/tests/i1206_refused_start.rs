@@ -89,7 +89,8 @@ impl Lambdas for World {
                     // Issues 1336 and 1393: control-api invokes these three; the run machine never does.
                     GatewayRequest::BaseExists(_)
                     | GatewayRequest::FetchBranch(_)
-                    | GatewayRequest::StageMessageBranch(_) => {
+                    | GatewayRequest::StageMessageBranch(_)
+                    | GatewayRequest::PostReport(_) => {
                         panic!("the run machine invokes no base-exists or fetch-branch")
                     }
                     // Issue 1471: the pull request check machine asks pr-check; the run machine never does.
@@ -243,7 +244,7 @@ async fn i1206_the_same_instances_start_with_nothing_found_starts_its_session_on
     assert_eq!(w.op_count("start-session"), 1);
     assert_eq!(mem.invoke_targets()[0].0, INSTANCES);
     assert_eq!(mem.agent().unwrap().compute.as_deref(), Some("instances"));
-    assert_eq!(out.trace.last().map(String::as_str), Some("Finalize"));
+    assert_eq!(out.trace.last().map(String::as_str), Some("Delivered"));
     assert_eq!(mem.run().status, GoalStatus::Complete);
 }
 

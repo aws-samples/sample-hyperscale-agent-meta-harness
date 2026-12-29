@@ -1190,3 +1190,5 @@ mod i1517_a_failing_route_is_left;
 mod i1524_hold_end;
 
 mod i1525_a_vote_that_was_not_sent;
+
+mod i1527_report_after;

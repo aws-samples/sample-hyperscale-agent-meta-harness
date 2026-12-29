@@ -6,6 +6,18 @@ The root `VERSION` file supplies the version shown on every terminal screen as `
 
 ## [Unreleased]
 
+## [5.83] - 2026-12-29
+
+### Added
+
+- To deliver runs before their clean-checkout test reports, so that `--after` runs can start sooner, update both the stage and `ham`, run `ham config set run.report_after_delivery on` and restart the terminal app. The report follows in a `-with-report.zip` file that `ham pull <runId>` downloads when available, and as a comment on the pull request if the run opened one. The setting is off by default.
+
+- Set `ui.decisions_days` to change the seven-day limit for ended runs in `ham decisions`. It accepts 0 to 365 days. Use 0 for no limit.
+
+### Changed
+
+- `ham decisions` now shows only the open decisions you can still act on: those of working runs, and those of runs that ended in the last seven days and have no newer run in their chain. A question repeated along a chain of ended runs appears once, at the newest run. `--all` shows every open decision. A line under the list counts what is left out; JSON uses `notListed`.
+
 ## [5.82] - 2026-12-28
 
 ### Added

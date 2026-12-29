@@ -20,6 +20,7 @@ const SLICE_S: u32 = 600;
 
 async fn start(mem: &Mem, slice: u32) -> Result<Value, run_session::RunSessionError> {
     let op = Op::StartSession {
+        report_after: false,
         run_id: RUN.to_string(),
         task_token: "task-token".to_string(),
         staged: staged(),

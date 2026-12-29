@@ -55,7 +55,7 @@ fn b823_seconds_the_row_follows_the_minutes_key_and_rides_in_the_snapshot_member
     // Added `run.delivery_note` after it `run.recover_after_stop` after that `ui.update_notice` after that and
     // `run.remove_earlier_records` last.
     assert_eq!(
-        Key::ALL[Key::ALL.len() - 38],
+        Key::ALL[Key::ALL.len() - 40],
         key(SECONDS),
         "the key after run.copy_every_minutes and before run.delivery_note"
     );

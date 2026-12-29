@@ -37,6 +37,7 @@ fn ui(notify: Option<bool>, bell: Option<bool>) -> Config {
             keyboard_enhancement: None,
             new_run_layout: None,
             failed_output_lines: None,
+            decisions_days: None,
         }),
         ..Config::default()
     }

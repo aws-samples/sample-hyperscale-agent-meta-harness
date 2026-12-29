@@ -13,6 +13,7 @@ const HEAD: &str = "cccccccccccccccccccccccccccccccccccccccc";
 
 fn md(flow: Option<DirectFlow>) -> String {
     render_evidence(&PackageRequest {
+        with_report: false,
         run_id: RUN.into(),
         repo: "hamh-e2e-python-calc-20260925".into(),
         base_sha: None,

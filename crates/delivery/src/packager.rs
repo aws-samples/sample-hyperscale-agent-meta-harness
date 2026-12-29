@@ -44,7 +44,7 @@ use harness_protocol::bundle_header::is_object_id;
 use harness_protocol::common::Usage;
 use harness_protocol::direct::{
     DirectAttempt, DirectEvidence, DirectGoalRounds, DirectObservation, DirectObservationKind,
-    DirectSwitch, HeadSource, TestReportStatus,
+    DirectSwitch, HeadSource, TestReportStatus, TestReportSummary,
 };
 use harness_protocol::orchestration::DeliveryReadyPayload;
 use harness_protocol::store::{ArtifactItem, ArtifactKind, s3};
@@ -87,6 +87,10 @@ pub struct PackageRequest {
     pub workflow_files: bool,
     #[serde(default)]
     pub pr_url: Option<String>,
+    /// Issue 1527: the run was delivered before its clean-checkout test report, and this is the package with the report. It gets keys and ids of
+    /// its own, so the zip a person has stays as it is; the ids sort after every id of a first package, so `ham` takes this one as the newest.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub with_report: bool,
     /// What Cline said about its own stop: the outcome label, Cline's last
     /// message, the model, the rules, the wall time and the tokens.
     pub direct: DirectEvidence,
@@ -111,6 +115,22 @@ pub fn top_dir(repo: &str, run_id: &str, head_sha: &str) -> String {
 /// Content-derived, so a retry names the same artifact.
 pub fn artifact_id(sha256: &str) -> String {
     format!("zip-{}", &sha256[..20.min(sha256.len())])
+}
+
+impl PackageRequest {
+    /// What the key and the id of a package with a later report hold beside those of the first package.
+    fn suffix(&self) -> &'static str {
+        if self.with_report { "-with-report" } else { "" }
+    }
+
+    /// `id` of a first package, `<kind>-<sha20>`; `<kind>-report-<sha20>` with the report. `r` sorts after every hex digit.
+    fn artifact_id(&self, id: String) -> String {
+        if self.with_report {
+            id.replacen('-', "-report-", 1)
+        } else {
+            id
+        }
+    }
 }
 
 fn zip_err(e: zip::result::ZipError) -> DeliveryError {
@@ -378,6 +398,24 @@ fn flattened_lines(r: &PackageRequest, f: &Flattened) -> Vec<String> {
                 .unwrap_or_default()
         ),
     ]
+}
+
+/// The paragraph of "What the harness did"; `did` is what it says of the commit at the end of the session.
+fn harness_part(did: &str, report: Option<&TestReportSummary>) -> String {
+    let work = format!(
+        "The harness hosted the session, {did}scanned the commits for secrets and packaged this zip."
+    );
+    match report {
+        Some(s) if matches!(s.status, TestReportStatus::Ran | TestReportStatus::TimedOut) => {
+            format!(
+                "{work} It made no judgment on the work. It also ran the repository's own test commands in a clean checkout of the delivered head and recorded what they did in the section above."
+            )
+        }
+        Some(s) if s.not_ready() => format!(
+            "{work} It made no judgment on the work. The clean-checkout test report had not been added when this zip was made."
+        ),
+        _ => format!("{work} It ran no test and made no judgment on the work."),
+    }
 }
 
 /// EVIDENCE.md with what the packager read from the bundle and the record it packages. `None` or `false` leaves a part out:
@@ -733,8 +771,7 @@ pub fn render_evidence_lockfiles(
         }
         line(String::new());
     }
-    let ran_tests = report
-        .is_some_and(|s| matches!(s.status, TestReportStatus::Ran | TestReportStatus::TimedOut));
+    let not_ready = report.is_some_and(TestReportSummary::not_ready);
     // Issue 1112: the sentence names a commit of the harness's own at the end only when the summary in the zip's record says the end of the
     // session made one, says so when the summary says it made none, and names no commit when the record holds no summary or when there is
     // no record the packager could read (nothing then says whether the end made a commit).
@@ -745,15 +782,7 @@ pub fn render_evidence_lockfiles(
     };
     line("## What the harness did".into());
     line(String::new());
-    if ran_tests {
-        line(format!(
-            "The harness hosted the session, {did}scanned the commits for secrets and packaged this zip. It made no judgment on the work. It also ran the repository's own test commands in a clean checkout of the delivered head and recorded what they did in the section above."
-        ));
-    } else {
-        line(format!(
-            "The harness hosted the session, {did}scanned the commits for secrets and packaged this zip. It ran no test and made no judgment on the work."
-        ));
-    }
+    line(harness_part(&did, report));
     line(String::new());
     // Issue 1129: the copies of the work that could not be saved in the session, when one could not.
     if let Some(c) = d.copies.as_ref().filter(|c| c.failures > 0) {
@@ -807,6 +836,9 @@ pub fn render_evidence_lockfiles(
     // Issue 1373: a report that was not made (`not_run`, `no_command`) ran no command, so its file is the record of that, not a list of steps.
     match report.map(|s| s.status) {
         None | Some(TestReportStatus::Off) => {}
+        Some(_) if not_ready => line(
+            "- `evidence/test-report.json`: says that the clean-checkout test report had not been added".into(),
+        ),
         Some(TestReportStatus::NotRun | TestReportStatus::NoCommand) => line(
             "- `evidence/test-report.json`: the record of the clean-checkout test report: no command ran".into(),
         ),
@@ -843,7 +875,7 @@ pub fn render_evidence_lockfiles(
                 "full history of"
             },
             r.run_id,
-            top_dir(&r.repo, &r.run_id, &r.head_sha)
+            top_dir(&r.repo, &r.run_id, &r.head_sha) + r.suffix()
         ));
     }
     md
@@ -1559,10 +1591,10 @@ impl<B: Blobs, T: Artifacts> Packager<B, T> {
         let zip_path = work.path().join(format!("{top}.zip"));
         write_zip(&zip_path, Some(&src_zip), &top, &rest, when)?;
 
-        let sha7 = &r.head_sha[..7];
+        let sha7 = &format!("{}{}", &r.head_sha[..7], r.suffix());
         let key = s3::deliverable_key(&r.run_id, &r.repo, sha7);
         let (sha256, size_bytes) = sha256_file(&zip_path)?;
-        let id = artifact_id(&sha256);
+        let id = r.artifact_id(artifact_id(&sha256));
         self.publish(
             &r.run_id,
             &id,
@@ -1585,7 +1617,7 @@ impl<B: Blobs, T: Artifacts> Packager<B, T> {
         let (ev_sha, _) = sha256_file(&ev_path)?;
         self.publish(
             &r.run_id,
-            &format!("evidence-{}", &ev_sha[..20]),
+            &r.artifact_id(format!("evidence-{}", &ev_sha[..20])),
             ArtifactKind::Evidence,
             &s3::evidence_archive_key(&r.run_id, &r.repo, sha7),
             &ev_path,
@@ -1698,7 +1730,10 @@ impl<B: Blobs, T: Artifacts> Packager<B, T> {
             Some(_) => judged_base.as_deref(),
             None => r.judged_base_sha.as_deref().or(r.base_sha.as_deref()),
         };
+        // A report that was not there yet says nothing about the tests (issue 1527), so it is no report the harness read.
+        let not_ready = r.direct.test_report.as_ref().is_some_and(|s| s.not_ready());
         let verification = test_report
+            .filter(|_| !not_ready)
             .map(crate::risk::Verification::from_test_report)
             .unwrap_or_default();
         match crate::risk::compute(

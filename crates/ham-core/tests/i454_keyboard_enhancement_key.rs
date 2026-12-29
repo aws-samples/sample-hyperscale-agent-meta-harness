@@ -15,11 +15,11 @@ const KEY: &str = "ui.keyboard_enhancement";
 #[test]
 fn i454_the_key_is_the_fifth_row_from_the_end_of_the_registry() {
     let key = Key::lookup(KEY).expect("the registry knows ui.keyboard_enhancement");
-    assert_eq!(Key::ALL[Key::ALL.len() - 8], key);
-    assert_eq!(ROWS[ROWS.len() - 8].key, key);
-    assert_eq!(KEYS[KEYS.len() - 8], (KEY, KEY));
+    assert_eq!(Key::ALL[Key::ALL.len() - 9], key);
+    assert_eq!(ROWS[ROWS.len() - 9].key, key);
+    assert_eq!(KEYS[KEYS.len() - 9], (KEY, KEY));
     assert_eq!(
-        Key::ALL.get(Key::ALL.len() - 2).copied(),
+        Key::ALL.get(Key::ALL.len() - 3).copied(),
         Key::lookup("tags.meaning_search")
     );
     let row = key.row();

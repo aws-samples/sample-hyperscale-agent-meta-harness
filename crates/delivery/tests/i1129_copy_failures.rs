@@ -48,6 +48,7 @@ fn evidence(copies: Option<DirectSnapshots>) -> DirectEvidence {
 
 fn md(copies: Option<DirectSnapshots>) -> String {
     render_evidence(&PackageRequest {
+        with_report: false,
         run_id: RUN.into(),
         repo: "python-calc".into(),
         base_sha: None,

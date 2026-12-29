@@ -393,7 +393,7 @@ async fn i1536_the_limit_of_a_backend_counts_for_one_page_of_its_decisions() {
         .unwrap();
     let plane = Arc::new(plane);
     let out = Output::capture();
-    let code = ham::decisions_cmd::run(&Api::new(plane.clone()), None, true, &out).await;
+    let code = ham::decisions_cmd::run(&Api::new(plane.clone()), None, None, true, &out).await;
     let said = out.finish(code);
     let texts: Vec<&str> = said.chunks.iter().map(|c| c.text.as_str()).collect();
     let failed = "long: its decisions could not be read";
@@ -429,6 +429,42 @@ async fn i1263b_decisions_with_no_backend_read_exits_1_and_names_each() {
             said(&r)
         );
     }
+}
+
+/// Issue 1542 over several backends: each backend's list follows its own runs, one line counts what every backend left out, and a backend
+/// whose run list was not read is named, as its decisions cannot be judged; `--all` needs no run list.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn i1542_the_rest_is_counted_over_every_backend() {
+    let old = json!({"lastActivity": rfc3339_of_unix(now() - 9 * 24 * H)});
+    let mut stages = Vec::new();
+    for (runs, decisions) in [
+        (
+            Some(vec![row(WORK_RUN, "active", json!({}))]),
+            work_decisions(),
+        ),
+        (
+            Some(vec![row(SPARE_RUN, "complete", old)]),
+            spare_decisions(),
+        ),
+        (None, spare_decisions()),
+    ] {
+        stages.push(at(serve(Spec { runs, decisions }).await));
+    }
+    let backends = [
+        ("work", stages[0].as_str()),
+        ("spare", stages[1].as_str()),
+        ("lab", stages[2].as_str()),
+    ];
+    let h = home("decisions-rest", &tables(&backends, ""));
+    let r = ham(&h, &["decisions", "--json"]).await;
+    let v: Value = serde_json::from_str(r.out.trim()).unwrap();
+    assert_eq!(v["decisions"].as_array().unwrap().len(), 1, "{v}");
+    assert_eq!(v["decisions"][0]["backend"], "work", "{v}");
+    assert_eq!(v["notListed"], 1, "{v}");
+    assert_eq!(v["unread"][0]["backend"], "lab", "{v}");
+    let r = ham(&h, &["decisions", "--all"]).await;
+    assert_eq!(r.code, 0, "{}", said(&r));
+    assert_eq!(r.out.matches("  Question: ").count(), 3, "{}", said(&r));
 }
 
 /// Guard, green on the base too: with one backend `ham decisions` prints the bytes of before, and `--json` the stage's answer unchanged.
@@ -865,7 +901,7 @@ async fn d1263bfix_one_backend_download_writes_the_file_of_before() {
     );
 }
 
-/// Review of the fixes (the rewritten `markdown_of_backends`): with no decision in any backend that answered and one backend not read, the
+/// Review of the fixes (the rewritten `markdown`): with no decision in any backend that answered and one backend not read, the
 /// file still says there are none, that some runs could not be read, and which backend.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn d1263bfix_download_with_no_decision_and_a_backend_not_read_says_both() {

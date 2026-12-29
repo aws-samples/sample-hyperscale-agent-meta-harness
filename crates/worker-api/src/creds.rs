@@ -94,7 +94,9 @@ pub fn decide(
     if !binding.nonce_matches(&req.nonce) {
         return Err(Denial::BadNonce);
     }
-    if goal != Some(GoalStatus::Active) {
+    // Issue 1527: a delivered run's session still makes its report; the binding, revoked with the end of the session, ends that.
+    let reports = agent.report_open && goal.is_some_and(GoalStatus::is_delivered);
+    if goal != Some(GoalStatus::Active) && !reports {
         return Err(Denial::GoalInactive);
     }
     if matches!(agent.status, AgentStatus::Stopped | AgentStatus::Failed) {

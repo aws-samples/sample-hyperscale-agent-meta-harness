@@ -67,7 +67,8 @@ impl Lambdas for World {
                 // Issues 1336 and 1393: control-api invokes these three; the run machine never does.
                 GatewayRequest::BaseExists(_)
                 | GatewayRequest::FetchBranch(_)
-                | GatewayRequest::StageMessageBranch(_) => {
+                | GatewayRequest::StageMessageBranch(_)
+                | GatewayRequest::PostReport(_) => {
                     panic!("the run machine invokes no base-exists or fetch-branch")
                 }
                 // Issue 1471: the pull request check machine asks pr-check; the run machine never does.
@@ -233,7 +234,7 @@ async fn d1395bfixfixfix_the_first_answers_deadline_counts_from_the_executions_s
 
 #[tokio::test(flavor = "multi_thread")]
 async fn d1395bfixfixfix_a_lambda_throttle_from_the_second_prepare_ends_blocked_at_the_deadline() {
-    // The run may last 30 minutes, the shortest run (with 14 tries the history holds about 32 loops of 120 s, so a longer run would end on
+    // The run may last 30 minutes, the shortest run (with 14 tries the history holds about 31 loops of 120 s, so a longer run would end on
     // the history first). CodeCommit throttles the first StageRepo; from then on Lambda throttles every invoke of `Prepare`, so no
     // decision is ever made: the limit of the first answer is all the machine has.
     let deadline = start_ms() + H_MS / 2;
@@ -259,10 +260,10 @@ async fn d1395bfixfixfix_a_lambda_throttle_from_the_second_prepare_ends_blocked_
         EVENTS_PER_UNREACHABLE_LOOP, STAGE_PAUSE_S, WAIT_BUDGET_EVENTS, length_words,
     };
     // A run of 24 hours: loops of 120 s fill the wait's budget long before the deadline. The budget less the loop held back, at one
-    // loop's events each, is 32 loops of 120 s: 1 h 4 min since the first answer (14 tries since the review of the merged planning wait).
+    // loop's events each, is 31 loops of 120 s (the states behind the delivery, issue 1527, took one): 1 h 2 min since the first answer (14 tries since the review of the merged planning wait).
     let (mem, _, out) = walk_throttled_from_the_second_prepare(json!({}));
     let loops = (WAIT_BUDGET_EVENTS - EVENTS_PER_UNREACHABLE_LOOP) / EVENTS_PER_UNREACHABLE_LOOP;
-    assert_eq!(loops, 32);
+    assert_eq!(loops, 31);
     assert_eq!(
         out.wait_seconds().len(),
         usize::try_from(loops).unwrap(),

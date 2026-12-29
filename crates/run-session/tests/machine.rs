@@ -149,6 +149,8 @@ impl Lambdas for World {
                         self.pr_refusal.clone().unwrap_or_default(),
                     )),
                     GatewayRequest::PushPr(_) => Ok(json!({"url": PR})),
+                    // Issue 1527: only a run whose report follows its delivery gets here.
+                    GatewayRequest::PostReport(_) => Ok(json!({"posted": true})),
                     // Issues 1336 and 1393: control-api invokes these three; the run machine never does.
                     GatewayRequest::BaseExists(_)
                     | GatewayRequest::FetchBranch(_)
@@ -316,7 +318,9 @@ async fn a_reported_done_run_with_a_pull_request_completes_with_the_label() {
             "PushPullRequest",
             "WithPrUrl",
             "Package",
-            "Finalize"
+            "Finalize",
+            "ReportFollows",
+            "Delivered"
         ]
     );
     assert!(
@@ -380,7 +384,7 @@ async fn an_s3_only_run_has_no_pull_request() {
         "{:?}",
         out.trace
     );
-    assert_eq!(out.trace.last().unwrap(), "Finalize");
+    assert_eq!(out.trace.last().unwrap(), "Delivered");
     assert_eq!(mem.run().status, GoalStatus::Complete);
     assert!(!mem.event_types().contains(&"delivery.pr".to_string()));
     let pkg: PackageRequest = serde_json::from_value(w.called("packager")[0].clone()).unwrap();
@@ -464,7 +468,7 @@ async fn a_lost_session_with_a_snapshot_still_delivers() {
         out.trace[..three_lost_sessions().len()],
         three_lost_sessions()[..]
     );
-    assert_eq!(out.trace.last().unwrap(), "Finalize");
+    assert_eq!(out.trace.last().unwrap(), "Delivered");
     assert_eq!(mem.run().status, GoalStatus::Stalled);
     let completed = mem.events().pop().unwrap().1;
     assert_eq!(completed["status"], "stalled");
@@ -496,7 +500,7 @@ async fn a_missed_heartbeat_named_states_timeout_delivers_the_snapshot_as_a_lost
     let mut w = World::new(&mem, Ending::MissedHeartbeat(true));
     let out = walk(&direct_definition(), input(), &mut w);
     assert_eq!(out.caught[0].1, "States.Timeout");
-    assert_eq!(out.trace.last().unwrap(), "Finalize");
+    assert_eq!(out.trace.last().unwrap(), "Delivered");
     assert_eq!(mem.run().status, GoalStatus::Stalled);
     let completed = mem.events().pop().unwrap().1;
     assert_eq!(completed["outcome"], "stopped_session_lost", "{completed}");
@@ -1032,7 +1036,7 @@ async fn a_repository_follow_up_walks_the_machine_with_the_old_run_in_every_payl
     let mut w = World::new(&mem, Ending::Done(DirectOutcome::ReportedDone));
     w.pr_refusal = None;
     let out = walk(&direct_definition(), input(), &mut w);
-    assert_eq!(out.trace.last().unwrap(), "Finalize", "{:?}", out.trace);
+    assert_eq!(out.trace.last().unwrap(), "Delivered", "{:?}", out.trace);
     assert!(out.caught.is_empty(), "{:?}", out.caught);
     let calls = w.called("repo-gateway");
     let stage = calls.iter().find(|v| v["operation"] == "stage").unwrap();
@@ -1071,7 +1075,7 @@ async fn a_delivery_conflict_leaves_the_run_complete_with_its_zip_and_says_why()
         out.caught,
         [("PushPullRequest".to_string(), "Refused".to_string())]
     );
-    assert_eq!(out.trace.last().unwrap(), "Finalize");
+    assert_eq!(out.trace.last().unwrap(), "Delivered");
     assert_eq!(mem.run().status, GoalStatus::Complete);
     let completed = mem.events().pop().unwrap().1;
     assert_eq!(
@@ -1101,7 +1105,7 @@ async fn name_is_first_and_never_blocks_the_run() {
     let mut w = World::new(&mem, Ending::Done(DirectOutcome::ReportedDone));
     let out = walk(&direct_definition(), input(), &mut w);
     assert_eq!(out.trace[..2], ["Name", "Prepare"]);
-    assert_eq!(out.trace.last().unwrap(), "Finalize");
+    assert_eq!(out.trace.last().unwrap(), "Delivered");
     assert_eq!(
         w.events,
         [json!({"op": "name-run", "runId": RUN})],
@@ -1133,7 +1137,7 @@ async fn the_name_is_written_by_the_event_the_machine_sends() {
     )]);
     let mut w = World::new(&mem, Ending::Done(DirectOutcome::ReportedDone));
     let out = walk(&direct_definition(), input(), &mut w);
-    assert_eq!(out.trace.last().unwrap(), "Finalize");
+    assert_eq!(out.trace.last().unwrap(), "Delivered");
     assert_eq!(client.requests().len(), 1);
     let item = mem.search_item().unwrap();
     assert_eq!(item["runName"], "Add percent change function with tests");
@@ -1162,7 +1166,7 @@ async fn a_dead_event_function_does_not_stop_the_run() {
     assert_eq!(out.trace[..2], ["Name", "Prepare"]);
     assert_eq!(out.entered[1], ("Prepare".to_string(), input()));
     assert!(w.events.is_empty(), "the call never reached the function");
-    assert_eq!(out.trace.last().unwrap(), "Finalize");
+    assert_eq!(out.trace.last().unwrap(), "Delivered");
     assert_eq!(out.failed, None);
     assert_eq!(mem.run().status, GoalStatus::Complete);
 }
@@ -1193,7 +1197,7 @@ async fn an_event_error_is_retried_then_caught_into_prepare() {
         [("Name".to_string(), "Lambda.AWSLambdaException".to_string())]
     );
     assert_eq!(out.trace[..2], ["Name", "Prepare"]);
-    assert_eq!(out.trace.last().unwrap(), "Finalize");
+    assert_eq!(out.trace.last().unwrap(), "Delivered");
     assert_eq!(mem.run().status, GoalStatus::Complete);
 }
 
@@ -1211,7 +1215,7 @@ async fn a_naming_failure_inside_the_function_is_not_the_machines() {
     );
     let mut w = World::new(&mem, Ending::Done(DirectOutcome::ReportedDone));
     let out = walk(&direct_definition(), input(), &mut w);
-    assert_eq!(out.trace.last().unwrap(), "Finalize");
+    assert_eq!(out.trace.last().unwrap(), "Delivered");
     // The six synchronous calls of a finished run, ScoreRisk among them.
     assert_eq!(w.rs_calls, 6);
     assert_eq!(mem.run().status, GoalStatus::Complete);
@@ -1244,7 +1248,7 @@ async fn d762fix_a_passing_validation_asks_score_risk_for_the_validated_head_bef
     let score = at("ScoreRisk").unwrap_or_else(|| panic!("no ScoreRisk in {:?}", out.trace));
     assert_eq!(at("ValidationOutcome"), Some(score - 1), "{:?}", out.trace);
     assert_eq!(at("HasPr"), Some(score + 1), "{:?}", out.trace);
-    assert_eq!(out.trace.last().unwrap(), "Finalize");
+    assert_eq!(out.trace.last().unwrap(), "Delivered");
     assert!(
         out.retries.is_empty() && out.caught.is_empty(),
         "{:?} {:?}",
@@ -1300,7 +1304,7 @@ async fn d762fix_a_score_risk_that_fails_goes_on_to_the_delivery_and_the_run_com
         );
         let i = out.trace.iter().position(|t| t == "ScoreRisk").unwrap();
         assert_eq!(out.trace[i + 1], "HasPr", "{error}: {:?}", out.trace);
-        assert_eq!(out.trace.last().unwrap(), "Finalize", "{error}");
+        assert_eq!(out.trace.last().unwrap(), "Delivered", "{error}");
         assert_eq!(out.failed, None, "{error}");
         assert_eq!(
             w.called("packager").len(),

@@ -197,6 +197,11 @@ export const I478_ACKNOWLEDGEMENTS: readonly I478Ack[] = [
   },
   {
     id: "AwsSolutions-COG4",
+    path: "hamh-direct-control/Post-report-complete",
+    reason: "This method of the private /internal API authorizes with AWS_IAM (SigV4): the API's resource policy admits only the worker session role through the stage's execute-api endpoint (aws:SourceVpce), and the function reads the run and the agent from the caller's IAM session name (<run>.<agent>), so a Cognito user pool would add no caller identity.",
+  },
+  {
+    id: "AwsSolutions-COG4",
     path: "hamh-direct-control/Post-turn-complete",
     reason: "This method of the private /internal API authorizes with AWS_IAM (SigV4): the API's resource policy admits only the worker session role through the stage's execute-api endpoint (aws:SourceVpce), and the function reads the run and the agent from the caller's IAM session name (<run>.<agent>), so a Cognito user pool would add no caller identity.",
   },

@@ -60,6 +60,7 @@ fn md_with(steps: Vec<TestStep>, note: Option<&str>) -> String {
     };
     report.validate(RUN, HEAD).unwrap();
     render_evidence(&PackageRequest {
+        with_report: false,
         run_id: RUN.into(),
         repo: "hamh-e2e-textstats-20261114".into(),
         base_sha: None,

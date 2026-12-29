@@ -116,7 +116,7 @@ async fn test_report_summary<B: Blobs>(
 /// [`MAX_REPORT_BYTES`], else compact JSON, measured again; when the compact bytes are still over the bound (the summary added bytes after
 /// [`TestReport::bounded`]), the report is bounded again, its summary set again, and encoded once more. The bytes written are the bytes
 /// measured, so the copy in the zip is never over the 16 MiB that `ham pull` reads. `None` when even those are over the bound.
-fn encode_copy(
+pub(crate) fn encode_copy(
     report: TestReport,
     summary: TestReportSummary,
     worker: Option<&str>,
@@ -178,8 +178,17 @@ where
     if asked.request.report_tests == Some(false) {
         return Ok((Some(TestReportSummary::off()), None));
     }
+    let follows = turn.as_ref().is_some_and(|t| t.report_follows);
     // Only a report whose engine session owed it can have gone on; every other delivery reads the one object, as before.
-    let one = if crate::report_session::owed(turn.as_ref()) {
+    let one = if follows {
+        // Issue 1527: the report is not there yet. The copy in the evidence says so until `add-report` replaces it.
+        let why = Some(report_not_ready_reason(run_id));
+        let status = TestReportStatus::NotRun;
+        Ok(Some((
+            TestReport::without_steps(run_id, head_sha, status, why),
+            None,
+        )))
+    } else if crate::report_session::owed(turn.as_ref()) {
         let chain = crate::report_session::Chain {
             run_id,
             head_sha,

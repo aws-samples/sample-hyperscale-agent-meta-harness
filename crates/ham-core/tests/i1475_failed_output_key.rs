@@ -1,7 +1,7 @@
 //! Issue 1475: the setting `ui.failed_output_lines`, how many of the last lines of each failed step's output `ham pull` and `ham watch` print
 //! under the `Tests` line. A whole number from 0 to 16, 16 by default (the protocol's `MAX_SUMMARY_DETAILS`, the lines under the Tests
 //! sentence of EVIDENCE.md); 0 prints no block. No flag and no environment variable take part and it rides in no request. One registry row,
-//! the 86th and last. The card prints the blocks it gives right after its `Tests` line.
+//! before `ui.decisions_days` (issue 1542). The card prints the blocks it gives right after its `Tests` line.
 #![allow(clippy::unwrap_used)]
 
 use ham_core::config::{
@@ -13,11 +13,11 @@ use ham_core::settings::{Applies, DefaultValue, Group, Key, Kind, Order, ROWS};
 const KEY: &str = "ui.failed_output_lines";
 
 #[test]
-fn i1475_the_key_is_the_last_row_of_the_registry_a_number_from_0_to_16() {
+fn i1475_the_key_is_a_row_of_the_registry_a_number_from_0_to_16() {
     let key = Key::lookup(KEY).expect("the registry knows ui.failed_output_lines");
-    assert_eq!(Key::ALL.last(), Some(&key));
-    assert_eq!(ROWS.last().map(|r| r.key), Some(key));
-    assert_eq!(KEYS.last(), Some(&(KEY, KEY)));
+    assert_eq!(Key::ALL.iter().rev().nth(1), Some(&key));
+    assert_eq!(ROWS.iter().rev().nth(1).map(|r| r.key), Some(key));
+    assert_eq!(KEYS.iter().rev().nth(1), Some(&(KEY, KEY)));
     let row = key.row();
     assert_eq!(row.file, ("ui", "failed_output_lines"));
     assert_eq!(

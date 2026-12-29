@@ -4,7 +4,7 @@
 
 use crate::api::internal::{
     CredsRequest, CredsResponse, EventsBatchRequest, EventsBatchResponse, HeartbeatRequest,
-    HeartbeatResponse, TurnCompleteRequest, TurnCompleteResponse,
+    HeartbeatResponse, ReportCompleteRequest, TurnCompleteRequest, TurnCompleteResponse,
 };
 use crate::api::v1::{
     DownloadUrlResponse, EventsPage, InputAccepted, InputAnswer, ListArtifactsResponse,
@@ -13,6 +13,7 @@ use crate::api::v1::{
     StartCheckResponse, StartDirectRunRequest, StartRunResponse, WhoAmIResponse,
 };
 use crate::api::{ApiError, INTERNAL_ROUTES, Route, V1_ROUTES};
+use crate::decisions::DecisionsResponse;
 use crate::engine_profile::EngineProfile;
 use crate::envelope::Envelope;
 use crate::evidence::EvidenceHeader;
@@ -26,6 +27,7 @@ use crate::research::{
     FetchRequest, FetchResponse, JobRequest, JobResponse, LimitsRequest, LimitsResponse,
     RepoRequest, SearchRequest, SearchResponse,
 };
+use crate::risk_decision::RiskCalibrationResponse;
 use crate::runtime::RuntimeContract;
 use crate::store::StoreItem;
 use schemars::generate::SchemaSettings;
@@ -119,10 +121,7 @@ fn operation_types(g: &mut SchemaGenerator, operation_id: &str) -> (Option<Schem
         ),
         "listDirectModels" => (None, g.subschema_for::<ModelList>()),
         "listRuns" => (None, g.subschema_for::<ListRunsResponse>()),
-        "listDecisions" => (
-            None,
-            g.subschema_for::<crate::decisions::DecisionsResponse>(),
-        ),
+        "listDecisions" => (None, g.subschema_for::<DecisionsResponse>()),
         "listCosts" => (None, g.subschema_for::<crate::api::v1::CostsResponse>()),
         "listLimits" => (None, g.subschema_for::<crate::limits::LimitsResponse>()),
         "getRun" => (None, g.subschema_for::<RunDetail>()),
@@ -145,10 +144,7 @@ fn operation_types(g: &mut SchemaGenerator, operation_id: &str) -> (Option<Schem
             Some(g.subschema_for::<crate::risk_decision::RiskDecisionRequest>()),
             g.subschema_for::<crate::risk_decision::RiskDecisionResponse>(),
         ),
-        "getRiskCalibration" => (
-            None,
-            g.subschema_for::<crate::risk_decision::RiskCalibrationResponse>(),
-        ),
+        "getRiskCalibration" => (None, g.subschema_for::<RiskCalibrationResponse>()),
         "getEvents" => (None, g.subschema_for::<EventsPage>()),
         "listArtifacts" => (None, g.subschema_for::<ListArtifactsResponse>()),
         "createDownloadUrl" => (None, g.subschema_for::<DownloadUrlResponse>()),
@@ -173,6 +169,10 @@ fn operation_types(g: &mut SchemaGenerator, operation_id: &str) -> (Option<Schem
         ),
         "completeTurn" => (
             Some(g.subschema_for::<TurnCompleteRequest>()),
+            g.subschema_for::<TurnCompleteResponse>(),
+        ),
+        "completeReport" => (
+            Some(g.subschema_for::<ReportCompleteRequest>()),
             g.subschema_for::<TurnCompleteResponse>(),
         ),
         "postEvents" => (
@@ -242,6 +242,11 @@ fn parameters(route: &Route) -> Vec<Value> {
                 "name": crate::direct::DURING_UPDATE_QUERY, "in": "query", "required": false,
                 "description": "wait: a start that arrives while the stage is being updated waits in the stage's queue and starts after the update, in the order it arrived, in place of the 409 stage-updating.",
                 "schema": {"type": "string", "enum": [crate::direct::DURING_UPDATE_WAIT]}
+            }));
+            params.push(json!({
+                "name": crate::direct::REPORT_AFTER_QUERY, "in": "query", "required": false,
+                "description": "1: deliver the run before its clean-checkout test report runs, and add the report afterwards (protocol 1.94.0 or later).",
+                "schema": {"type": "string", "enum": [crate::direct::REPORT_AFTER_ON]}
             }));
         }
         // Protocol 1.90.0 (issue 1336): the client reads the rule `base-ref`.

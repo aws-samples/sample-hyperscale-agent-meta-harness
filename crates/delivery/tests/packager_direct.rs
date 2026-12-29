@@ -107,6 +107,7 @@ fn evidence(outcome: DirectOutcome) -> DirectEvidence {
 
 fn req(w: &World, d: DirectEvidence) -> PackageRequest {
     PackageRequest {
+        with_report: false,
         run_id: RUN.into(),
         repo: REPO.into(),
         base_sha: Some(w.base.clone()),
@@ -407,6 +408,7 @@ fn evidence_md_shows_the_label_the_model_the_rules_and_what_the_harness_did() {
 
 fn req_stub(d: DirectEvidence) -> PackageRequest {
     PackageRequest {
+        with_report: false,
         run_id: RUN.into(),
         repo: REPO.into(),
         base_sha: None,

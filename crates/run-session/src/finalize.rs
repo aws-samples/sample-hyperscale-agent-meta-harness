@@ -52,6 +52,9 @@ pub struct Finalized {
     pub status: GoalStatus,
     pub outcome: DirectOutcome,
     pub label: String,
+    /// Issue 1527: the session still makes its test report, so the machine waits for it. Not for a run its owner discarded: that session is stopped.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub report_follows: bool,
 }
 
 /// A delivered run that stopped for a reason of its own. `paused` is a stop at the total time the run was given; `stalled` is a stop
@@ -255,6 +258,37 @@ where
             .await?;
     }
     Ok(())
+}
+
+/// Issue 1527: ends the session of a delivered run, but not one that still makes the test report: `add-report` ends that one. Its conversation
+/// ended with the turn.
+async fn end_unless_it_reports<S: Store, T, M, R: Sessions, B, P>(
+    deps: &Deps<S, T, M, R, B, P>,
+    run_id: &str,
+    plan: &crate::plan_delivery::PlannedDelivery,
+) -> Res<()> {
+    if !plan.report_follows {
+        end_closed_session(deps, run_id).await?;
+    }
+    Ok(())
+}
+
+/// Issue 1527: stops the machine that still makes a report, for an op that needs it stopped before the next one or before the run ends blocked.
+/// With `n`, an Agent item that names another session is left alone, so a late retry never stops the session that took over.
+pub(crate) async fn stop_reporting<S, T, M, R, B, P>(
+    deps: &Deps<S, T, M, R, B, P>,
+    run_id: &str,
+    n: Option<u32>,
+) -> Res<()>
+where
+    S: Store,
+    R: Sessions,
+{
+    let agent = deps.store.get_agent(run_id, DIRECT_AGENT_ID).await?;
+    match agent.filter(|a| a.report_open && n.is_none_or(|n| a.session_generation == Some(n))) {
+        Some(agent) => stop_agent_machine(deps, &agent).await,
+        None => Ok(()),
+    }
 }
 
 /// Ends the run's session: first the run's messages are closed (`Store::close_messages`), then `StopRuntimeSession` (a session that is already gone is fine; any other failure is an error,
@@ -1348,6 +1382,15 @@ where
     closed.map(|()| stopped)
 }
 
+fn finalized(plan: &PlannedDelivery, status: GoalStatus) -> Finalized {
+    Finalized {
+        status,
+        outcome: plan.outcome,
+        label: plan.label.clone(),
+        report_follows: plan.report_follows && status != GoalStatus::Cleared,
+    }
+}
+
 pub async fn finalize<S, T, M, R, B, P>(
     deps: &Deps<S, T, M, R, B, P>,
     input: &FinalizeInput<'_>,
@@ -1367,11 +1410,7 @@ where
     let engine = Engine::or_default(run.engine);
     let stop = run_stop(plan, engine.display_name());
     let to = stop.as_ref().map_or(GoalStatus::Complete, |s| s.status);
-    let done = |status| Finalized {
-        status,
-        outcome: plan.outcome,
-        label: plan.label.clone(),
-    };
+    let done = |status| finalized(plan, status);
     // A run the owner discarded stays cleared: the work is not published under a run that was thrown away.
     if run.status == GoalStatus::Cleared {
         end_session(deps, run_id).await?;
@@ -1465,7 +1504,7 @@ where
     };
     // A `finalize` that is asked again repeats the steps whatever the record of them says.
     let worked = steps_behind(deps, &run, &end, &listed_of(plan, engine)).await;
-    end_closed_session(deps, run_id).await?;
+    end_unless_it_reports(deps, run_id, plan).await?;
     // The run has its final status and its session is stopped: index its chat for search. Never an error.
     steps_after_the_stop(deps, run_id, worked).await;
     Ok(done(to))
@@ -1925,6 +1964,8 @@ where
     B: Blobs,
     P: PackageTokens,
 {
+    // Issue 1527: a machine that still makes a report is stopped first. A stop that fails is made again behind the last event, as the op's error.
+    let _ = stop_reporting(deps, run_id, None).await;
     mark_blocked_as(deps, run_id, state, false).await
 }
 

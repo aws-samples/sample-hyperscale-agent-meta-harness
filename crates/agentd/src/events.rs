@@ -9,7 +9,7 @@ use crate::logging::LogSink;
 use crate::time::{format_rfc3339, new_ulid, now_millis, now_unix, seed_ulid, ulid_millis};
 use harness_protocol::api::internal::{
     EventsBatchRequest, EventsBatchResponse, HeartbeatRequest, HeartbeatResponse, PendingControl,
-    TurnCompleteRequest,
+    ReportCompleteRequest, TurnCompleteRequest,
 };
 use harness_protocol::direct::{InstructAction, InstructOrigin};
 use harness_protocol::direct_input::{
@@ -130,6 +130,14 @@ impl HttpEventSink {
     pub async fn turn_complete(&self, req: &TurnCompleteRequest) -> Result<(), String> {
         let body = serde_json::to_vec(req).map_err(|e| e.to_string())?;
         self.post("/internal/turn-complete", body, true)
+            .await
+            .map(|_| ())
+    }
+
+    /// `POST /internal/report-complete` (issue 1527): the report that followed the turn-complete has ended.
+    pub async fn report_complete(&self, req: &ReportCompleteRequest) -> Result<(), String> {
+        let body = serde_json::to_vec(req).map_err(|e| e.to_string())?;
+        self.post("/internal/report-complete", body, true)
             .await
             .map(|_| ())
     }
@@ -703,10 +711,19 @@ struct Buffer {
 #[derive(Debug)]
 pub struct Flusher {
     stop: oneshot::Sender<()>,
+    asked: mpsc::Sender<oneshot::Sender<()>>,
     handle: JoinHandle<Vec<PendingControl>>,
 }
 
 impl Flusher {
+    /// Issue 1527: posts what is recorded now and goes on. An event the service did not take stays for a later post.
+    pub async fn flush(&self) {
+        let (done, posted) = oneshot::channel();
+        if self.asked.send(done).await.is_ok() {
+            let _ = posted.await;
+        }
+    }
+
     /// Posts what is left and returns every pending control the internal API sent.
     pub async fn stop(self) -> Vec<PendingControl> {
         let _ = self.stop.send(());
@@ -1175,6 +1192,24 @@ pub fn spawn_flusher_with(
     spawn_flusher_ending(rec, sink, every, heartbeat_every, turn, log, controls, None)
 }
 
+/// A beat, when the newest event is one beat interval old. Behind an open question there is none, and the time to the next one starts again.
+fn beat_if_due(rec: &EventRecorder, turn: u32) {
+    if rec
+        .beat_due()
+        .is_none_or(|due| due > tokio::time::Instant::now())
+    {
+        return;
+    }
+    if rec.waits_for_answer() {
+        rec.rest();
+    } else {
+        rec.record(
+            EventType::TurnProgress,
+            json!({"turn": harness_protocol::direct::DIRECT_TURN, "alive": {"session": turn}}),
+        );
+    }
+}
+
 /// [`spawn_flusher_with`] that also gives the service notice of an end. When agentd is asked to end (`ending`) while the engine
 /// works, the flusher posts what is buffered and then sends one heartbeat with `ending: true` and the run's completion key
 /// ([`send_ending`]), once for the session. The service then ends its wait for the session at once instead of after its own limit. A
@@ -1193,6 +1228,7 @@ pub fn spawn_flusher_ending(
     ending: Option<Arc<crate::server::Ending>>,
 ) -> Flusher {
     let (stop, mut stopped) = oneshot::channel();
+    let (asked, mut flushes) = mpsc::channel::<oneshot::Sender<()>>(1);
     let handle = tokio::spawn(async move {
         let mut pending = Vec::new();
         let mut tick = tokio::time::interval(every);
@@ -1251,6 +1287,10 @@ pub fn spawn_flusher_ending(
                     flush(&rec, sink.as_ref(), log.as_ref(), &mut pending, true, &controls, turn).await;
                     return pending;
                 }
+                Some(done) = flushes.recv() => {
+                    flush(&rec, sink.as_ref(), log.as_ref(), &mut pending, false, &controls, turn).await;
+                    let _ = done.send(());
+                }
                 _ = tick.tick() => flush(&rec, sink.as_ref(), log.as_ref(), &mut pending, false, &controls, turn).await,
                 _ = rec.nudge.notified() => flush(&rec, sink.as_ref(), log.as_ref(), &mut pending, false, &controls, turn).await,
                 _ = beat.tick() => {
@@ -1265,20 +1305,14 @@ pub fn spawn_flusher_ending(
                 // The newest event is one beat interval old: a beat (`beat_when_quiet`). The time is read again, because an
                 // event may have been taken while this pass waited.
                 () = quiet => {
-                    if rec.beat_due().is_some_and(|due| due <= tokio::time::Instant::now()) {
-                        if rec.waits_for_answer() {
-                            // No beat behind an open question; the time to the next one starts again.
-                            rec.rest();
-                        } else {
-                            rec.record(
-                                EventType::TurnProgress,
-                                json!({"turn": harness_protocol::direct::DIRECT_TURN, "alive": {"session": turn}}),
-                            );
-                        }
-                    }
+                    beat_if_due(&rec, turn);
                 }
             }
         }
     });
-    Flusher { stop, handle }
+    Flusher {
+        stop,
+        asked,
+        handle,
+    }
 }

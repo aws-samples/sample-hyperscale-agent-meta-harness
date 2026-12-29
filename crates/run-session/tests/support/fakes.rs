@@ -1957,6 +1957,15 @@ impl Store for Mem {
         turn.task_token_ciphertext = ct.to_string();
         Ok(())
     }
+    async fn set_report_token(&self, _run_id: &str, agent_id: &str, n: u32, ct: &str) -> Res<()> {
+        self.failing("set_report_token")?;
+        let mut t = self.0.turns.lock().unwrap();
+        let turn = t
+            .get_mut(&(agent_id.to_string(), n))
+            .ok_or_else(|| RunSessionError::Unavailable("no turn".into()))?;
+        turn.report_token_ciphertext = Some(ct.to_string());
+        Ok(())
+    }
     async fn mark_turn_invoked(&self, _run_id: &str, agent_id: &str, n: u32) -> Res<()> {
         self.failing("mark_turn_invoked")?;
         let mut t = self.0.turns.lock().unwrap();

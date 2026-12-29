@@ -381,3 +381,4 @@ mod i1516_plan_size;
 mod i1536_decision_item_stores;
 
 mod i1525_every_end_is_told;
+mod i1527_report_after;

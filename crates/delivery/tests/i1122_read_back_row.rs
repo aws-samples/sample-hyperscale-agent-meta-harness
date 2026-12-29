@@ -97,6 +97,7 @@ async fn evidence_md(record: Option<&str>, head_source: HeadSource) -> String {
         );
     }
     let r = PackageRequest {
+        with_report: false,
         run_id: RUN.into(),
         repo: REPO.into(),
         base_sha: Some(w.base.clone()),

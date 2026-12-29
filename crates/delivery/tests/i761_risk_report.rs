@@ -725,6 +725,7 @@ async fn package_with(base_files: &[(&str, &str)], report: Option<Value>) -> Pac
     }
     let base = shas[0].clone();
     p.package(&PackageRequest {
+        with_report: false,
         run_id: RUN.into(),
         repo: REPO.into(),
         base_sha: Some(base.clone()),

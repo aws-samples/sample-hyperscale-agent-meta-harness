@@ -455,6 +455,9 @@ pub struct RunItem {
     // Boxed (wire-identical) so the item grows by a pointer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery_problem: Option<Box<crate::delivery_problem::DeliveryProblem>>,
+    /// Protocol 1.94.0 (issue 1527): the start asked for the delivery before the test report (the query word `reportAfter`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub report_after: bool,
     pub version: u64,
 }
 
@@ -634,6 +637,10 @@ pub struct AgentItem {
     /// it reads anyway and leaves the worker's notice of an end without effect. Absent means on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recover_after_stop: Option<bool>,
+    /// Protocol 1.94.0 (issue 1527): the session makes its test report after its turn-complete, so it keeps its credentials while the run is
+    /// delivered. worker-api sets it with that turn-complete; it ends with the credential binding, and the next session starts without it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub report_open: bool,
     pub version: u64,
 }
 
@@ -770,6 +777,15 @@ pub struct TurnItem {
     /// it for every reader ([`TurnItem::counted_usage`]). Absent while no heartbeat carried a figure and on an item from before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live_usage: Option<Usage>,
+    /// Protocol 1.94.0 (issue 1527): KMS ciphertext of the task token of the state that waits for the report after the delivery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report_token_ciphertext: Option<String>,
+    /// Protocol 1.94.0 (issue 1527): agentd's record of the report it stored after the turn ended (`ReportCompleteRequest.report`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report_pin: Option<crate::output_pins::OutputPin>,
+    /// Protocol 1.94.0 (issue 1527): when worker-api took the `report-complete` of the turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report_ended_at: Option<String>,
     /// SHA-256 of the compiled rules manifest used on this turn.
     pub rules_digest: String,
     /// The turn's role slug, written by the dispatcher.

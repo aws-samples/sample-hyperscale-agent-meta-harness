@@ -169,9 +169,11 @@ pub enum Command {
         newer: String,
         base: Option<String>,
     },
-    /// `ham decisions [--download <file>]` (issue 1262): the open decision records of the user's runs, needed-by time first; `--download`
-    /// writes them all to one Markdown file and writes nothing else. The global `--json` prints the stage's answer.
+    /// `ham decisions [--all] [--download <file>]` (issue 1262): the open decision records of the user's runs, needed-by time first, only
+    /// those that can still be acted on unless `all` (issue 1542); `--download` writes the list to one Markdown file and writes nothing
+    /// else. The global `--json` prints the list as JSON.
     Decisions {
+        all: bool,
         download: Option<String>,
     },
     /// `ham costs [--by run|model|day] [--since <day>] [--until <day>]` (issue 21): the stage's cost totals of the user's runs, grouped by
@@ -1859,7 +1861,7 @@ pub const RESUME_KEEPS: &str =
     "ham resume keeps the compute, model and settings of the run it resumes";
 
 /// Issue 1262: the form of `ham decisions`, the text of every refusal of its arguments.
-pub const DECISIONS_USAGE: &str = "ham decisions [--json] [--download <file>] lists the open decision records of your runs and takes no other word or option";
+pub const DECISIONS_USAGE: &str = "ham decisions [--all] [--json] [--download <file>] lists the open decision records of your runs and takes no other word or option";
 
 /// Issue 21: the form of `ham costs`, the text of every refusal of its arguments.
 pub const COSTS_USAGE: &str = "ham costs [--by run|model|day] [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--json] prints the cost totals of your runs; --since is not after --until and no other word or option is taken";
@@ -2746,13 +2748,13 @@ fn parse_sub(name: &str, a: Args) -> Result<Command, ParseError> {
             {
                 return err(DECISIONS_USAGE);
             }
-            let s = scan(name, a, &["--download"], &[], 0)
+            let s = scan(name, a, &["--download"], &["--all"], 0)
                 .map_err(|_| ParseError(DECISIONS_USAGE.into()))?;
-            let download = s.opt("--download");
+            let (all, download) = (s.has("--all"), s.opt("--download"));
             if download.as_deref().is_some_and(|f| f.trim().is_empty()) {
                 return err(DECISIONS_USAGE);
             }
-            Command::Decisions { download }
+            Command::Decisions { all, download }
         }
         "costs" => {
             // Issue 21: each option once; a word, another option, a grouping or a day it cannot read is refused in one sentence.
@@ -3664,8 +3666,8 @@ impl Invocation {
                     push(&[d]);
                 }
             }
-            Command::Decisions { download } => {
-                push(&["decisions"]);
+            Command::Decisions { all, download } => {
+                push(&["decisions", "--all"][..1 + usize::from(*all)]);
                 if let Some(f) = download {
                     push(&["--download", f]);
                 }

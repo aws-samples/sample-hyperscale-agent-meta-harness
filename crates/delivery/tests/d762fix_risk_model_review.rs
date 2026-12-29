@@ -186,6 +186,7 @@ impl World {
     async fn package(&self) -> (Value, String) {
         self.p
             .package(&PackageRequest {
+                with_report: false,
                 run_id: RUN.into(),
                 repo: REPO.into(),
                 base_sha: Some(self.base.clone()),

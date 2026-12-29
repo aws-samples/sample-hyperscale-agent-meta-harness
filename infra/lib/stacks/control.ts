@@ -19,14 +19,14 @@ import { TEST_AUTHORITY_LEVEL, TEST_AUTHORITY_VAR } from "../test-authority.ts";
 import type { SecurityStack } from "./security.ts";
 
 /**
- * The routes of the private /internal API. Four are message control: agentd reports its session, claims a
+ * The routes of the private /internal API. `report-complete` (issue 1527) ends the test report that runs after its turn-complete. Four are message control: agentd reports its session, claims a
  * message before it sends it, seals the run and reports the outcome. `message-history` is the read a worker asks at the start
  * of a session: the user's messages that were delivered in earlier sessions of the run. Flat names, one resource each, like the first
  * four. A new route needs no IAM statement: the worker-session role and the Lambda permission name `POST /internal/*`, and worker-api's
  * role already reads the table.
  */
 export const INTERNAL_ROUTES = [
-  "creds", "heartbeat", "turn-complete", "events",
+  "creds", "heartbeat", "turn-complete", "report-complete", "events",
   "message-session", "message-claim", "message-seal", "message-outcome", "message-history",
 ] as const;
 

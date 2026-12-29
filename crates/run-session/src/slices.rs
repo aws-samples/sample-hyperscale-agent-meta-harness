@@ -1077,6 +1077,19 @@ where
     Ok((!invoked).then(|| crate::ops::failure_reason(f)))
 }
 
+/// Stops the machine of the slice that ended, but not one that still makes the report of the work it stored (issue 1527): `add-report` ends it.
+async fn stop_unless_it_reports<S, T, M, R: Sessions, B, P>(
+    deps: &Deps<S, T, M, R, B, P>,
+    agent: &harness_protocol::store::AgentItem,
+    kind: EndKind,
+    turn: Option<&TurnCompleteRequest>,
+) -> Res<()> {
+    if kind == EndKind::Done && turn.is_some_and(|t| t.report_follows) {
+        return Ok(());
+    }
+    stop_agent_machine(deps, agent).await
+}
+
 /// The op `next-slice`: how did slice n end, and does the run go on?
 pub async fn next_slice<S, T, M, R, B, P>(
     deps: &Deps<S, T, M, R, B, P>,
@@ -1189,7 +1202,7 @@ where
         if kind == EndKind::Lost && agent.session_generation.is_none_or(|g| g == n) {
             last_heartbeat_at = agent.heartbeat_at.clone().filter(|t| is_utc_timestamp(t));
         }
-        stop_agent_machine(deps, agent).await?;
+        stop_unless_it_reports(deps, agent, kind, turn.as_ref()).await?;
     }
     // Why a lost slice was lost: its worker gave notice that the session is being ended, its heartbeat stopped, or it ended
     // without a result for another reason. A notice is no proof that the machine stopped, which is why the cause is not called a stop.

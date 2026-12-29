@@ -69,7 +69,8 @@ impl Lambdas for World {
                     // Issues 1336 and 1393: control-api invokes these three; the run machine never does.
                     GatewayRequest::BaseExists(_)
                     | GatewayRequest::FetchBranch(_)
-                    | GatewayRequest::StageMessageBranch(_) => {
+                    | GatewayRequest::StageMessageBranch(_)
+                    | GatewayRequest::PostReport(_) => {
                         panic!("the run machine invokes no base-exists or fetch-branch")
                     }
                     // Issue 1471: the pull request check machine asks pr-check; the run machine never does.

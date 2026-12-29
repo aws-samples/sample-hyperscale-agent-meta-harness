@@ -833,11 +833,6 @@ pub(crate) async fn start_direct_run<S: Store, B: Blobs, E: Execution>(
         .map(|c| c.run_id.clone());
     let link = linked_to.as_deref().map_or(Link::None, Link::FollowUp);
     let source_owner = prepared.owner.clone();
-    // The client asks to wait in the stage's queue when a deploy holds the stage.
-    let wait_during_update = req
-        .query
-        .get(harness_protocol::direct::DURING_UPDATE_QUERY)
-        .is_some_and(|v| v == harness_protocol::direct::DURING_UPDATE_WAIT);
     let reply = start_prepared(
         &prepared,
         key,
@@ -845,7 +840,7 @@ pub(crate) async fn start_direct_run<S: Store, B: Blobs, E: Execution>(
         link,
         caller,
         deps,
-        wait_during_update,
+        StartWords::of(&req.query),
     )
     .await;
     // Issue 1396: a controller's follow-up of another owner's run is one log line under the acting role.
@@ -1293,12 +1288,40 @@ async fn compute_refusal<S: Store, B: Blobs, E: Execution>(
     }
 }
 
+/// The query words of `POST /v1/direct/runs`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct StartWords {
+    /// (protocol 1.77.0), `duringUpdate=wait`: a new run that arrives while a deploy holds the stage waits in the stage's queue in place of
+    /// the 409.
+    wait_during_update: bool,
+    /// Issue 1527 (protocol 1.94.0), `reportAfter=1`: the run is delivered before its clean-checkout test report runs.
+    report_after: bool,
+}
+
+impl StartWords {
+    fn of(query: &std::collections::BTreeMap<String, String>) -> Self {
+        use harness_protocol::direct as d;
+        let said = |word: &str, value: &str| query.get(word).is_some_and(|v| v == value);
+        Self {
+            wait_during_update: said(d::DURING_UPDATE_QUERY, d::DURING_UPDATE_WAIT),
+            report_after: said(d::REPORT_AFTER_QUERY, d::REPORT_AFTER_ON),
+        }
+    }
+
+    /// A retry or a resume of `source`: it goes on as that run was started, and never waits for an update.
+    pub(crate) fn again(source: &RunItem) -> Self {
+        Self {
+            wait_during_update: false,
+            report_after: source.report_after,
+        }
+    }
+}
+
 /// The write side of a start, after [`prepare`]: the idempotency claim, the request in S3, the Run item, the root Goal and `run.created`,
 /// one execution named after the run, and the run's search item. `claim_sha256` is what the claim compares for `key` (a fresh start hashes
 /// the request, [`Prepared::claim`]; a retry hashes the blocked run's id with it, so a key cannot return the run of another start). `link` names the run the new
-/// Run item names in `continueFrom` ([`Link::run_id`]): the source of a follow-up, or the run a retry or a resume starts again. `wait_during_update`
-/// lets a new run that arrives while a
-/// deploy holds the stage wait in the stage's queue in place of the 409.
+/// Run item names in `continueFrom` ([`Link::run_id`]): the source of a follow-up, or the run a retry or a resume starts again. `words` are what the start
+/// says beside its request.
 pub(crate) async fn start_prepared<S: Store, B: Blobs, E: Execution>(
     prepared: &Prepared,
     key: &str,
@@ -1306,16 +1329,15 @@ pub(crate) async fn start_prepared<S: Store, B: Blobs, E: Execution>(
     link: Link<'_>,
     caller: &str,
     deps: &Deps<S, B, E>,
-    wait_during_update: bool,
+    words: StartWords,
 ) -> Reply {
     let linked_to = link.run_id();
     let Prepared {
         request,
-        canonical,
-        claim: _,
         notes: prepared_notes,
         owner,
         later,
+        ..
     } = prepared;
     // Issue 1396: the owner of the new run, and the controller that acts when it starts a run from another owner's run. The claim of the
     // key stays the caller's own.
@@ -1419,7 +1441,7 @@ pub(crate) async fn start_prepared<S: Store, B: Blobs, E: Execution>(
                 // condition keeps it, and its hold waits for the update once the condition holds; any other run waits for the update alone,
                 // at the end of the stage's queue.
                 Ok(crate::admission::Look::Closed { age_s })
-                    if wait_during_update && found.is_none() =>
+                    if words.wait_during_update && found.is_none() =>
                 {
                     if request.start_when.is_some() {
                         notes.push(format!(
@@ -1466,8 +1488,9 @@ pub(crate) async fn start_prepared<S: Store, B: Blobs, E: Execution>(
                         deployed,
                         update_wait,
                         acting: acting.clone(),
+                        report_after: words.report_after,
                     };
-                    match create_run(&run_id, owner, request, canonical, new, deps).await {
+                    match create_run(&run_id, owner, prepared, new, deps).await {
                         Ok(run) => run,
                         Err(e) => return unavailable(&e, RETRY),
                     }
@@ -2144,13 +2167,16 @@ struct NewRun<'a> {
     update_wait: Option<UpdateWait>,
     /// Issue 1396: the controller that starts this run from another owner's run (`actingPrincipalArn`).
     acting: Option<String>,
+    /// Issue 1527: [`StartWords::report_after`].
+    report_after: bool,
 }
 
 async fn create_run<S: Store, B: Blobs, E: Execution>(
     run_id: &str,
     owner: &str,
-    request: &StartDirectRunRequest,
-    canonical: &[u8],
+    Prepared {
+        request, canonical, ..
+    }: &Prepared,
     new: NewRun<'_>,
     deps: &Deps<S, B, E>,
 ) -> Result<RunItem, StoreError> {
@@ -2159,11 +2185,12 @@ async fn create_run<S: Store, B: Blobs, E: Execution>(
         deployed,
         update_wait,
         acting,
+        report_after,
     } = new;
     let request_uri = deps.blobs.put(&s3::request_key(run_id), canonical).await?;
     let now = now_rfc3339();
-    let backend_version = backend_version_of(&deployed);
     let run = RunItem {
+        backend_version: Some(backend_version_of(&deployed)),
         // Issue 1396: the controller that started the run from another owner's run; the run is that owner's.
         acting_principal_arn: acting,
         cancel_requested_at: None,
@@ -2191,6 +2218,7 @@ async fn create_run<S: Store, B: Blobs, E: Execution>(
         runtime_endpoint: None,
         aborted: None,
         delivery_problem: None,
+        report_after,
         // The id of the source run (a follow-up) or of the blocked run (a retry); the stored request of a follow-up keeps the head control-api
         // resolved beside its own `continueFrom`.
         continue_from: linked_to.map(str::to_string),
@@ -2204,7 +2232,6 @@ async fn create_run<S: Store, B: Blobs, E: Execution>(
         // Written by run-session when it goes on from a copy it read back from a stopped session's storage.
         recovered_copy: None,
         // Issue 1135: the version the stage reports now; the delivery names it in the run's evidence.
-        backend_version: Some(backend_version),
         // Issue 1145: the condition of a held run; run-session removes it in the write that launches the run. A run that waits for
         // the stage's update alone holds the time of its request (`updateWait.since`, a time already reached), so the hold of this release
         // waits for the update (the rule of a held run whose time comes during an update), and the hold of a release that predates the

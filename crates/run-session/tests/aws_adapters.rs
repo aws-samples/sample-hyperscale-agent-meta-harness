@@ -600,6 +600,22 @@ async fn b854_a_used_copy_is_named_on_the_run_item_only_over_none_or_an_earlier_
     assert_eq!(stored["bundleBytes"], json!({"N": "4096"}), "{stored}");
 }
 
+/// Issue 1527: the token of the state that waits for the report has a member of its own; the turn's token stays.
+#[tokio::test]
+async fn i1527_the_reports_token_is_written_to_its_own_member_of_the_turn_item() {
+    let r = json10(vec![(200, "{}"), (500, DDB_500)]);
+    let s = ddb(&r);
+    s.set_report_token(RUN, "direct", 1, "bmV3").await.unwrap();
+    let failed = s.set_report_token(RUN, "direct", 1, "bmV3").await;
+    assert_eq!(failed.unwrap_err().error_type(), "RunSessionUnavailable");
+    let b = &bodies(&r)[0];
+    let key = json!({"PK": {"S": run_pk()}, "SK": {"S": "TURN#direct#000001"}});
+    assert_eq!(b["Key"], key);
+    assert_eq!(b["UpdateExpression"], "SET reportTokenCiphertext = :c");
+    assert_eq!(b["ConditionExpression"], "attribute_exists(PK)");
+    assert_eq!(b["ExpressionAttributeValues"], json!({":c": {"S": "bmV3"}}));
+}
+
 #[tokio::test]
 async fn a_turn_is_created_once_its_token_replaced_and_its_invocation_recorded() {
     let r = json10(vec![

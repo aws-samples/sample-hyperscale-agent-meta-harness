@@ -172,6 +172,22 @@ pub struct TurnCompleteRequest {
     /// read as a session that made its report or skipped it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report_owed: Option<bool>,
+    /// Protocol 1.94.0 (issue 1527): the clean-checkout test report of this head runs after this call, and a [`ReportCompleteRequest`] ends it.
+    /// Only for an invocation that said `reportAfter`; worker-api keeps it only from a call that proved the run's completion key.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub report_follows: bool,
+}
+
+/// Protocol 1.94.0 (issue 1527): the end of a clean-checkout test report that ran after its turn-complete (`reportFollows`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ReportCompleteRequest {
+    pub run_id: String,
+    pub agent_id: String,
+    pub turn: u32,
+    /// The record of the report object agentd stored; absent when it stored none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report: Option<crate::output_pins::OutputPin>,
 }
 
 /// Where in agentd the engine failure was seen: only failures on the engine transport can be

@@ -6,7 +6,7 @@ import { ACCOUNT, names, REGION, stageConfig } from "../lib/config.ts";
 
 // The private /internal API: IAM auth, worker-api Lambda.
 // `message-history` is the read of the run's delivered messages that a worker asks at the start of a session.
-const ROUTES = ["creds", "heartbeat", "turn-complete", "events", "message-session", "message-claim", "message-seal", "message-outcome", "message-history"];
+const ROUTES = ["creds", "heartbeat", "turn-complete", "report-complete", "events", "message-session", "message-claim", "message-seal", "message-outcome", "message-history"];
 // The research route adds a `research` resource and five more POST routes below it (infra/test/research.test.ts).
 const RESEARCH_ROUTES = ["search", "fetch", "repo", "job", "limits"];
 
@@ -44,7 +44,7 @@ describe("control stack", () => {
     expect(JSON.stringify(deny.Condition)).toContain("aws:SourceVpce");
   });
 
-  test("fourteen POST routes under /internal with IAM auth and Lambda proxy integration", () => {
+  test("fifteen POST routes under /internal with IAM auth and Lambda proxy integration", () => {
     const resources = onApi("AWS::ApiGateway::Resource", "hamh-direct-internal").map((p) => p.PathPart);
     expect(resources.sort()).toEqual(["internal", ...ROUTES, "research", ...RESEARCH_ROUTES].sort());
     const methods = onApi("AWS::ApiGateway::Method", "hamh-direct-internal");

@@ -233,7 +233,7 @@ pub const ENTRIES: &[Entry] = &[
     ),
     sub(
         "decisions",
-        "[--download <file>]",
+        "[--all] [--download <file>]",
         "List the open decisions your runs wait on, needed-by time first",
         Fx::LOCAL_WRITE,
         NoRun,
@@ -847,13 +847,13 @@ pub fn effects_of(command: &Command) -> Effects {
         | Command::Link { .. }
         | Command::MessageStatus { .. }
         | Command::Emptied { .. }
-        | Command::Doctor { .. } => Effects::NONE,
-        // Issue 1262: the list reads; `--download` writes one file on this machine.
-        Command::Decisions { download: None } => Effects::NONE,
-        // Issue 21: the totals are a read.
-        Command::Costs { .. } => Effects::NONE,
-        Command::Decisions { download: Some(_) } => Effects::LOCAL_WRITE,
-        Command::Pull { .. } | Command::Clone { .. } => Effects::LOCAL_WRITE,
+        | Command::Doctor { .. }
+        | Command::Costs { .. }
+        | Command::Decisions { download: None, .. } => Effects::NONE,
+        // Issue 1262: `--download` writes one file on this machine.
+        Command::Pull { .. } | Command::Clone { .. } | Command::Decisions { .. } => {
+            Effects::LOCAL_WRITE
+        }
         Command::Push { .. } => Effects::DATA_LEAVES
             .union(Effects::LOCAL_WRITE)
             .union(Effects::TERMINAL_HANDOFF),

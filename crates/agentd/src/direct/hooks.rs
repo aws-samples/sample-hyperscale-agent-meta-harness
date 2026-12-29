@@ -1452,6 +1452,11 @@ impl Hooks {
         self.inner.slots.iter().map(|s| s.hook.name()).collect()
     }
 
+    /// Whether module `name` is in the set and still on.
+    pub fn is_live(&self, name: &str) -> bool {
+        self.inner.live().any(|s| s.hook.name() == name)
+    }
+
     /// The tap to hand to the ACP client; `None` for an empty set, so a run with no module installs nothing.
     pub fn tap(&self) -> Option<Arc<dyn WireTap>> {
         (!self.is_empty()).then(|| Arc::new(self.clone()) as Arc<dyn WireTap>)

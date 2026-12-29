@@ -426,6 +426,8 @@ pub enum GatewayRequest {
     Stage(StageRequest),
     NewRepo(NewRepoRequest),
     PushPr(PushPrRequest),
+    /// Issue 1527: the run machine posts the result of a report that ran after the delivery.
+    PostReport(PostReportRequest),
     /// Issue 1336: control-api's start check asks whether a base branch exists; read only.
     BaseExists(BaseExistsRequest),
     /// Issue 1393: control-api stages the branch a message brings in for a running session.
@@ -436,6 +438,18 @@ pub enum GatewayRequest {
     /// Issue 1471: the state `Plan` of the pull request check machine (`statemachines/prcheck.asl.json`) asks whether to start the build,
     /// pause and try it again, or end (`crate::pr_check`). Internal to the delivery Lambda: no wire member.
     PrCheck(crate::pr_check::PrCheckRequest),
+}
+
+/// Issue 1527 (operation `post-report`): the comment with the result of the clean-checkout test report on the pull request the run opened.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PostReportRequest {
+    pub run_id: String,
+    pub target: RepoTarget,
+    pub pull_request_id: String,
+    /// The commit `push-pr` pushed, which the report is of.
+    pub head_sha: String,
+    pub comment: String,
 }
 
 /// Protocol 1.90.0 (issue 1393, operation `stage-message-branch`): the branch of a message, staged within the gateway's own
@@ -826,6 +840,7 @@ impl<C: CodeCommit, A: Allowlist + FollowUpIntents, B: Blobs, R: Remotes> Gatewa
                 GatewayRequest::PushPr(r) => {
                     to_value(&Box::pin(self.push_pr_by(&r, deadline_ms)).await?)
                 }
+                GatewayRequest::PostReport(r) => Box::pin(self.post_report(&r)).await,
                 // Line 1 (issues 1336 and 1393): the read-only base check, the branch of a message and its stage off the request path share
                 // the one bound of the operation (issue 1430).
                 GatewayRequest::BaseExists(r) => to_value(&Box::pin(self.base_exists(&r)).await?),
@@ -2435,6 +2450,49 @@ impl<C: CodeCommit, A: Allowlist + FollowUpIntents, B: Blobs, R: Remotes> Gatewa
                 client_request_token: token,
             })
             .await
+    }
+
+    /// Issue 1527: one comment with the report's result, scanned as every text of the harness's delivery is. CodeCommit refuses a pair of equal
+    /// commits, which a merged pull request can report, so the merge base is the second one to compare with. Each pair has its own token, so a
+    /// refused first try cannot stand for the second; a token that was used says that an earlier try, whose answer was lost, posted the comment.
+    async fn post_report(&self, r: &PostReportRequest) -> Result<Value, DeliveryError> {
+        let hr = harness_ref(&r.run_id)?;
+        let (name, _) = self.resolve(&r.target).await?;
+        let id = r.pull_request_id.as_str();
+        let mut pr = self.codecommit.get_pull_request(id).await?;
+        if pr.repository != name || pr.source_ref != hr.as_str() {
+            return Err(DeliveryError::Refused(format!(
+                "refused: pull request {id} is not the run's"
+            )));
+        }
+        let mut comment = r.comment.clone();
+        if pr.source_commit != r.head_sha {
+            comment.push_str(&format!(
+                "\nThe report is of commit {}; the branch has moved since.",
+                r.head_sha
+            ));
+        }
+        let texts = [crate::outgoing::Outgoing::text(
+            "test report comment",
+            &comment,
+        )];
+        let left =
+            crate::outgoing::leave_out_flagged(&self.gitleaks_bin, &self.work_root, &texts).await?;
+        if let Some(Some(l)) = left.into_iter().next() {
+            comment = String::from_utf8_lossy(&l.body).into_owned();
+        }
+        check_comment(&comment)?;
+        let token = format!("hamh-pr-{}-report", r.run_id);
+        let mut said = self.post(&name, &pr, &comment, token.clone()).await;
+        let used = |said: &Result<(), DeliveryError>| matches!(said, Err(DeliveryError::Invalid(m)) if m.contains("IdempotencyParameterMismatch"));
+        if matches!(said, Err(DeliveryError::Invalid(_))) && !used(&said) {
+            pr.destination_commit = pr.merge_base.clone();
+            said = self.post(&name, &pr, &comment, format!("{token}-mb")).await;
+        }
+        if !used(&said) {
+            said?;
+        }
+        Ok(serde_json::json!({ "posted": true }))
     }
 
     /// Issue 455: where the pull request of a follow-up run points, decided once. The run's record `FOLLOWUP#<runId>` is read first: a

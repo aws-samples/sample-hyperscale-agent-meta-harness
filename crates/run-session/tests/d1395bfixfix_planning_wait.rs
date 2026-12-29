@@ -100,7 +100,8 @@ impl Lambdas for World {
                 // Issues 1336 and 1393: control-api invokes these three; the run machine never does.
                 GatewayRequest::BaseExists(_)
                 | GatewayRequest::FetchBranch(_)
-                | GatewayRequest::StageMessageBranch(_) => {
+                | GatewayRequest::StageMessageBranch(_)
+                | GatewayRequest::PostReport(_) => {
                     panic!("the run machine invokes no base-exists or fetch-branch")
                 }
                 // Issue 1471: the pull request check machine asks pr-check; the run machine never does.
@@ -149,10 +150,10 @@ fn input() -> Value {
     json!({"runId": RUN})
 }
 
-/// The tries one execution's history holds for a wait, from the measured resource (25,000 events), the rest of a run (23,850 kept),
+/// The tries one execution's history holds for a wait, from the measured resource (25,000 events), the rest of a run (23,882 kept),
 /// planning once (110) and the worst decided try of the definition (72 events: the step, `Prepare` and `NeedsRepo` twice and
 /// `PlanningWait`; the Choice and the Pass that bound the loop of a Lambda throttle are not on a decided try's path).
-const WAIT_TRIES: u64 = (25_000 - 23_850 - 110) / 72;
+const WAIT_TRIES: u64 = (25_000 - 23_882 - 110) / 72;
 
 /// The slot offsets T_0 .. T_N of ruling 1 in ms, worked out here from its text: c_i = min(10 x 2^(i-1), 240) s, B_i their sums, K = 6,
 /// E = max(H - B_N, 0), T_i = min(H, B_i + E x (max(i - K, 0) / (N - K))^3).
@@ -391,7 +392,7 @@ async fn d1395bfixfix_a_lambda_throttle_of_prepare_that_lasts_to_the_deadline_en
  {
     // The run may last 2 hours. CodeCommit throttles the first try; from then on Lambda throttles every invoke of `Prepare` (the decision
     // of that try is the first two invokes: the one after the stage, and the one after the wait is the third).
-    // The run may last 30 minutes, the shortest run: the history holds about 32 loops of 120 s (about 1 h 4 min), so the deadline
+    // The run may last 30 minutes, the shortest run: the history holds about 31 loops of 120 s (about 1 h 2 min), so the deadline
     // comes first (14 tries since the review of the merged planning wait; a 2-hour run would end on the history).
     let deadline = start_ms() + H_MS / 2;
     let (mem, w, out) = throttled_walk(
@@ -544,7 +545,7 @@ async fn d1395bfixfix_a_lambda_throttle_of_prepare_after_a_later_try_still_ends_
     // Review of this change: CodeCommit throttles every try; Lambda throttles `Prepare` from its fourth invoke on, the decision of the
     // second throttle. The state then holds the answer of the `prepare` after the first wait (invoke 3), not a decision: that answer must
     // carry the wait's limit too, or `PlanningLeft` finds none and the loop has no end.
-    // The run may last 30 minutes, the shortest run: the history holds about 32 loops of 120 s (about 1 h 4 min), so the deadline
+    // The run may last 30 minutes, the shortest run: the history holds about 31 loops of 120 s (about 1 h 2 min), so the deadline
     // comes first (14 tries since the review of the merged planning wait; a 2-hour run would end on the history).
     let deadline = start_ms() + H_MS / 2;
     let (mem, w, out) = throttled_walk(

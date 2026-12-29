@@ -450,6 +450,7 @@ fn package_req(
     source: HeadSource,
 ) -> PackageRequest {
     PackageRequest {
+        with_report: false,
         run_id: RUN.into(),
         repo: FIXTURE.into(),
         base_sha: Some(w.base.clone()),

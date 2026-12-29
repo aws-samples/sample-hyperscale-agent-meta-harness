@@ -165,6 +165,29 @@ pub struct DynamoStore {
 }
 
 impl DynamoStore {
+    /// Writes a task token of the Turn item `n`: `name` is the member that holds it.
+    async fn set_token(
+        &self,
+        run_id: &str,
+        agent_id: &str,
+        n: u32,
+        name: &str,
+        ciphertext: &str,
+    ) -> Res<()> {
+        self.client
+            .update_item()
+            .table_name(&self.table)
+            .key("PK", s(keys::run_pk(run_id)))
+            .key("SK", s(keys::turn_sk(agent_id, n)))
+            .update_expression(format!("SET {name} = :c"))
+            .condition_expression("attribute_exists(PK)")
+            .expression_attribute_values(":c", s(ciphertext))
+            .send()
+            .await
+            .map(|_| ())
+            .map_err(|e| unavailable(sdk_context(&e)))
+    }
+
     async fn get_item<T: DeserializeOwned>(&self, pk: String, sk: String) -> Res<Option<T>> {
         let out = self
             .client
@@ -839,18 +862,19 @@ impl Store for DynamoStore {
         n: u32,
         ciphertext: &str,
     ) -> Res<()> {
-        self.client
-            .update_item()
-            .table_name(&self.table)
-            .key("PK", s(keys::run_pk(run_id)))
-            .key("SK", s(keys::turn_sk(agent_id, n)))
-            .update_expression("SET taskTokenCiphertext = :c")
-            .condition_expression("attribute_exists(PK)")
-            .expression_attribute_values(":c", s(ciphertext))
-            .send()
+        self.set_token(run_id, agent_id, n, "taskTokenCiphertext", ciphertext)
             .await
-            .map(|_| ())
-            .map_err(|e| unavailable(sdk_context(&e)))
+    }
+
+    async fn set_report_token(
+        &self,
+        run_id: &str,
+        agent_id: &str,
+        n: u32,
+        ciphertext: &str,
+    ) -> Res<()> {
+        self.set_token(run_id, agent_id, n, "reportTokenCiphertext", ciphertext)
+            .await
     }
 
     async fn mark_turn_invoked(&self, run_id: &str, agent_id: &str, n: u32) -> Res<()> {

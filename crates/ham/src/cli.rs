@@ -166,7 +166,8 @@ async fn connect(cfg: &Config, shown: &str) -> Result<CliApi, String> {
     .await?;
     backends.install_title_version();
     Ok(Api::new(Arc::new(backends))
-        .waiting_during_update(ham_core::config::wait_for_stage_update(cfg)))
+        .waiting_during_update(ham_core::config::wait_for_stage_update(cfg))
+        .reporting_after_delivery(ham_core::config::report_after_delivery(cfg)))
 }
 
 /// The one-stage client of the top-level keys, for `ham-admin`, which administers a single stage.
@@ -1011,9 +1012,9 @@ pub async fn execute<P: ControlPlane>(
         }
         Command::ModelsServer => cmd_models_server(api, ctx.cfg, ctx.env, json, out).await,
         Command::Pr { run_id } => commands::cmd_pr(api, run_id, json, out).await,
-        // Issue 1262: the open decision records of the user's runs.
-        Command::Decisions { download } => {
-            crate::decisions_cmd::run(api, download.as_deref(), json, out).await
+        Command::Decisions { all, download } => {
+            let days = (!all).then(|| ham_core::config::decisions_days(ctx.cfg));
+            crate::decisions_cmd::run(api, days, download.as_deref(), json, out).await
         }
         // Issue 21: the cost totals of the user's runs.
         Command::Costs { by, since, until } => {

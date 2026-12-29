@@ -291,9 +291,14 @@ const ABOUT_MODELS: &str =
     "The built-in model list works offline. The list marks the default model.";
 const OPT_MODELS_SERVER: &str =
     "Ask the service in your AWS account for its model list instead of the built-in list.";
-const ABOUT_DECISIONS: &str = "A run writes a choice only you can make to .ham/decisions/<slug>.md with a needed-by time and works on with its own pick. Each row names the run, the question, the pick, the time and what the run does without an answer. Answer a run that works with ham say <runId> '<text>'; answer a run that ended with ham continue <runId> '<text>'.";
-const OPT_DECISIONS_DOWNLOAD: &str =
-    "Write every open decision to this one Markdown file and write nothing else.";
+const ABOUT_DECISIONS: &str = "A run writes a choice only you can make to .ham/decisions/<slug>.md with a needed-by time and works on with its own pick. Each row names the run, the question, the pick, the time and what the run does without an answer. Answer a run that works with ham say <runId> '<text>'; answer a run that ended with ham continue <runId> '<text>'. The list holds the decisions of runs that work and of ended runs that no newer run follows and that ended in the last ui.decisions_days days (7); a question repeated along a chain of ended runs stands once, at the newest run; a run that works keeps its own; one line counts the rest.";
+const OPTS_DECISIONS: [(&str, &str); 2] = [
+    ("--all", "List every open decision of every run."),
+    (
+        "--download <file>",
+        "Write the list to this one Markdown file and write nothing else.",
+    ),
+];
 const ABOUT_COSTS: &str = "The stage prices the tokens your runs' turns reported with its pinned price table: one row per model, run or UTC day a run was created (its start submitted, also for a held start), with the part of the USD that prompt-cache writes and reads cost. A session whose prompts pass a model's long-context threshold in sum costs a range, <low> to <high>, because the size of each request is not recorded yet. With several backends every backend is read; --backend <alias> reads one. The Bedrock bill of your AWS account is the authority.";
 const OPT_COSTS_BY: &str = "Group the totals by model (default), by run or by UTC day.";
 const OPT_COSTS_SINCE: &str = "Count the runs created on this UTC day or later.";
@@ -518,7 +523,7 @@ fn forms(name: &str) -> Vec<String> {
             "ham runs --ref <key> [--probes]",
             "ham runs --q <text> [--probes]",
         ]),
-        "decisions" => fixed(&["ham decisions [--json] [--download <file>]"]),
+        "decisions" => fixed(&["ham decisions [--all] [--json] [--download <file>]"]),
         "costs" => {
             fixed(&["ham costs [--by run|model|day] [--since <day>] [--until <day>] [--json]"])
         }
@@ -663,7 +668,7 @@ fn sections(name: &str) -> Vec<Section> {
             ("--wait <minutes>", OPT_UPDATE_WAIT),
         ]),
         "cancel" => with_json(&[("--discard", OPT_CANCEL_DISCARD)]),
-        "decisions" => with_json(&[("--download <file>", OPT_DECISIONS_DOWNLOAD)]),
+        "decisions" => with_json(&OPTS_DECISIONS),
         "risk" => with_json(&[
             ("--reason <text>", OPT_RISK_REASON),
             ("--hotfix-run <runId>", OPT_RISK_HOTFIX),

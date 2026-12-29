@@ -473,6 +473,10 @@ pub struct RunTable {
     /// the member `--keep-uploads` sends for one run. Unset and `false` leave the stage to delete them when the run ends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_uploads: Option<bool>,
+    /// Issue 1527: `true` has a run delivered before its clean-checkout test report runs; the report is added after. The start says it with the
+    /// query word `reportAfter=1`. Unset and `false` keep the delivery behind the report.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report_after_delivery: Option<bool>,
     /// Issue 578: which DOX starter `ham rules init` installs in the skill `lifecycle-delivery`: `off`, `on` (the default) or `hard`. Read by
     /// `ham rules init` ([`dox_mode`]); a run sends the skill file as it is and carries no request member for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -540,6 +544,10 @@ pub struct UiTable {
     /// 16 unless this says otherwise, and 0 prints no block. No flag and no environment variable take part.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failed_output_lines: Option<u32>,
+    /// Issue 1542: how many days after its end a run's open decisions stay in the list of `ham decisions`, 0 to 365; 7 unless this says
+    /// otherwise, and 0 sets no limit. No flag and no environment variable take part.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decisions_days: Option<u32>,
 }
 
 /// The keys of `[engine]`.
@@ -711,7 +719,7 @@ pub enum ConfigError {
 }
 
 /// The settable keys as `(file name, name `ham config` prints)`. A key of a table is dotted in both columns.
-pub const KEYS: [(&str, &str); 86] = [
+pub const KEYS: [(&str, &str); 88] = [
     ("apiEndpoint", "api_endpoint"),
     ("region", "region"),
     ("awsProfile", "aws_profile"),
@@ -783,6 +791,7 @@ pub const KEYS: [(&str, &str); 86] = [
     ("run.pr_into_base", "run.pr_into_base"),
     ("run.wait_for_stage_update", "run.wait_for_stage_update"),
     ("run.keep_uploads", "run.keep_uploads"),
+    ("run.report_after_delivery", "run.report_after_delivery"),
     ("run.secret_repair", "run.secret_repair"),
     ("ui.new_run_layout", "ui.new_run_layout"),
     ("ui.signed_links", "ui.signed_links"),
@@ -813,6 +822,7 @@ pub const KEYS: [(&str, &str); 86] = [
     ),
     ("tags.meaning_search", "tags.meaning_search"),
     ("ui.failed_output_lines", "ui.failed_output_lines"),
+    ("ui.decisions_days", "ui.decisions_days"),
 ];
 
 /// Issue 1350: the threshold of `no_progress` transitions from the file, in seconds: `run.watch_no_progress_after_minutes`; `None` when unset.
@@ -842,6 +852,14 @@ pub fn wait_for_stage_update(cfg: &Config) -> bool {
         .as_ref()
         .and_then(|r| r.wait_for_stage_update)
         .unwrap_or(true)
+}
+
+/// Issue 1527: whether a start asks for the delivery before the clean-checkout test report: `run.report_after_delivery`, off unless the file
+/// says `true`.
+pub fn report_after_delivery(cfg: &Config) -> bool {
+    cfg.run
+        .as_ref()
+        .is_some_and(|r| r.report_after_delivery == Some(true))
 }
 
 /// The default of `api_endpoint_lookup_wait_seconds` (issue 1459): a command keeps trying a call for 120 s while the stage address does not
@@ -1225,6 +1243,18 @@ pub fn meaning_search_on(cfg: &Config) -> bool {
         .as_ref()
         .and_then(|t| t.meaning_search)
         .unwrap_or(true)
+}
+
+/// The days of `ham decisions` when `ui.decisions_days` says nothing (issue 1542).
+pub const DEFAULT_DECISIONS_DAYS: u32 = 7;
+
+/// How many days after its end a run's open decisions stay in the list of `ham decisions`: `ui.decisions_days` of the file, else
+/// [`DEFAULT_DECISIONS_DAYS`]; 0 sets no limit.
+pub fn decisions_days(cfg: &Config) -> u32 {
+    cfg.ui
+        .as_ref()
+        .and_then(|u| u.decisions_days)
+        .unwrap_or(DEFAULT_DECISIONS_DAYS)
 }
 
 /// The lines of each failed step's output `ham pull` and `ham watch` print when `ui.failed_output_lines` says nothing (issue 1475): the

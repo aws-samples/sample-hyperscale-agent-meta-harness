@@ -180,7 +180,7 @@ pub(crate) async fn retry<S: Store, B: Blobs, E: Execution>(
         direct::Link::Again(run_id),
         caller,
         deps,
-        false,
+        direct::StartWords::again(&source),
     )
     .await;
     // Issue 1396: a controller's retry of another owner's run is one log line under the acting role.

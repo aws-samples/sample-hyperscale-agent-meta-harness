@@ -955,3 +955,5 @@ mod i1512_cancelled_run_readers;
 mod i1509_unseen_questions;
 
 mod i1516_tests_line;
+
+mod i1527_report_after;

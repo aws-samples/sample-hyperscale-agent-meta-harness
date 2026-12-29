@@ -297,3 +297,5 @@ mod i1490d_stored_model;
 
 mod i1375_answer_taker;
 mod i1503_review_head;
+
+mod i1527_report_after;

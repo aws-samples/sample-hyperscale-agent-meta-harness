@@ -647,6 +647,34 @@ const INVOCATION_1_90: &[&str] = &[
     "timeoutS",
     "turn",
 ];
+/// 1.94.0 (issue 1527): `reportAfter`, which run-session writes for a run whose start asked for it.
+const INVOCATION_1_94: &[&str] = &[
+    "agentId",
+    "checkWaitS",
+    "contentFilterChain",
+    "credentials",
+    "delivery",
+    "engine",
+    "failover",
+    "inputWaitS",
+    "internalApiUrl",
+    "kind",
+    "model",
+    "nonce",
+    "packagesToken",
+    "packagesTokenExpiresAt",
+    "providerSilenceS",
+    "region",
+    "repo",
+    "reportAfter",
+    "request",
+    "runId",
+    "runtimeSessionId",
+    "slice",
+    "snapshotEveryS",
+    "timeoutS",
+    "turn",
+];
 const CONTROLS: &[&str] = &[
     crate::messages::MESSAGE_NEXT_CONTROL,
     crate::messages::MESSAGE_NOW_CONTROL,
@@ -755,6 +783,12 @@ pub const ROWS: &[Row] = &[
     Row {
         controls: CONTROLS_1_90,
         ..row_with("1.93.0", INVOCATION_1_90, SLICE_1_90, REQUEST_1_90)
+    },
+    // 1.94.0 (issue 1527): the invocation member `reportAfter` (`INVOCATION_1_94`). The start's choice is a query word and a member of the Run
+    // item, so the request list is that of 1.93.0 and no stored request waits for a newer image.
+    Row {
+        controls: CONTROLS_1_90,
+        ..row_with("1.94.0", INVOCATION_1_94, SLICE_1_90, REQUEST_1_90)
     },
 ];
 

@@ -126,7 +126,7 @@ where
 
 /// Runs `op` once more when it failed: the steps after an accepted invocation are cheap, safe to repeat, and the
 /// Step Functions retry that follows a failure here costs a 409 round trip and a new task token.
-async fn twice<T, F, Fut>(op: F) -> Res<T>
+pub(crate) async fn twice<T, F, Fut>(op: F) -> Res<T>
 where
     F: Fn() -> Fut,
     Fut: Future<Output = Res<T>>,
@@ -212,12 +212,61 @@ fn target_mode(run: &harness_protocol::store::RunItem) -> String {
         .unwrap_or_else(|| "repo".into())
 }
 
+/// The slice member of session `n`. A run of one session that is already on its last slice carries none.
+fn slice_member(
+    n: u32,
+    plan: &crate::slices::SlicePlan,
+    restore_head: Option<&str>,
+    row: &harness_protocol::image_rows::Row,
+) -> Option<DirectSlice> {
+    (n > 1 || !plan.last).then(|| DirectSlice {
+        last: plan.last,
+        base_sha: (n > 1).then(|| plan.base_sha.clone()).flatten(),
+        restore_head: (n > 1).then(|| restore_head.map(str::to_string)).flatten(),
+        sessions_before: (n > 1).then_some(plan.sessions_before),
+        brief: (n > 1).then(|| plan.brief.clone()).flatten(),
+        secret_findings: if n > 1 {
+            plan.secret_findings.clone()
+        } else {
+            Vec::new()
+        },
+        secret_findings_left_out: if n > 1 {
+            plan.secret_findings_left_out
+        } else {
+            0
+        },
+        // Issue 1339: the report session; an invocation of every other slice leaves the member off the wire.
+        report_only: n > 1 && plan.report_only,
+        // Review of issue 1339 (finding 2): the run has time for a report session after this one; only to an image whose row reads the
+        // member, so an older image gets the invocation it always got and keeps today's skip.
+        report_session_ok: plan.report_session_ok && row.slice.contains(&"reportSessionOk"),
+    })
+}
+
+/// Issue 1527: whether the session makes its report after the run is delivered, given a definition with the states that add it: the start asked
+/// for it, there is a report to make and the image reads the member. A stage with a cap on its Instances sessions keeps the earlier order: the
+/// next held run starts while this machine still works and would be refused.
+fn reports_after<S, T, M, R, B, P>(
+    deps: &Deps<S, T, M, R, B, P>,
+    run: &harness_protocol::store::RunItem,
+    request: &harness_protocol::api::v1::StartDirectRunRequest,
+    row: &harness_protocol::image_rows::Row,
+    compute: Compute,
+) -> bool {
+    let capped = compute == Compute::Instances && deps.cfg.compute.max_active.is_some();
+    run.report_after
+        && request.report_tests != Some(false)
+        && row.invocation.contains(&"reportAfter")
+        && !capped
+}
+
 pub async fn start_session<S, T, M, R, B, P>(
     deps: &Deps<S, T, M, R, B, P>,
     run_id: &str,
     task_token: &str,
     staged: &Value,
     slice: u32,
+    report_after: bool,
 ) -> Res<StartAck>
 where
     S: Store,
@@ -510,6 +559,9 @@ where
             fingerprint: None,
             usage: None,
             live_usage: None,
+            report_token_ciphertext: None,
+            report_pin: None,
+            report_ended_at: None,
             rules_digest: String::new(),
             role: Some(DIRECT_AGENT_ID.to_string()),
             rules_manifest: None,
@@ -678,29 +730,7 @@ where
     // 6. the invocation. The slice's prompt deadline is the plan's: the microVM's lifetime less the reserve, less what the run's total leaves.
     let timeout_s = plan.engine_s;
     let bucket = cfg.bucket.as_str();
-    // A run of one session that is already on its last slice carries no slice member.
-    let slice_member = (n > 1 || !plan.last).then(|| DirectSlice {
-        last: plan.last,
-        base_sha: (n > 1).then(|| plan.base_sha.clone()).flatten(),
-        restore_head: (n > 1).then(|| restore_head.clone()).flatten(),
-        sessions_before: (n > 1).then_some(plan.sessions_before),
-        brief: (n > 1).then(|| plan.brief.clone()).flatten(),
-        secret_findings: if n > 1 {
-            plan.secret_findings.clone()
-        } else {
-            Vec::new()
-        },
-        secret_findings_left_out: if n > 1 {
-            plan.secret_findings_left_out
-        } else {
-            0
-        },
-        // Issue 1339: the report session; an invocation of every other slice leaves the member off the wire.
-        report_only: n > 1 && plan.report_only,
-        // Review of issue 1339 (finding 2): the run has time for a report session after this one; only to an image whose row reads the
-        // member, so an older image gets the invocation it always got and keeps today's skip.
-        report_session_ok: plan.report_session_ok && row.slice.contains(&"reportSessionOk"),
-    });
+    let slice_member = slice_member(n, &plan, restore_head.as_deref(), row);
     let mut req = DirectInvocationRequest {
         kind: DirectKind::Direct,
         run_id: run_id.to_string(),
@@ -737,6 +767,7 @@ where
         // Issue 1354: the hold at the last seal for one check result, copied as `inputWaitS` is; 0 is no hold and no member. A worker
         // image that predates the member never gets here: `refuse_unread_request` held the start for it.
         check_wait_s: request.check_wait_s.filter(|s| *s != 0),
+        report_after: report_after && reports_after(deps, &run, &request, row, compute),
         slice: slice_member,
         // Every session of the run is told how the run delivers, so the worker can say it to the engine in its first words. The
         // worker reads how the run delivers from the target of the stored request (`harness_protocol::direct::delivery_to_say`),
@@ -904,6 +935,7 @@ where
             next.generation_started_at = Some(rfc3339(now_ms / 1000));
             next.status = harness_protocol::store::AgentStatus::Running;
             next.heartbeat_at = None;
+            next.report_open = false;
             let binding = next.creds.as_mut().ok_or_else(|| {
                 invalid(format!(
                     "the Agent item of run {run_id} has no credential binding"

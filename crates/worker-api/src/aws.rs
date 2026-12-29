@@ -15,6 +15,7 @@ use harness_protocol::messages::{
     ClaimRequest, ClaimResponse, HistoryResponse, MessageNotice, OutcomeRequest, OutcomeResponse,
     SealRequest, SealResponse, SessionAck, SessionReport,
 };
+use harness_protocol::output_pins::OutputPin;
 use harness_protocol::store::append::{
     Cancelled, Chunk, Offer, Reserve, ShardHead, event_item_bytes, plan_append,
 };
@@ -811,6 +812,55 @@ impl Store for DynamoStore {
             .await
             .map(|_| ())
             .map_err(unavailable)
+    }
+
+    async fn open_report(&self, run: &str, agent: &str, turn: u32) -> Result<(), StoreError> {
+        self.client
+            .update_item()
+            .table_name(&self.table)
+            .set_key(Some(Self::agent_key(run, agent)))
+            .update_expression("SET reportOpen = :true")
+            .condition_expression("sessionGeneration = :n")
+            .expression_attribute_values(":true", AttributeValue::Bool(true))
+            .expression_attribute_values(":n", AttributeValue::N(turn.to_string()))
+            .send()
+            .await
+            .map(|_| ())
+            .map_err(unavailable)
+    }
+
+    async fn end_report(
+        &self,
+        run: &str,
+        agent: &str,
+        turn: u32,
+        report: Option<&OutputPin>,
+    ) -> Result<(), StoreError> {
+        let mut update = self
+            .client
+            .update_item()
+            .table_name(&self.table)
+            .key("PK", s(keys::run_pk(run)))
+            .key("SK", s(keys::turn_sk(agent, turn)))
+            .update_expression("SET reportEndedAt = :now")
+            .condition_expression("attribute_exists(PK) AND attribute_not_exists(reportEndedAt)")
+            .expression_attribute_values(":now", s(now_rfc3339()));
+        if let Some(pin) = report {
+            let pin = serde_dynamo::to_attribute_value(pin).map_err(unavailable)?;
+            update = update
+                .update_expression("SET reportEndedAt = :now, reportPin = :pin")
+                .expression_attribute_values(":pin", pin);
+        }
+        match update.send().await {
+            Err(e)
+                if !e
+                    .as_service_error()
+                    .is_some_and(|se| se.is_conditional_check_failed_exception()) =>
+            {
+                Err(unavailable(e))
+            }
+            _ => Ok(()),
+        }
     }
 
     async fn record_turn_usage(

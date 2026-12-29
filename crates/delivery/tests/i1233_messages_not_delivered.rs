@@ -94,6 +94,7 @@ fn world() -> World {
 
 fn req(w: &World) -> PackageRequest {
     PackageRequest {
+        with_report: false,
         run_id: RUN.into(),
         repo: REPO.into(),
         base_sha: Some(w.base.clone()),

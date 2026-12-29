@@ -19,10 +19,10 @@ ham · Settings · config.toml
    Prompt help          on                                default  next run
    Wait for update      on                                default  next run
    Keep uploads         off                               default  next run
+   Report after         off                               default  restart
    Runway ask           24 hours                          default  now
    Same ticket          warn                              default  next run
    Watch session        not set                           default  next run
    Check wait           no hold                           default  next run
-   Preview engines      none                              default  next run
 
 Enter change · u use the default · e edit the file · Esc back · q quit

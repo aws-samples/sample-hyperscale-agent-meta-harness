@@ -219,6 +219,7 @@ async fn d761fix_the_zip_of_a_flattened_root_commit_export_says_its_report_could
         w.v.blobs.get(&verified_bundle_key(RUN)).unwrap(),
     );
     p.package(&PackageRequest {
+        with_report: false,
         run_id: RUN.into(),
         repo: REPO.into(),
         base_sha: Some(w.base.clone()),

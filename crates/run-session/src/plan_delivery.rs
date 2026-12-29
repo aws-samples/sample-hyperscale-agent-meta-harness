@@ -35,7 +35,7 @@ use harness_protocol::direct::{
     HARNESS_STOP_PREFIX, HeadSource, MAX_DIRECT_DETAIL_CHARS, MAX_DIRECT_OBSERVATIONS,
     MAX_DIRECT_SUMMARY_BYTES, MAX_OBSERVATION_CHARS, MAX_REPORT_BYTES, MAX_SLICES,
     MAX_STATE_MESSAGE_BYTES, REPORT_SKIPPED_NO_TIME, TestReport, TestReportStatus,
-    TestReportSummary, banned_claim_word, head_chars, message_preview, s3,
+    TestReportSummary, banned_claim_word, head_chars, message_preview, report_not_ready_reason, s3,
 };
 use harness_protocol::output_pins::{OutputPin, OutputPins};
 use harness_protocol::research::ThirdPartyMode;
@@ -48,7 +48,7 @@ use worker_api::handler::Minter;
 
 mod decision;
 mod pull_request;
-mod report;
+pub(crate) mod report;
 
 /// `TimeoutSeconds` of the `StartSession` task in `statemachines/direct.asl.json`: the longest the machine waits for the session.
 /// `tests/session_lost.rs` holds it to the file.
@@ -179,6 +179,10 @@ pub struct PlannedDelivery {
     /// a switch and in a plan made before the member existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_on: Option<EndedOn>,
+    /// Issue 1527: the test report of the delivered head runs after its turn-complete. It is the plan's word, so a `finalize` that is asked
+    /// again takes the same branch, and the machine reads it for the states behind `finalize`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub report_follows: bool,
 }
 
 /// Issue 1362: the model a run that switched ended on, and its switch count (at least 1).
@@ -293,6 +297,7 @@ impl EvidenceFile {
             rounds_clause: None,
             no_end_record: false,
             ended_on: ended_on_of(self.summary.as_ref()),
+            report_follows: false,
         }
     }
 }
@@ -1554,6 +1559,7 @@ where
     tell_delivering(&deps.store, run_id, *slice, decision.planned_at_ms, &head).await?;
     // The commit the validator judges from. For a follow-up of a run whose head no delivery check passed, that is further back
     // than the staged base; without one the validator judges every file of the head.
+    plan.report_follows = turn.as_ref().is_some_and(|t| t.report_follows);
     let judged = judged_base(deps, &asked).await?;
     let validate = validator_payload(deps, &asked, &head, &judged).await?;
     let mut ev = evidence(&asked, &decision, head.source, turn.as_ref());

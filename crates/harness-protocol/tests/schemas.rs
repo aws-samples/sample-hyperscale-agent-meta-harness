@@ -1198,6 +1198,16 @@ const FROZEN: &[(&str, &str)] = &[
         "1.93.0",
         "95e3826d0d831a81ebe59d0b1305b04ac8b8725db0317d298d8b203d8b4294ae",
     ),
+    // 1.94.0 (issue 1527), after release 5.80 published 1.93.0: a run is delivered before its clean-checkout test report. The invocation gains
+    // `reportAfter` (runtime.schema.json), turn-complete gains `reportFollows` and the route `/internal/report-complete` with `ReportCompleteRequest`
+    // ends such a report (openapi-internal.json); the Turn item gains `reportTokenCiphertext`, `reportPin` and `reportEndedAt`, the Agent item
+    // `reportOpen` and the Run item `reportAfter` (items.schema.json); the start takes the query word `reportAfter` (openapi-v1.json). Each
+    // member is left out when absent, so every other body is byte for byte one of 1.93.0. Both OpenAPI documents change their info.version. The
+    // line is unreleased.
+    (
+        "1.94.0",
+        "0b7061efaa9fe9fedcfb88fb7174e49ea0ddabdf8f6e8233a5aaaba93ecef138",
+    ),
 ];
 
 /// 1.26.0 adds one optional turn member after 1.25.0 shipped: the released line keeps its hash and
@@ -3192,7 +3202,7 @@ fn i1490d_frozen_1_92_0_is_a_new_line_and_the_1_91_0_line_did_not_move() {
 }
 
 /// 1.93.0 (issue 1375: the event of an answer the worker took, the event of an answer the service accepted, the question's `reportsTaken` and
-/// the summary's `answeredInput`) follows the 1.92.0 line, which release 5.78 published and which keeps its hash, and is the newest.
+/// the summary's `answeredInput`) follows the 1.92.0 line, which release 5.78 published and which keeps its hash; 1.94.0 (issue 1527) follows it.
 #[test]
 fn i1375_frozen_1_93_0_is_a_new_line_and_the_1_92_0_line_did_not_move() {
     let v192: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.92.0").collect();
@@ -3208,6 +3218,24 @@ fn i1375_frozen_1_93_0_is_a_new_line_and_the_1_92_0_line_did_not_move() {
     );
     assert_ne!(v192[0].1, v193[0].1);
     assert_eq!(next_line_after("1.92.0"), Some("1.93.0"));
+    // 1.94.0 (issue 1527) followed it: the line after it is that one's.
+    assert_eq!(next_line_after("1.93.0"), Some("1.94.0"));
+}
+
+/// 1.94.0 (issue 1527: the report after the delivery) follows the 1.93.0 line, which release 5.80 published and which keeps its hash, and is the newest.
+#[test]
+fn i1527_frozen_1_94_0_is_a_new_line_and_the_1_93_0_line_did_not_move() {
+    let of = |version: &str| -> Vec<&str> {
+        let lines = FROZEN.iter().filter(|(v, _)| *v == version);
+        lines.map(|(_, hash)| *hash).collect()
+    };
+    assert_eq!(
+        of("1.93.0"),
+        ["95e3826d0d831a81ebe59d0b1305b04ac8b8725db0317d298d8b203d8b4294ae"]
+    );
+    assert_eq!(of("1.94.0").len(), 1, "one pinned line per version");
+    assert_ne!(of("1.94.0"), of("1.93.0"));
+    assert_eq!(next_line_after("1.93.0"), Some("1.94.0"));
     // The newest line is the one of the crate's own version: a table that gained a line without the raise fails here.
     assert_eq!(FROZEN.last().map(|(v, _)| *v), Some(PROTOCOL_VERSION));
 }

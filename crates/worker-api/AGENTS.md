@@ -14,10 +14,14 @@ Owned by `crates/AGENTS.md`. Deployed by the control stack (`infra/lib/stacks/co
 
 ## Local Contracts
 
+- Issue 1527: a test report that runs after its turn-complete. `turn-complete` with `reportFollows` (kept only from a call that proved the run's completion key) sets `reportOpen` on the Agent item
+  (`Store::open_report`) before the run machine is told. `POST /internal/report-complete` needs that key too; it writes the record and the end on the Turn item (`Store::end_report`) and only then
+  looks for the token of the state that waits. run-session stores the token before it reads the end, so one of the two always sees the other: keep both orders. Heartbeats go to the report's token
+  first. `creds::decide` mints for a delivered run only while `reportOpen` is set and the binding is not revoked.
 - The caller is taken from the API Gateway IAM identity (`requestContext.identity.userArn`), never
   from the body; the body's run and agent must equal the caller's `<run>.<agent>` session name.
 - Re-mint only for an unrevoked, bound agent whose `runtimeSessionId` matches, whose root goal is
-  active and whose current nonce matches; the nonce rotates by a conditional write, so a replayed
+  active (or delivered while its report is open, as above) and whose current nonce matches; the nonce rotates by a conditional write, so a replayed
   nonce fails. Tags, source identity, session policy and the 3600 s duration are reproduced.
 - Denials return 403 with an `ApiError` that never echoes a nonce or credential.
 - `/internal/events` stores the batch through its shard's one append point:

@@ -52,6 +52,7 @@ fn evidence(engine: Option<Engine>) -> DirectEvidence {
 
 fn request(engine: Option<Engine>, base: &str, head: &str) -> PackageRequest {
     PackageRequest {
+        with_report: false,
         run_id: RUN.into(),
         repo: REPO.into(),
         base_sha: Some(base.into()),

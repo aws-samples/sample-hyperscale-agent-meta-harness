@@ -1136,6 +1136,10 @@
           "$ref": "#/$defs/RepoSource",
           "description": "`S3Bundle { uri: runs/<runId>/input/repo.bundle }`."
         },
+        "reportAfter": {
+          "description": "Protocol 1.94.0 (issue 1527): the state machine of the run can add a report after the delivery, so agentd sends `turn-complete` before it makes\nthe clean-checkout test report and `report-complete` after it. Left out when false: the report comes first, as before.",
+          "type": "boolean"
+        },
         "request": {
           "$ref": "#/$defs/InputRef",
           "description": "`runs/<runId>/input/request.json` and its SHA-256: the prompt, the rules and the optional nudge."

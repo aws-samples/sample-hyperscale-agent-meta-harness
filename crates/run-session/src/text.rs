@@ -468,12 +468,15 @@ pub enum ReportCase {
     Made,
     /// The report was not made (`not_run`, `no_command`): no test command ran, and the summary's sentence says why.
     NotMade,
+    /// Issue 1527: the report was not there yet when the pull request was opened; its result is a comment of its own.
+    Later,
 }
 
 impl ReportCase {
     /// The case of the summary `plan-delivery` puts in the evidence.
     pub fn of(report: Option<&TestReportSummary>) -> Self {
         match report.map(|s| s.status) {
+            Some(_) if report.is_some_and(TestReportSummary::not_ready) => Self::Later,
             None | Some(TestReportStatus::Off) => Self::NoReport,
             Some(TestReportStatus::Ran | TestReportStatus::TimedOut) => Self::Made,
             Some(TestReportStatus::NotRun | TestReportStatus::NoCommand) => Self::NotMade,
@@ -500,6 +503,9 @@ fn closing(name: &str, report: ReportCase) -> String {
         ),
         ReportCase::NotMade => format!(
             "Nothing in this pull request was checked by the harness. The zip carries what {name} reported (EVIDENCE.md); no clean-checkout test report was made, and a comment below says why."
+        ),
+        ReportCase::Later => format!(
+            "The harness made no judgment of the work. The zip carries what {name} reported (EVIDENCE.md). No clean-checkout test report had been added when this pull request was opened. When one is stored, the harness adds its result as a comment."
         ),
         ReportCase::NoReport => format!(
             "Nothing in this pull request was checked by the harness. The zip carries what {name} reported (EVIDENCE.md)."
@@ -822,7 +828,7 @@ pub fn comments_for(engine: Engine, message: Option<&str>, report: Option<&str>)
 
 /// The comment with the sentence of the clean-checkout test report; the line about what the test commands did only for a report that was
 /// made (issue 1373).
-fn report_comment(sentence: &str, case: ReportCase) -> String {
+pub(crate) fn report_comment(sentence: &str, case: ReportCase) -> String {
     let body = if case == ReportCase::NotMade {
         format!("Clean-checkout test report: {sentence}")
     } else {

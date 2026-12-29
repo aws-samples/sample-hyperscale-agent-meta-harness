@@ -120,6 +120,10 @@
             "null"
           ]
         },
+        "reportOpen": {
+          "description": "Protocol 1.94.0 (issue 1527): the session makes its test report after its turn-complete, so it keeps its credentials while the run is\ndelivered. worker-api sets it with that turn-complete; it ends with the credential binding, and the next session starts without it.",
+          "type": "boolean"
+        },
         "runId": {
           "type": "string"
         },
@@ -1399,6 +1403,27 @@
       ],
       "type": "object"
     },
+    "OutputPin": {
+      "additionalProperties": false,
+      "description": "What agentd knows about one object it wrote.",
+      "properties": {
+        "sha256": {
+          "description": "Lowercase hex SHA-256 of the bytes agentd sent. S3 stores the same digest as the object's checksum, so a reader can compare it\nwithout downloading the body.",
+          "type": "string"
+        },
+        "versionId": {
+          "description": "The version id S3 returned for agentd's own write. Absent when the answer carried none (an unversioned bucket); the digest then\nhas to hold on the current version.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "sha256"
+      ],
+      "type": "object"
+    },
     "OwnerRateItem": {
       "description": "`MSGRATE#<principalArn>` / `<unix minute, 12 digits>`: how many messages an owner was admitted in one clock minute across runs. DynamoDB\nremoves it after `ttl`.",
       "properties": {
@@ -2126,6 +2151,10 @@
           ],
           "description": "The copy the service read back from a stopped session's storage and chose to go on from. `next-slice`\nwrites it only for a copy it uses, and only over none or over one of an earlier session; control-api serves it for the newest\ncopy of the run until a later session saves one of its own. A copy that was read back and not used is not named here: it is\nfound by its session's key. Absent for a run that used no such copy."
         },
+        "reportAfter": {
+          "description": "Protocol 1.94.0 (issue 1527): the start asked for the delivery before the test report (the query word `reportAfter`).",
+          "type": "boolean"
+        },
         "requiredBaseSha": {
           "description": "Protocol 1.89.0 (issue 1365): the commit the start request required the tip of `base_ref` to be (`requiredBaseSha`), written by\ncontrol-api when it creates the run. Absent for a run whose request named none and for every item written before the member existed.",
           "type": [
@@ -2734,6 +2763,31 @@
         },
         "region": {
           "description": "The Region the engine called the model in, when the goal step chose a route (1.22.0).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reportEndedAt": {
+          "description": "Protocol 1.94.0 (issue 1527): when worker-api took the `report-complete` of the turn.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reportPin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OutputPin"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Protocol 1.94.0 (issue 1527): agentd's record of the report it stored after the turn ended (`ReportCompleteRequest.report`)."
+        },
+        "reportTokenCiphertext": {
+          "description": "Protocol 1.94.0 (issue 1527): KMS ciphertext of the task token of the state that waits for the report after the delivery.",
           "type": [
             "string",
             "null"

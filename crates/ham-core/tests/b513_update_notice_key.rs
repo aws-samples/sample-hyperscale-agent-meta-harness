@@ -69,7 +69,7 @@ fn b513_the_switch_is_a_row_of_the_registry() {
     // engine rows.
     let table = reference_markdown();
     assert_eq!(
-        table.lines().rev().nth(36).unwrap(),
+        table.lines().rev().nth(38).unwrap(),
         "| `ui.update_notice` | true or false | on | none | `HAMH_NO_UPDATE_NOTICE` (forces off) | now |"
     );
 }

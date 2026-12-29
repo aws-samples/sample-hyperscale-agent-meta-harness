@@ -931,6 +931,9 @@ pub struct Api<P> {
     /// A start asks the stage to queue it while the stage is being updated (the query word `duringUpdate=wait`); the user's
     /// `run.wait_for_stage_update`, on by default.
     pub(crate) wait_during_update: bool,
+    /// Issue 1527: a start asks for the delivery before the test report (the query word `reportAfter=1`); the user's
+    /// `run.report_after_delivery`, off by default.
+    pub(crate) report_after_delivery: bool,
     /// Issue 1325: a read of the run list asks for each run's messages (`messages=1`, `ham_core::run_index::MESSAGES_QUERY`): `ham runs
     /// --json` alone.
     pub(crate) rows_with_messages: bool,
@@ -997,6 +1000,7 @@ impl<P> Clone for Api<P> {
             list_deadlines: self.list_deadlines,
             seen: Arc::clone(&self.seen),
             wait_during_update: self.wait_during_update,
+            report_after_delivery: self.report_after_delivery,
             rows_with_messages: self.rows_with_messages,
             lookup_wait: self.lookup_wait,
             lookup_notice: self.lookup_notice.clone(),
@@ -1024,6 +1028,16 @@ pub(crate) fn json_headers(key: Option<&str>) -> Vec<(String, String)> {
     h
 }
 
+/// `read`, ended as a timeout after `limit`.
+async fn within<T>(
+    limit: Duration,
+    read: impl Future<Output = Result<T, ApiError>>,
+) -> Result<T, ApiError> {
+    tokio::time::timeout(limit, read)
+        .await
+        .map_err(|_| TransportError::Timeout(format!("no answer in {} s", limit.as_secs())))?
+}
+
 impl<P: ControlPlane> Api<P> {
     pub fn new(plane: Arc<P>) -> Self {
         Self {
@@ -1036,6 +1050,7 @@ impl<P: ControlPlane> Api<P> {
             ),
             seen: Arc::default(),
             wait_during_update: true,
+            report_after_delivery: false,
             rows_with_messages: false,
             lookup_wait: Duration::ZERO,
             lookup_notice: None,
@@ -1079,6 +1094,37 @@ impl<P: ControlPlane> Api<P> {
     pub fn waiting_during_update(mut self, on: bool) -> Self {
         self.wait_during_update = on;
         self
+    }
+
+    /// Issue 1527: whether a start asks for the delivery before the test report (`run.report_after_delivery`).
+    pub fn reporting_after_delivery(mut self, on: bool) -> Self {
+        self.report_after_delivery = on;
+        self
+    }
+
+    /// The path of a start with the query words of the user's settings. A stage that does not know a word ignores it.
+    fn start_path(&self) -> String {
+        use harness_protocol::direct::{
+            DURING_UPDATE_QUERY, DURING_UPDATE_WAIT, REPORT_AFTER_ON, REPORT_AFTER_QUERY,
+        };
+        let words = [
+            (
+                self.wait_during_update,
+                DURING_UPDATE_QUERY,
+                DURING_UPDATE_WAIT,
+            ),
+            (
+                self.report_after_delivery,
+                REPORT_AFTER_QUERY,
+                REPORT_AFTER_ON,
+            ),
+        ];
+        let mut path = "/v1/direct/runs".to_string();
+        for (i, (_, word, value)) in words.iter().filter(|w| w.0).enumerate() {
+            let mark = if i == 0 { '?' } else { '&' };
+            path.push_str(&format!("{mark}{word}={value}"));
+        }
+        path
     }
 
     /// A call site with a policy of its own: these tries and no lookup window (issue 1459), so it keeps exactly that policy.
@@ -1484,16 +1530,7 @@ impl<P: ControlPlane> Api<P> {
                 },
             });
         }
-        // A start that the stage may queue while it is being updated says so; an older stage ignores the word.
-        let path = if self.wait_during_update {
-            format!(
-                "/v1/direct/runs?{}={}",
-                harness_protocol::direct::DURING_UPDATE_QUERY,
-                harness_protocol::direct::DURING_UPDATE_WAIT
-            )
-        } else {
-            "/v1/direct/runs".to_string()
-        };
+        let path = self.start_path();
         let result = self
             .retried(
                 "StartRunResponse",
@@ -2096,11 +2133,19 @@ impl<P: ControlPlane> Api<P> {
                 .await
                 .map(|(rows, _)| rows);
         }
+        self.run_rows_within(Duration::MAX).await
+    }
+
+    /// Every page of the run list of the one backend this Api is aimed at. Each page has `page_limit`, its tries included.
+    pub(crate) async fn run_rows_within(
+        &self,
+        page_limit: Duration,
+    ) -> Result<Vec<ham_core::run_index::RunRow>, ApiError> {
         let filter = ham_core::run_index::RunFilter::default();
         let mut out = Vec::new();
         let mut next: Option<String> = None;
         loop {
-            let page = self.run_rows(&filter, next.as_deref()).await?;
+            let page = within(page_limit, self.run_rows(&filter, next.as_deref())).await?;
             out.extend(page.runs);
             match page.next_token {
                 Some(t) if next.as_deref() != Some(t.as_str()) => next = Some(t),
@@ -2915,10 +2960,7 @@ impl<P: ControlPlane> Api<P> {
         let mut path = "/v1/decisions".to_string();
         loop {
             let read = self.retried("DecisionsResponse", "GET", &path, &[], &[]);
-            let page: ham_core::decisions::DecisionsAnswer =
-                tokio::time::timeout(page_limit, read).await.map_err(|_| {
-                    TransportError::Timeout(format!("no answer in {} s", page_limit.as_secs()))
-                })??;
+            let page: ham_core::decisions::DecisionsAnswer = within(page_limit, read).await?;
             all.decisions.extend(page.rows.decisions);
             let next = page
                 .next_token

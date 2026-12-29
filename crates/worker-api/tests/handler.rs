@@ -238,6 +238,9 @@ fn open_turn(n: u32, ciphertext: &str) -> TurnItem {
         fingerprint: None,
         usage: None,
         live_usage: None,
+        report_token_ciphertext: None,
+        report_pin: None,
+        report_ended_at: None,
         rules_digest: String::new(),
         role: None,
         rules_manifest: None,
@@ -304,6 +307,7 @@ fn agent(nonce: &str) -> AgentItem {
         compute: None,
         fenced_generation: None,
         recover_after_stop: None,
+        report_open: false,
     }
 }
 

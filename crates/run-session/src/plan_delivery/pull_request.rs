@@ -138,7 +138,7 @@ fn push_payload(
 ) -> Res<Value> {
     let target = serde_json::to_value(repo).map_err(|e| RunSessionError::Invalid(e.to_string()))?;
     let report_sentence = report
-        .filter(|s| s.status != TestReportStatus::Off)
+        .filter(|s| s.status != TestReportStatus::Off && !s.not_ready())
         .map(TestReportSummary::sentence);
     // Issue 1373: whether the report was made, not made, or is not named, for the description and the comments alike.
     let report_case = text::ReportCase::of(report);

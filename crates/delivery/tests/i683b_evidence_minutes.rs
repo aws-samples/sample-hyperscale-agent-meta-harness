@@ -67,6 +67,7 @@ fn md(s: TestReportSummary) -> String {
         placed_attachments: Vec::new(),
     };
     render_evidence(&PackageRequest {
+        with_report: false,
         run_id: RUN.into(),
         repo: "hamh-e2e-rust-ws".into(),
         base_sha: None,

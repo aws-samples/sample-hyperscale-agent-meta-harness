@@ -106,7 +106,7 @@
 //! exists only together with a reader that consumes it (rule R-consumer): every row here is read by a start of a run, by the terminal
 //! app or, for `run.lifecycle_flow`, by `ham rules init`. The keys of the engine file and the keys that wait for a backend are added with their readers.
 //!
-//! The row `run.check_wait_minutes` (issue 1354, the 75th, after `run.silence_minutes`) is the minutes a run waits at its last seal for one
+//! The row `run.check_wait_minutes` (issue 1354, the 76th, after `run.silence_minutes`) is the minutes a run waits at its last seal for one
 //! check result from its owner, sent as `checkWaitS` in seconds; unset and 0 hold for none and send no member, and `--check-wait` wins over
 //! it for one run.
 //!
@@ -120,16 +120,16 @@
 //! is one line of the report, `not set` until both are set, and it enforces nothing. They add no member to a request; `crate::risk_decision`
 //! is their one reader.
 //!
-//! The row `run.command_window_minutes` follows the keyboard flags, the 80th: the run's own command window of the stall rule, sent as
+//! The row `run.command_window_minutes` follows the keyboard flags, the 81st: the run's own command window of the stall rule, sent as
 //! `commandWindowS` in seconds; unset sends no member.
 //!
 //! The row `run.test_account` asks, for every run the client starts, for the stage's test-account access; only `true`
 //! reaches a request (the `testAccount` member, protocol 1.90.0), and `--test-account` or `--no-test-account` wins over it for one run.
 //!
-//! The row `run.watch_no_progress_after_minutes` (issue 1350, the 82nd) is the threshold of the `no_progress` transitions of a session
+//! The row `run.watch_no_progress_after_minutes` (issue 1350, the 83rd) is the threshold of the `no_progress` transitions of a session
 //! watch; it rides in no request.
 //!
-//! The row `api_endpoint_lookup_wait_seconds` (issue 1459, the 84th row) is a top-level key of the Connection group: the seconds a line command
+//! The row `api_endpoint_lookup_wait_seconds` (issue 1459, the 85th row) is a top-level key of the Connection group: the seconds a line command
 //! keeps trying a call that is safe to repeat while every try fails its lookup of the stage address, counted from the first try; 120 by default,
 //! 0 to 3,600, and 0 keeps the five tries of before. The terminal app keeps the five tries whatever the file says. It has no flag and no
 //! environment variable, rides in no request, and `config::api_endpoint_lookup_wait` is its one reader.
@@ -139,8 +139,14 @@
 //! `false` reads none and matches the tag text only. It is on unless the file says `false` and rides in no request (`config::meaning_search_on`
 //! is its one reader).
 //!
-//! The row `ui.failed_output_lines` (issue 1475, the 86th and last row) is the count of the last lines of each failed step that `ham pull`
+//! The row `run.report_after_delivery` (issue 1527, after `run.keep_uploads`) has a run delivered before its clean-checkout test report runs. It is
+//! off by default and rides in no request: `config::report_after_delivery` gives `ham` the switch of the query word `reportAfter=1` of a start.
+//!
+//! The row `ui.failed_output_lines` (issue 1475, before `ui.decisions_days`) is the count of the last lines of each failed step that `ham pull`
 //! and `ham watch` print under the Tests line; it rides in no request (`config::failed_output_lines` is its one reader).
+//!
+//! The row `ui.decisions_days` (issue 1542, the last row) is how many days after its end a run's open decisions stay in the list of
+//! `ham decisions`; it rides in no request (`config::decisions_days` is its one reader).
 //!
 //! The row `aws_env_credentials` (issue 1472, the 37th, after `customerContent`) says whether a complete pair of `AWS_*` environment credentials
 //! signs in place of a named profile: `when_no_profile` (the default) or `first`; `HAMH_AWS_ENV_CREDENTIALS` wins over the file. It rides in no
@@ -243,6 +249,7 @@ pub enum Key {
     RunPrIntoBase,
     RunWaitForStageUpdate,
     RunKeepUploads,
+    RunReportAfterDelivery,
     RunSecretRepair,
     UiNewRunLayout,
     UiSignedLinks,
@@ -264,11 +271,22 @@ pub enum Key {
     ApiEndpointLookupWaitSeconds,
     TagsMeaningSearch,
     UiFailedOutputLines,
+    UiDecisionsDays,
+}
+
+/// The table `[ui]` of `cfg`, made when it is absent.
+fn ui(cfg: &mut Config) -> &mut UiTable {
+    cfg.ui.get_or_insert_with(UiTable::default)
+}
+
+/// The `[run]` table of the file, made when it is not there.
+fn run_of(cfg: &mut Config) -> &mut RunTable {
+    cfg.run.get_or_insert_with(RunTable::default)
 }
 
 impl Key {
     /// Every key, in registry order.
-    pub const ALL: [Key; 86] = [
+    pub const ALL: [Key; 88] = [
         Key::ApiEndpoint,
         Key::Region,
         Key::AwsProfile,
@@ -334,6 +352,7 @@ impl Key {
         Key::RunPrIntoBase,
         Key::RunWaitForStageUpdate,
         Key::RunKeepUploads,
+        Key::RunReportAfterDelivery,
         Key::RunSecretRepair,
         Key::UiNewRunLayout,
         Key::UiSignedLinks,
@@ -355,6 +374,7 @@ impl Key {
         Key::ApiEndpointLookupWaitSeconds,
         Key::TagsMeaningSearch,
         Key::UiFailedOutputLines,
+        Key::UiDecisionsDays,
     ];
 
     /// The row of this key.
@@ -390,9 +410,9 @@ impl Key {
                     .get_or_insert_with(ResearchTable::default)
                     .enabled,
             ),
-            Key::UiNotify => Slot::Bool(&mut cfg.ui.get_or_insert_with(UiTable::default).notify),
-            Key::UiBell => Slot::Bool(&mut cfg.ui.get_or_insert_with(UiTable::default).bell),
-            Key::UiMascot => Slot::Mascot(&mut cfg.ui.get_or_insert_with(UiTable::default).mascot),
+            Key::UiNotify => Slot::Bool(&mut ui(cfg).notify),
+            Key::UiBell => Slot::Bool(&mut ui(cfg).bell),
+            Key::UiMascot => Slot::Mascot(&mut ui(cfg).mascot),
             Key::RunReportCommandMinutes => Slot::Minutes(
                 &mut cfg
                     .run
@@ -466,39 +486,19 @@ impl Key {
                     .get_or_insert_with(RunTable::default)
                     .outside_checkout_note,
             ),
-            Key::UiDeprecationNotices => Slot::Bool(
-                &mut cfg
-                    .ui
-                    .get_or_insert_with(UiTable::default)
-                    .deprecation_notices,
-            ),
-            Key::UiMascotMotion => {
-                Slot::Bool(&mut cfg.ui.get_or_insert_with(UiTable::default).mascot_motion)
-            }
-            Key::UiKeyboardEnhancement => Slot::Bool(
-                &mut cfg
-                    .ui
-                    .get_or_insert_with(UiTable::default)
-                    .keyboard_enhancement,
-            ),
-            Key::UiNewRunLayout => {
-                Slot::NewRunLayout(&mut cfg.ui.get_or_insert_with(UiTable::default).new_run_layout)
-            }
+            Key::UiDeprecationNotices => Slot::Bool(&mut ui(cfg).deprecation_notices),
+            Key::UiMascotMotion => Slot::Bool(&mut ui(cfg).mascot_motion),
+            Key::UiKeyboardEnhancement => Slot::Bool(&mut ui(cfg).keyboard_enhancement),
+            Key::UiNewRunLayout => Slot::NewRunLayout(&mut ui(cfg).new_run_layout),
             Key::RunMaxRunHours => {
                 Slot::Number(&mut cfg.run.get_or_insert_with(RunTable::default).max_run_hours)
             }
             Key::DefaultBackend => Slot::Text(&mut cfg.default_backend),
             Key::CustomerContent => Slot::Bool(&mut cfg.customer_content),
             Key::AwsEnvCredentials => Slot::AwsEnv(&mut cfg.aws_env_credentials),
-            Key::UiCopyLimitKib => {
-                Slot::Number(&mut cfg.ui.get_or_insert_with(UiTable::default).copy_limit_kib)
-            }
-            Key::UiFailedOutputLines => Slot::Number(
-                &mut cfg
-                    .ui
-                    .get_or_insert_with(UiTable::default)
-                    .failed_output_lines,
-            ),
+            Key::UiCopyLimitKib => Slot::Number(&mut ui(cfg).copy_limit_kib),
+            Key::UiFailedOutputLines => Slot::Number(&mut ui(cfg).failed_output_lines),
+            Key::UiDecisionsDays => Slot::Number(&mut ui(cfg).decisions_days),
             Key::RunMaxInterrupts => {
                 Slot::Number(&mut cfg.run.get_or_insert_with(RunTable::default).max_interrupts)
             }
@@ -615,12 +615,8 @@ impl Key {
             Key::RunPrIntoBase => {
                 Slot::Bool(&mut cfg.run.get_or_insert_with(RunTable::default).pr_into_base)
             }
-            Key::RunWaitForStageUpdate => Slot::Bool(
-                &mut cfg
-                    .run
-                    .get_or_insert_with(RunTable::default)
-                    .wait_for_stage_update,
-            ),
+            Key::RunWaitForStageUpdate => Slot::Bool(&mut run_of(cfg).wait_for_stage_update),
+            Key::RunReportAfterDelivery => Slot::Bool(&mut run_of(cfg).report_after_delivery),
             Key::RunKeepUploads => {
                 Slot::Bool(&mut cfg.run.get_or_insert_with(RunTable::default).keep_uploads)
             }
@@ -630,12 +626,8 @@ impl Key {
                     .get_or_insert_with(RunTable::default)
                     .provider_sharing,
             ),
-            Key::UiUpdateNotice => {
-                Slot::Bool(&mut cfg.ui.get_or_insert_with(UiTable::default).update_notice)
-            }
-            Key::UiSignedLinks => {
-                Slot::Bool(&mut cfg.ui.get_or_insert_with(UiTable::default).signed_links)
-            }
+            Key::UiUpdateNotice => Slot::Bool(&mut ui(cfg).update_notice),
+            Key::UiSignedLinks => Slot::Bool(&mut ui(cfg).signed_links),
             Key::RunRunwayAskHours => Slot::Number(
                 &mut cfg
                     .run
@@ -1077,7 +1069,7 @@ const fn row(
 }
 
 /// The registry, in the order of [`Key`].
-pub static ROWS: [Row; 86] = [
+pub static ROWS: [Row; 88] = [
     Row {
         applies: Applies::Restart,
         security: true,
@@ -2160,6 +2152,22 @@ pub static ROWS: [Row; 86] = [
         )
     },
     Row {
+        // Issue 1527: a query word of the start, no member of the request; the client reads the key when it connects.
+        default: DefaultValue::Bool(false),
+        default_text: "off",
+        applies: Applies::Restart,
+        since: 1,
+        group: Group::Run,
+        ..row(
+            Key::RunReportAfterDelivery,
+            ("run", "report_after_delivery"),
+            "run.report_after_delivery",
+            Kind::Bool,
+            "Report after",
+            "On, a run is delivered as soon as its work is stored, before the clean-checkout test report runs. The first zip and the pull request then say that no report had been added. When the report has ended, the stage makes a second zip with it and adds its result to the pull request as a comment, and `ham pull` takes that zip. Off, a run is delivered after its report. A stage or a worker that cannot do it keeps the order of off.",
+        )
+    },
+    Row {
         default: DefaultValue::Bool(true),
         default_text: "on",
         wire: Some("secretRepair"),
@@ -2524,6 +2532,25 @@ pub static ROWS: [Row; 86] = [
             },
             "Failed output",
             "How many of the last lines of each failed command's output ham pull and ham watch print under the Tests line, one block per command of the clean-checkout test report that exited with a code other than 0 or timed out. The text is the report's own, redacted by the harness before it was kept. 0 prints no block. The terminal app keeps its one Tests line.",
+        )
+    },
+    Row {
+        default: DefaultValue::Number(crate::config::DEFAULT_DECISIONS_DAYS),
+        default_text: "7 days",
+        applies: Applies::Now,
+        since: 1,
+        group: Group::Interface,
+        ..row(
+            Key::UiDecisionsDays,
+            ("ui", "decisions_days"),
+            "ui.decisions_days",
+            Kind::Number {
+                min: 0,
+                max: 365,
+                unit: "days",
+            },
+            "Days of decisions",
+            "How many days after a run ended ham decisions still lists its open decisions. The decisions of a run that works are always listed, and one line counts what is not listed; ham decisions --all lists every one. 0 sets no limit.",
         )
     },
 ];

@@ -37,6 +37,7 @@ fn run_item(id: &str, owner: &str, status: GoalStatus) -> RunItem {
         start_inputs: None,
         test_account: None,
         delivery_problem: None,
+        report_after: false,
         start_tags: Vec::new(),
         schedule: None,
         scheduled_from: None,

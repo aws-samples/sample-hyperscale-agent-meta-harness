@@ -341,6 +341,18 @@ This crate defines wire types for every harness component. These include the eve
   second one. `fold_input` alone derives `AnswerState` (`waiting`, `taken`, `answered`, `not-taken`): a question with an answer is `InputFold.answered`, never `open`, and a closed one keeps its answer. An `input-ignored` with `unknown-request` alone, without `input-received` or another reason, is `not-taken` whatever `answerTaken` says (issue 1519). A question without `reportsTaken` is `answered`, never `not-taken`. After a lost or ended session `ClosedRequest.then` says what follows (`restart` or `end`; absent once the run is over, and while the run delivers for a question that a later session
   followed). `SessionWord` is the one rule for it, from the harness's `session-lost`, `session-ended`, `secret-repair` and `older-worker` words and the recorded cancel (their kinds and `then` words are constants of `direct_input`, which `ham-core` uses); control-api refuses an answer and a message by it. The `goal.status` event of the delivery (`active`, `delivering`) says to it that the run ends, until a `secret-repair` word or the start of a later session; no event of its own tells a next session that was refused before it started. A word that no session asks again closes an open question as
   `session-ended`, a hand-over does so with the start of the next session, and the session's own close wins. `RunSummary.answeredInput` (`AnsweredInputBrief`) stands in place of `needsInput`. The change has one new `FROZEN` line and one image row, with the lists and controls of the row before it, and its fixture; the line, row and fixture before it stay byte for byte.
+- The report after the delivery (issue 1527, protocol 1.94.0 or later; tests `tests/i1527_report_after_wire.rs` and
+  `schemas::i1527_frozen_1_94_0_is_a_new_line_and_the_1_93_0_line_did_not_move`). Each member is left out when absent, so every other body is one of the version before.
+  - The choice is no member of the start request: a stage that predates it refuses an unknown member, and a stored request with one waits for a newer worker. It is the
+    query word `direct::REPORT_AFTER_QUERY` (`reportAfter=1`), which such a stage ignores, and `RunItem.report_after`, which control-api writes from it.
+  - `DirectInvocationRequest.report_after`: run-session writes it only when the machine definition has the states that add a report, the run asked for it and the image's
+    row (`INVOCATION_1_94`) reads it.
+  - `TurnCompleteRequest.report_follows` and `ReportCompleteRequest` (`/internal/report-complete`): the turn ends first, the report's end and its version record come after it.
+  - `TurnItem.report_token_ciphertext`, `report_pin` and `report_ended_at`: the token of the state that waits, the record and the end. `AgentItem.report_open`: the one
+    case in which a delivered run's session keeps its credentials; the move to a next session clears it.
+  - `test_report::report_not_ready_reason` and `TestReportSummary::not_ready`: the `not_run` report of a zip made before the report. It is no new status word, because an
+    older `ham` cannot read one.
+  The change has one new `FROZEN` line and one image row with its fixture; the line, row and fixture before it stay byte for byte.
 - The start-check rule of a missing base branch (issue 1336, protocol 1.90.0 or later; `api::v1::StartCheckRule::BaseRef`, `api::v1::CHECK_BASE_QUERY`,
   `CHECK_BASE_QUERY_VALUE`, `CHECK_BASE_NEEDS_UPDATE_CODE`, `CHECK_BASE_NEEDS_UPDATE`; tests `tests/i1336_base_ref_rule.rs`): `base-ref` says the `cc:`
   target's `baseRef` does not exist and no `--after` run creates it. `StartCheckRule` has no catch-all value, so the route takes the query word `baseRef=1`

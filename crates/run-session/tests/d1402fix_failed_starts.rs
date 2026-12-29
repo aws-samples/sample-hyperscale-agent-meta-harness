@@ -307,7 +307,7 @@ async fn d1402fix_a_start_refused_before_any_invoke_ends_the_run_at_once_with_th
         "a refused start is no lost session"
     );
     // The run delivers the work session 1 left, and its end event carries the refusal's own words.
-    assert_eq!(out.trace.last().map(String::as_str), Some("Finalize"));
+    assert_eq!(out.trace.last().map(String::as_str), Some("Delivered"));
     let completed = mem.events().pop().unwrap().1;
     // Review of the fix, finding B: session 1 ran, so the run is no start that failed before the prompt ("Cline did not start"): it is
     // the harness's own end of the run, and the label names it with the session whose start was refused.

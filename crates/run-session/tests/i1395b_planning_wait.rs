@@ -22,9 +22,9 @@ use support::asl::{EXECUTION_START, Lambdas, Wait, direct_definition, walk};
 use support::fakes::*;
 
 const NEW: &str = "hamh-e2e-new-20261216";
-/// Review of D1395b: the tries the history of one execution holds for a wait (25,000 events less 23,850 for the rest of a run and 110
+/// Review of D1395b: the tries the history of one execution holds for a wait (25,000 events less 23,882 for the rest of a run and 110
 /// for planning once, at 72 events a try); `tests/d1395bfix_planning_wait.rs` holds `planning_wait::WAIT_TRIES_MAX` to it.
-const WAIT_TRIES: u64 = (25_000 - 23_850 - 110) / 72;
+const WAIT_TRIES: u64 = (25_000 - 23_882 - 110) / 72;
 
 /// What the gateway fake answers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -138,7 +138,8 @@ impl Lambdas for World {
                         _,
                         GatewayRequest::BaseExists(_)
                         | GatewayRequest::FetchBranch(_)
-                        | GatewayRequest::StageMessageBranch(_),
+                        | GatewayRequest::StageMessageBranch(_)
+                        | GatewayRequest::PostReport(_),
                     ) => panic!("the run machine invokes no base-exists or fetch-branch"),
                     // Issue 1471: the pull request check machine asks pr-check; the run machine never does.
                     (_, GatewayRequest::PrCheck(_)) => {

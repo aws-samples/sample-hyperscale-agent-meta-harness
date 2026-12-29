@@ -172,6 +172,9 @@ pub enum Op {
         staged: Value,
         #[serde(default)]
         slice: Option<u32>,
+        /// Issue 1527: the definition has the states that add a report after the delivery; absent from a machine of an earlier release.
+        #[serde(default)]
+        report_after: bool,
     },
     /// How did the slice that just ended end, and does the run go on with another?
     NextSlice {
@@ -228,6 +231,24 @@ pub enum Op {
         #[serde(default)]
         pr_failure: Option<StatesFailure>,
     },
+    /// Issue 1527: the state that waits for the report of session `slice` after the delivery ([`crate::report_after`]).
+    AwaitReport {
+        run_id: String,
+        task_token: String,
+        slice: u32,
+    },
+    /// Issue 1527: the wait is over: stop the machine, then add the report.
+    AddReport {
+        run_id: String,
+        plan: Box<PlannedDelivery>,
+        #[serde(default)]
+        pr_out: Value,
+    },
+    /// Issue 1527: tell the run what became of the report; `state` is the machine's (`$`).
+    ReportAdded {
+        run_id: String,
+        state: crate::report_after::Tail,
+    },
     MarkBlocked {
         run_id: String,
         #[serde(default)]
@@ -277,6 +298,9 @@ impl Op {
             Op::Recover { .. } => "recover",
             Op::PlanDelivery { .. } => "plan-delivery",
             Op::Finalize { .. } => "finalize",
+            Op::AwaitReport { .. } => "await-report",
+            Op::AddReport { .. } => "add-report",
+            Op::ReportAdded { .. } => "report-added",
             Op::MarkBlocked { .. } => "mark-blocked",
             Op::PlanRepair { .. } => "plan-repair",
             Op::HoldCheck { .. } => "hold-check",
@@ -298,6 +322,9 @@ impl Op {
             | Op::Recover { run_id, .. }
             | Op::PlanDelivery { run_id, .. }
             | Op::Finalize { run_id, .. }
+            | Op::AwaitReport { run_id, .. }
+            | Op::AddReport { run_id, .. }
+            | Op::ReportAdded { run_id, .. }
             | Op::MarkBlocked { run_id, .. }
             | Op::PlanRepair { run_id, .. }
             | Op::HoldCheck { run_id, .. }
@@ -306,6 +333,19 @@ impl Op {
             Op::HelpPrompt { .. } | Op::TagSynonyms { .. } => "",
         }
     }
+}
+
+/// `help-prompt` has a prompt and no run, and `tag-synonyms` checks each of its run ids itself, so both are answered without this check.
+fn check_run_id(op: &Op) -> Res<()> {
+    if matches!(op, Op::HelpPrompt { .. } | Op::TagSynonyms { .. })
+        || harness_protocol::common::is_ulid(op.run_id())
+    {
+        return Ok(());
+    }
+    Err(RunSessionError::Invalid(format!(
+        "runId {:?} is not a run id",
+        op.run_id()
+    )))
 }
 
 /// Runs one op; the answer is the JSON the machine stores (the Lambda's payload).
@@ -318,16 +358,7 @@ where
     B: Blobs,
     P: PackageTokens,
 {
-    // `help-prompt` has a prompt and no run, and `tag-synonyms` checks each of its run ids itself, so both are answered before the
-    // run-id check.
-    if !matches!(op, Op::HelpPrompt { .. } | Op::TagSynonyms { .. })
-        && !harness_protocol::common::is_ulid(op.run_id())
-    {
-        return Err(RunSessionError::Invalid(format!(
-            "runId {:?} is not a run id",
-            op.run_id()
-        )));
-    }
+    check_run_id(op)?;
     match op {
         Op::Prepare {
             run_id,
@@ -341,10 +372,13 @@ where
             task_token,
             staged,
             slice,
-        } => to_value(
-            start_session::start_session(deps, run_id, task_token, staged, slice.unwrap_or(1))
-                .await?,
-        ),
+            report_after,
+        } => {
+            let n = slice.unwrap_or(1);
+            let ack =
+                start_session::start_session(deps, run_id, task_token, staged, n, *report_after);
+            to_value(ack.await?)
+        }
         Op::NextSlice {
             run_id,
             staged,
@@ -411,6 +445,9 @@ where
             )
             .await?,
         ),
+        Op::AwaitReport { .. } | Op::AddReport { .. } | Op::ReportAdded { .. } => {
+            crate::report_after::handle(deps, op).await
+        }
         Op::MarkBlocked { run_id, state } => {
             to_value(finalize::mark_blocked(deps, run_id, state).await?)
         }

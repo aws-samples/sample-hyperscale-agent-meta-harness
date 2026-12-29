@@ -69,6 +69,7 @@ impl Store for World {
             compute: None,
             fenced_generation: None,
             recover_after_stop: None,
+            report_open: false,
         }))
     }
     async fn get_goal_status(&self, _: &str) -> Result<Option<GoalStatus>, StoreError> {

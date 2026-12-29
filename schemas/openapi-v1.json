@@ -4564,7 +4564,7 @@
   },
   "info": {
     "title": "Hyperscale Agent Meta Harness public API",
-    "version": "1.93.0"
+    "version": "1.94.0"
   },
   "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
   "openapi": "3.1.0",
@@ -4757,6 +4757,18 @@
             "schema": {
               "enum": [
                 "wait"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "1: deliver the run before its clean-checkout test report runs, and add the report afterwards (protocol 1.94.0 or later).",
+            "in": "query",
+            "name": "reportAfter",
+            "required": false,
+            "schema": {
+              "enum": [
+                "1"
               ],
               "type": "string"
             }

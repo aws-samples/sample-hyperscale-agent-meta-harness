@@ -9,7 +9,7 @@ use crate::support;
 
 use support::asl::direct_definition;
 
-const WAIT_TRIES: u64 = (25_000 - 23_850 - 110) / 72;
+const WAIT_TRIES: u64 = (25_000 - 23_882 - 110) / 72;
 
 /// The states one pass of the session loop goes through, each counted at its worst. Issue 1395, the review of the merged planning wait:
 /// since issues 1402 and 1420 a pass also goes through the callback task `PauseCheck` or the Wait state `Pause`, and both are counted per
@@ -113,7 +113,7 @@ fn d1395bfix_the_events_of_a_try_and_of_the_rest_of_a_run_are_the_definitions_wo
         EVENTS_PER_UNREACHABLE_LOOP
     );
     assert!(REST_OF_A_RUN_EVENTS >= worst_rest_of_a_run());
-    assert_eq!(WAIT_BUDGET_EVENTS, 25_000 - 23_850 - 110);
+    assert_eq!(WAIT_BUDGET_EVENTS, 25_000 - 23_882 - 110);
     assert_eq!(
         u64::from(run_session::planning_wait::WAIT_TRIES_MAX),
         WAIT_TRIES

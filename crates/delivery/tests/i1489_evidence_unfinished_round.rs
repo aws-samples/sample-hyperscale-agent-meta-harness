@@ -69,6 +69,7 @@ fn i1489_evidence_quotes_the_report_the_notes_and_the_sentence_of_the_unfinished
     let plan = PlanFacts::from_record(record.to_string().as_bytes(), RUN);
     let md = render_evidence_for(
         &PackageRequest {
+            with_report: false,
             run_id: RUN.into(),
             repo: "hamh-e2e-python-calc-20260925".into(),
             base_sha: None,

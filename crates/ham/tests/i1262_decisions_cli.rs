@@ -1,7 +1,7 @@
 //! Issue 1262: `ham decisions` against the fake stage, as a script runs it. The list prints the open records of the user's runs, needed-by
 //! time first, each with its run, question, pick, time, what happens without an answer and how to answer it (`ham say` for a run that works,
-//! `ham continue` for a run that ended). `--json` prints the stage's answer; `--download <file>` writes one Markdown file with every open
-//! record and nothing else. Engine text that holds a terminal escape is printed made safe. A stage that predates the route gives one
+//! `ham continue` for a run that ended). `--json` prints the same list; `--download <file>` writes it to one Markdown file and
+//! nothing else; `--all` takes every open record. Engine text that holds a terminal escape is printed made safe. A stage that predates the route gives one
 //! sentence that names `ham update` and exits non-zero. An older client's reader of the events skips the new event type.
 #![allow(clippy::unwrap_used)]
 
@@ -395,4 +395,173 @@ async fn i1536_the_list_reaches_every_run_and_asking_again_reads_the_one_that_fa
     let at = |id: &String| out.find(id.as_str()).expect("the run is listed");
     assert!(at(oldest) < at(newest), "needed-by order\n{}", said(&again));
     assert!(!out.contains(LEFT_OUT), "{}", said(&again));
+}
+
+/// A run of `ME` that follows `from` and, when `ended_days` is given, ended that many days ago, as the stage's run index records it.
+fn chained(
+    fake: &Fake,
+    run: &str,
+    from: Option<&str>,
+    ended_days: Option<i64>,
+    files: &[(&str, String)],
+) {
+    let status = ended_days.map_or("active", |_| "complete");
+    seed(fake, run, ME, status, files);
+    let mut g = fake.mem.inner.lock().unwrap();
+    let item = g.runs.get_mut(run).unwrap();
+    item.continue_from = from.map(str::to_string);
+    let created = item.created_at.clone();
+    if let Some(days) = ended_days {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap();
+        let ended = i64::try_from(now.as_secs()).unwrap() - days * 86_400;
+        let index = serde_json::from_value(json!({
+            "runId": run, "createdAt": created,
+            "lastActivity": harness_protocol::common::rfc3339_of_unix(ended)
+        }))
+        .unwrap();
+        g.index
+            .insert((ME.into(), format!("SRCH#{created}#{run}")), index);
+    }
+}
+
+fn file(path: &'static str, question: &str) -> (&'static str, String) {
+    (path, record(question, "2026-12-11T09:00Z"))
+}
+
+fn id(n: usize) -> String {
+    format!("01K5ZQ4T8M3N6P7R9S0V1W{n:04}")
+}
+
+/// A run that works, one that ended two days ago, one that ended nine days ago, and one whose follow-up ended without the question.
+fn some_to_act_on(fake: &Fake) {
+    chained(fake, &id(1), None, None, &[file("a.md", "Works?")]);
+    chained(fake, &id(2), None, Some(2), &[file("b.md", "Recent?")]);
+    chained(fake, &id(3), None, Some(9), &[file("c.md", "Old?")]);
+    chained(fake, &id(4), None, Some(1), &[file("d.md", "Settled?")]);
+    chained(fake, &id(5), Some(&id(4)), Some(1), &[]);
+}
+
+/// The questions of a text in its order.
+fn questions(text: &str, before: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|l| l.strip_prefix(before).map(str::to_string))
+        .collect()
+}
+
+const REST: &str = "2 open decision(s) not listed (a newer run followed, or the run ended too long ago): ham decisions --all lists them";
+
+/// Issue 1542: the list holds what can still be acted on, one line under it counts the rest, and `--all` lists every one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn i1542_the_list_holds_what_can_be_acted_on_and_counts_the_rest() {
+    let fake = Fake::start_with(false).await;
+    some_to_act_on(&fake);
+    let root = home(&fake, "i1542-list");
+    let o = ham(&root, &["decisions"]).await;
+    let out = stdout(&o);
+    let listed = questions(&out, "  Question: ");
+    assert_eq!(listed, ["Works?", "Recent?"], "{}", said(&o));
+    assert_eq!(out.lines().last(), Some(REST), "{}", said(&o));
+    let o = ham(&root, &["decisions", "--all"]).await;
+    let out = stdout(&o);
+    let all = ["Works?", "Recent?", "Old?", "Settled?"];
+    assert_eq!(questions(&out, "  Question: "), all, "{}", said(&o));
+    assert!(!out.contains("not listed"), "{}", said(&o));
+}
+
+/// Issue 1542: one question (same file, same text) of a chain stands once, at the newest run; another text in the same file is another
+/// question, and the same question of a run outside the chain is its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn i1542_a_question_of_a_chain_stands_once_at_its_newest_run() {
+    let fake = Fake::start_with(false).await;
+    let same = || file("a.md", "Which market?");
+    chained(&fake, &id(1), None, Some(3), &[same()]);
+    let both = [same(), file("b.md", "Which name?")];
+    chained(&fake, &id(2), Some(&id(1)), None, &both);
+    let newer = [same(), file("b.md", "Which colour?")];
+    chained(&fake, &id(3), Some(&id(2)), Some(1), &newer);
+    chained(&fake, &id(4), None, None, &[same()]);
+    // The newest run of this chain ended too long ago, so the question stands at the run that still works.
+    chained(&fake, &id(5), None, None, &[file("c.md", "Still?")]);
+    let late = [file("c.md", "Still?")];
+    chained(&fake, &id(6), Some(&id(5)), Some(9), &late);
+    let root = home(&fake, "i1542-chain");
+    let o = ham(&root, &["decisions"]).await;
+    let out = stdout(&o);
+    // Run 2 still works, and an answer to run 3 does not reach it, so its question stands too.
+    let want = [
+        (2, "a.md"),
+        (2, "b.md"),
+        (3, "a.md"),
+        (3, "b.md"),
+        (4, "a.md"),
+        (5, "c.md"),
+    ];
+    let want: Vec<String> = want
+        .iter()
+        .map(|(n, path)| format!("{}  {path}", id(*n)))
+        .collect();
+    assert_eq!(questions(&out, "run "), want, "{}", said(&o));
+    assert_eq!(out.lines().last(), Some(REST), "{}", said(&o));
+}
+
+/// Issue 1542: `--json` holds the rows of the list and the count of the rest, `--download` writes the same rows and the same line.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn i1542_json_and_download_follow_the_list() {
+    let fake = Fake::start_with(false).await;
+    some_to_act_on(&fake);
+    let root = home(&fake, "i1542-forms");
+    let o = ham(&root, &["decisions", "--json"]).await;
+    let v: Value = serde_json::from_str(stdout(&o).trim()).unwrap();
+    let rows = v["decisions"].as_array().unwrap();
+    let listed: Vec<&str> = rows
+        .iter()
+        .map(|r| r["question"].as_str().unwrap())
+        .collect();
+    assert_eq!(listed, ["Works?", "Recent?"], "{v}");
+    assert_eq!(v["notListed"], 2, "{v}");
+    let to = root.join("open.md");
+    ham(&root, &["decisions", "--download", to.to_str().unwrap()]).await;
+    let text = std::fs::read_to_string(&to).unwrap();
+    assert_eq!(questions(&text, "## "), ["Works?", "Recent?"], "{text}");
+    assert_eq!(text.lines().last(), Some(REST), "{text}");
+}
+
+/// Issue 1542: `ui.decisions_days` sets how long an ended run's decisions stay in the list; 0 sets no limit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn i1542_the_days_are_a_setting_and_0_is_no_limit() {
+    let fake = Fake::start_with(false).await;
+    some_to_act_on(&fake);
+    let root = home(&fake, "i1542-days");
+    for (days, want) in [
+        ("0", &["Works?", "Recent?", "Old?"][..]),
+        ("1", &["Works?"]),
+    ] {
+        let set = ham(&root, &["config", "set", "ui.decisions_days", days]).await;
+        assert_eq!(set.status.code(), Some(0), "{}", said(&set));
+        let o = ham(&root, &["decisions"]).await;
+        let listed = questions(&stdout(&o), "  Question: ");
+        assert_eq!(listed, want, "{days} days: {}", said(&o));
+    }
+}
+
+/// Issue 1542: with nothing to act on, the one line says how many are left out. Two runs that follow one run the list does not hold are
+/// one chain, so the older of them is not its newest run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn i1542_with_nothing_to_act_on_only_the_count_of_the_rest_is_said() {
+    let fake = Fake::start_with(false).await;
+    chained(&fake, &id(1), None, Some(9), &[file("a.md", "Old?")]);
+    let gone = id(2);
+    chained(
+        &fake,
+        &id(3),
+        Some(&gone),
+        Some(1),
+        &[file("b.md", "Fork?")],
+    );
+    chained(&fake, &id(4), Some(&gone), Some(1), &[]);
+    let root = home(&fake, "i1542-nothing");
+    let o = ham(&root, &["decisions"]).await;
+    assert_eq!(stdout(&o).trim_end(), REST, "{}", said(&o));
 }

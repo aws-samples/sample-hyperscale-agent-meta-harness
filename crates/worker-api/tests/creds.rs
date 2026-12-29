@@ -51,6 +51,7 @@ fn agent(nonce: &str) -> AgentItem {
         compute: None,
         fenced_generation: None,
         recover_after_stop: None,
+        report_open: false,
     }
 }
 

@@ -7,7 +7,7 @@ use harness_protocol::api::ApiError;
 use harness_protocol::api::internal::{
     CredsRequest, CredsResponse, EventsBatchRequest, EventsBatchResponse, HeartbeatRequest,
     HeartbeatResponse, MAX_TURN_SUMMARY_BYTES, PendingControl, ProcessCredentials,
-    TurnCompleteRequest, TurnCompleteResponse, validate_events_batch,
+    ReportCompleteRequest, TurnCompleteRequest, TurnCompleteResponse, validate_events_batch,
 };
 use harness_protocol::common::Usage;
 use harness_protocol::direct::{
@@ -19,6 +19,7 @@ use harness_protocol::messages::{
     ClaimRequest, ClaimResponse, HistoryRequest, HistoryResponse, MessageNotice, OutcomeRequest,
     OutcomeResponse, SealRequest, SealResponse, SessionAck, SessionReport,
 };
+use harness_protocol::output_pins::OutputPin;
 use harness_protocol::store::{AgentItem, CompletionKeyCheck, CredsBinding, TurnItem, event_shard};
 use harness_protocol::transcript::TranscriptSummary;
 use message_ledger::LedgerError;
@@ -116,6 +117,28 @@ pub trait Store: Send + Sync {
         agent: &str,
         turn: u32,
     ) -> impl Future<Output = Result<(), StoreError>> + Send;
+    /// Issue 1527: the report of session `turn` follows its turn-complete: `reportOpen` on the Agent item while it is at that session, before
+    /// the machine is told, so that no moment of the delivered run is without it. The default is for the stand-ins of the tests.
+    fn open_report(
+        &self,
+        run: &str,
+        agent: &str,
+        turn: u32,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let _ = (run, agent, turn);
+        async { Ok(()) }
+    }
+    /// Issue 1527: keeps the end of that report and the record of its object on the Turn item, once; a repeated end is not an error.
+    fn end_report(
+        &self,
+        run: &str,
+        agent: &str,
+        turn: u32,
+        report: Option<&OutputPin>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let _ = (run, agent, turn, report);
+        async { Ok(()) }
+    }
     /// Sets the engine-reported `usage` on `TURN#<agent>#<n>`. A turn
     /// without an item (a dispatch outside Step Functions) is left alone.
     fn record_turn_usage(
@@ -414,6 +437,7 @@ async fn route_request<S: Store, M: Minter, C: Callbacks>(
         "creds"
             | "heartbeat"
             | "turn-complete"
+            | "report-complete"
             | "events"
             | "message-session"
             | "message-claim"
@@ -457,7 +481,7 @@ async fn route_request<S: Store, M: Minter, C: Callbacks>(
     // engine cannot create or change an Agent item.
     // A call that proved the key of a run that requires the version records of its end-of-run objects may carry them.
     let mut pins_proven = false;
-    if matches!(op, "events" | "turn-complete") {
+    if matches!(op, "events" | "turn-complete" | "report-complete") {
         match key {
             Some(CompletionKeyCheck::Refused) => return deny(Denial::CompletionKey),
             Some(CompletionKeyCheck::Valid) => {
@@ -481,6 +505,7 @@ async fn route_request<S: Store, M: Minter, C: Callbacks>(
             heartbeat(&caller, &req.body, deps, log, agent.as_ref(), key_valid).await
         }
         "turn-complete" => turn_complete(&caller, &req.body, deps, log, pins_proven).await,
+        "report-complete" => report_complete(&caller, &req.body, deps, log, pins_proven).await,
         "message-session" => message_session(&caller, &req.body, deps).await,
         "message-claim" => message_claim(&caller, &req.body, deps, log).await,
         "message-seal" => message_seal(&caller, &req.body, deps).await,
@@ -631,8 +656,8 @@ async fn heartbeat<S: Store, M: Minter, C: Callbacks>(
     {
         return store_failure(&e);
     }
-    // SendTaskHeartbeat for the open dispatched turn; a failure never fails the heartbeat.
-    match open_token(deps, &req.run_id, &req.agent_id, req.turn).await {
+    // SendTaskHeartbeat for the open dispatched turn or its report; a failure never fails the heartbeat.
+    match open_token(deps, &req.run_id, &req.agent_id, req.turn, live_wait).await {
         Ok(Some((ct, ctx))) => {
             if let Err(e) = deps.callbacks.turn_alive(&ct, &ctx).await {
                 log.push(format!("heartbeat turn {}: {e}", req.turn));
@@ -692,7 +717,7 @@ async fn session_ending<S: Store, M: Minter, C: Callbacks>(
     deps: &Deps<S, M, C>,
     log: &mut Vec<String>,
 ) -> InternalResponse {
-    let (ct, ctx) = match open_token(deps, &req.run_id, &req.agent_id, req.turn).await {
+    let (ct, ctx) = match open_token(deps, &req.run_id, &req.agent_id, req.turn, turn_wait).await {
         Ok(Some(t)) => t,
         Ok(None) => {
             return json(
@@ -778,29 +803,103 @@ async fn stale_slice<S: Store, M: Minter, C: Callbacks>(
     }
 }
 
-/// The encrypted token of the caller's turn `n` when Step Functions dispatched it and it has not
-/// ended.
+/// The encrypted token of the state that waits for the turn, when Step Functions dispatched it and it has not ended.
+fn turn_wait(t: &TurnItem) -> Option<String> {
+    let open = t.ended_at.is_none() && !t.task_token_ciphertext.is_empty();
+    open.then(|| t.task_token_ciphertext.clone())
+}
+
+/// Issue 1527: the same of the state that waits for the turn's report.
+fn report_wait(t: &TurnItem) -> Option<String> {
+    t.report_token_ciphertext
+        .clone()
+        .filter(|_| t.report_ended_at.is_none())
+}
+
+/// The token of the state a heartbeat keeps waiting. The report's exists only after the turn was reported, so it goes first.
+fn live_wait(t: &TurnItem) -> Option<String> {
+    report_wait(t).or_else(|| turn_wait(t))
+}
+
+/// The token that `wait` takes from the caller's turn `n`.
 async fn open_token<S: Store, M: Minter, C: Callbacks>(
     deps: &Deps<S, M, C>,
     run: &str,
     agent: &str,
     n: u32,
+    wait: impl Fn(&TurnItem) -> Option<String>,
 ) -> Result<Option<(String, TokenContext)>, StoreError> {
-    Ok(deps
+    let turn = deps.store.get_turn(run, agent, n).await?;
+    let ctx = TokenContext {
+        run_id: run.to_string(),
+        agent_id: agent.to_string(),
+        turn: n,
+    };
+    Ok(turn.as_ref().and_then(wait).map(|ct| (ct, ctx)))
+}
+
+/// Issue 1527: the report that ran after the caller's turn-complete has ended. The end is kept on the Turn item before the token is looked
+/// for, and the state that waits looks at the item after it stored its token, so one of the two sees the other in any order.
+async fn report_complete<S: Store, M: Minter, C: Callbacks>(
+    caller: &Caller,
+    body: &str,
+    deps: &Deps<S, M, C>,
+    log: &mut Vec<String>,
+    pins_proven: bool,
+) -> InternalResponse {
+    let req: ReportCompleteRequest = match parse(body) {
+        Ok(r) => r,
+        Err(resp) => return resp,
+    };
+    if !same_caller(caller, &req.run_id, &req.agent_id) {
+        return deny(Denial::CallerMismatch);
+    }
+    // No older image sends it, so a call that proved no key is not agentd's.
+    if !pins_proven {
+        return deny(Denial::CompletionKey);
+    }
+    if let Some(Err(why)) = req.report.as_ref().map(OutputPin::validate) {
+        return error(400, "bad_output_pins", &why);
+    }
+    if let Some(stale) = stale_slice(deps, &req.run_id, &req.agent_id, req.turn).await {
+        return stale;
+    }
+    if let Err(e) = deps
         .store
-        .get_turn(run, agent, n)
-        .await?
-        .filter(|t| t.ended_at.is_none() && !t.task_token_ciphertext.is_empty())
-        .map(|t| {
-            (
-                t.task_token_ciphertext,
-                TokenContext {
-                    run_id: run.to_string(),
-                    agent_id: agent.to_string(),
-                    turn: n,
-                },
-            )
-        }))
+        .end_report(&req.run_id, &req.agent_id, req.turn, req.report.as_ref())
+        .await
+    {
+        return store_failure(&e);
+    }
+    let wait = |t: &TurnItem| t.report_token_ciphertext.clone();
+    match open_token(deps, &req.run_id, &req.agent_id, req.turn, wait).await {
+        Ok(None) => {}
+        Ok(Some((ct, ctx))) => match deps.callbacks.turn_done(&ct, &ctx, "{}").await {
+            Ok(()) => {}
+            Err(e) => {
+                log.push(format!("report-complete turn {}: {e}", req.turn));
+                if matches!(e, CallbackError::Unavailable(_)) {
+                    return error(
+                        503,
+                        "callback_unavailable",
+                        "the end of the report could not be reported; retry",
+                    );
+                }
+            }
+        },
+        Err(e) => return store_failure(&e),
+    }
+    json(200, &TurnCompleteResponse { accepted: true })
+}
+
+/// The end of the turn, and that its report follows (issue 1527).
+async fn record_end<S: Store>(store: &S, req: &TurnCompleteRequest) -> Result<(), StoreError> {
+    let (run, agent) = (&req.run_id, &req.agent_id);
+    store.record_turn_complete(run, agent, req.turn).await?;
+    if req.report_follows {
+        store.open_report(run, agent, req.turn).await?;
+    }
+    Ok(())
 }
 
 async fn turn_complete<S: Store, M: Minter, C: Callbacks>(
@@ -826,6 +925,7 @@ async fn turn_complete<S: Store, M: Minter, C: Callbacks>(
         },
         _ => {}
     }
+    req.report_follows &= pins_proven;
     // The request goes whole into SendTaskSuccess and the state of the run holds 262,144 bytes in all: a state over that ends the run with an
     // error no `Catch` sees. Whatever agentd sent, the summary leaves here inside its byte budget (a summary within it is unchanged).
     req.summary = req
@@ -838,11 +938,7 @@ async fn turn_complete<S: Store, M: Minter, C: Callbacks>(
     if !own_turn_output(&req, caller, &deps.bucket) {
         return deny(Denial::ForeignBundle);
     }
-    if let Err(e) = deps
-        .store
-        .record_turn_complete(&req.run_id, &req.agent_id, req.turn)
-        .await
-    {
+    if let Err(e) = record_end(&deps.store, &req).await {
         return store_failure(&e);
     }
     if let Some(usage) = &req.usage
@@ -872,7 +968,7 @@ async fn turn_complete<S: Store, M: Minter, C: Callbacks>(
             ));
         }
     }
-    let (ct, ctx) = match open_token(deps, &req.run_id, &req.agent_id, req.turn).await {
+    let (ct, ctx) = match open_token(deps, &req.run_id, &req.agent_id, req.turn, turn_wait).await {
         Ok(Some(t)) => t,
         Ok(None) => return json(200, &TurnCompleteResponse { accepted: true }),
         Err(e) => return store_failure(&e),

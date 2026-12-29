@@ -126,6 +126,12 @@ pub const DURING_UPDATE_QUERY: &str = "duringUpdate";
 /// The one value of [`DURING_UPDATE_QUERY`].
 pub const DURING_UPDATE_WAIT: &str = "wait";
 
+/// Issue 1527 (protocol 1.94.0): the query word of `POST /v1/direct/runs` (`reportAfter=1`) that asks for the delivery before the clean-checkout
+/// test report. A stage that predates the word ignores it, so its runs keep the earlier order.
+pub const REPORT_AFTER_QUERY: &str = "reportAfter";
+/// The one value of [`REPORT_AFTER_QUERY`].
+pub const REPORT_AFTER_ON: &str = "1";
+
 /// The pause of a queued run that waits behind the run queued before it once the update has ended: the shortest pause the
 /// hold's Wait state can name (its time has whole seconds).
 pub const QUEUE_LOOK_AGAIN_S: i64 = 1;
@@ -350,6 +356,10 @@ pub struct DirectInvocationRequest {
     /// from its owner. Absent means no hold, as before. 1 to [`MAX_INPUT_WAIT_S`]; run-session copies the request's value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub check_wait_s: Option<u32>,
+    /// Protocol 1.94.0 (issue 1527): the state machine of the run can add a report after the delivery, so agentd sends `turn-complete` before it makes
+    /// the clean-checkout test report and `report-complete` after it. Left out when false: the report comes first, as before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub report_after: bool,
     /// What a slice of a run that renews its session needs to know. Absent for a run of one session,
     /// so an agentd image that predates the member parses what it always parsed. Required from turn 2 on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -492,6 +502,7 @@ impl fmt::Debug for DirectInvocationRequest {
             .field("packages_token_expires_at", &self.packages_token_expires_at)
             .field("input_wait_s", &self.input_wait_s)
             .field("check_wait_s", &self.check_wait_s)
+            .field("report_after", &self.report_after)
             .field("delivery", &self.delivery)
             .finish()
     }

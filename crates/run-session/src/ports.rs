@@ -170,6 +170,14 @@ pub trait Store: Send + Sync {
         n: u32,
         ciphertext: &str,
     ) -> impl Future<Output = Res<()>> + Send;
+    /// Issue 1527: the encrypted task token of the state that waits for the report of session `n`, on its Turn item; a retry's replaces it.
+    fn set_report_token(
+        &self,
+        run_id: &str,
+        agent_id: &str,
+        n: u32,
+        ciphertext: &str,
+    ) -> impl Future<Output = Res<()>> + Send;
     fn mark_turn_invoked(
         &self,
         run_id: &str,

@@ -140,6 +140,7 @@ fn world_with(links: &[(String, String)], git_options: &[&str]) -> World {
 
 fn req(w: &World) -> PackageRequest {
     PackageRequest {
+        with_report: false,
         run_id: RUN.into(),
         repo: REPO.into(),
         base_sha: Some(w.base.clone()),

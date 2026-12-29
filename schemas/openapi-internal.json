@@ -1799,6 +1799,39 @@
         ],
         "type": "object"
       },
+      "ReportCompleteRequest": {
+        "description": "Protocol 1.94.0 (issue 1527): the end of a clean-checkout test report that ran after its turn-complete (`reportFollows`).",
+        "properties": {
+          "agentId": {
+            "type": "string"
+          },
+          "report": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OutputPin"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The record of the report object agentd stored; absent when it stored none."
+          },
+          "runId": {
+            "type": "string"
+          },
+          "turn": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "runId",
+          "agentId",
+          "turn"
+        ],
+        "type": "object"
+      },
       "ResearchError": {
         "description": "The body of a non-2xx answer: the shape of [`crate::api::ApiError`] plus a retry hint, so a client that reads only `code` and\n`message` works. Also the `error` of a failed job and the reason of a failed URL in a fetch.",
         "properties": {
@@ -2592,6 +2625,10 @@
             "description": "`refused` left kinds out or shortened a field.",
             "type": "boolean"
           },
+          "reportFollows": {
+            "description": "Protocol 1.94.0 (issue 1527): the clean-checkout test report of this head runs after this call, and a [`ReportCompleteRequest`] ends it.\nOnly for an invocation that said `reportAfter`; worker-api keeps it only from a call that proved the run's completion key.",
+            "type": "boolean"
+          },
           "reportOwed": {
             "description": "Protocol 1.90.0 (issue 1339): `true` when the session had too little of its own time left for the clean-checkout test report and its\ninvocation said the run has time for a report session after it (`slice.reportSessionOk`). agentd stored no report, and the service starts one more session of the\nrun whose only work is that report (`DirectSlice.reportOnly`). Absent for every other end, so an agentd that predates the member is\nread as a session that made its report or skipped it.",
             "type": [
@@ -2769,7 +2806,7 @@
   },
   "info": {
     "title": "Hyperscale Agent Meta Harness internal API",
-    "version": "1.93.0"
+    "version": "1.94.0"
   },
   "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
   "openapi": "3.1.0",
@@ -3116,6 +3153,49 @@
           }
         ],
         "summary": "agentd reports its incarnation and its session (the epoch); messages pending in an older session become held"
+      }
+    },
+    "/internal/report-complete": {
+      "post": {
+        "operationId": "completeReport",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReportCompleteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TurnCompleteResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sigv4": []
+          }
+        ],
+        "summary": "The clean-checkout test report that ran after the caller's turn-complete has ended; ends the wait for it"
       }
     },
     "/internal/research/fetch": {

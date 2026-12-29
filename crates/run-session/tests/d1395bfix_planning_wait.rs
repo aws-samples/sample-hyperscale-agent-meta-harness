@@ -124,7 +124,8 @@ impl Lambdas for World {
                 // Issues 1336 and 1393: control-api invokes these three; the run machine never does.
                 GatewayRequest::BaseExists(_)
                 | GatewayRequest::FetchBranch(_)
-                | GatewayRequest::StageMessageBranch(_) => {
+                | GatewayRequest::StageMessageBranch(_)
+                | GatewayRequest::PostReport(_) => {
                     panic!("the run machine invokes no base-exists or fetch-branch")
                 }
                 // Issue 1471: the pull request check machine asks pr-check; the run machine never does.
@@ -170,8 +171,8 @@ fn seeded(extra: Value) -> Mem {
 }
 
 /// The tries one execution's history holds for a wait, worked out here from the measured resource (25,000 events) and the definition:
-/// the rest of a run (23,850 kept), the planning states that run once (110) and the worst try (72 events).
-const WAIT_TRIES: u64 = (25_000 - 23_850 - 110) / 72;
+/// the rest of a run (23,882 kept), the planning states that run once (110) and the worst try (72 events).
+const WAIT_TRIES: u64 = (25_000 - 23_882 - 110) / 72;
 
 fn input() -> Value {
     json!({"runId": RUN})

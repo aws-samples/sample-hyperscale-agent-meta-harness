@@ -66,13 +66,13 @@ pub const LAMBDA_THROTTLE: &str = "Lambda.TooManyRequestsException";
 /// `PlanningCount` lie only on the path of a Lambda throttle of `Prepare` ([`EVENTS_PER_UNREACHABLE_LOOP`]); a decided try passes neither.
 pub const EVENTS_PER_TRY: u64 = 72;
 /// The most history events the states after planning can write: every other state with every attempt of its Retry and the session loop
-/// 257 times, each pass through `PauseCheck` and `Pause` too (23,828 in `statemachines/direct.asl.json`, rounded up to the next 50; the walker
+/// 257 times, each pass through `PauseCheck` and `Pause` too (23,882 in `statemachines/direct.asl.json`, 54 of them the report after the delivery, issue 1527; the walker
 /// tests hold it at least that, and `tests/d1395bfix_history_budget.rs` holds the session list to the machine's loop through `StartSession`).
-pub const REST_OF_A_RUN_EVENTS: u64 = 23_850;
+pub const REST_OF_A_RUN_EVENTS: u64 = 23_882;
 /// The planning states that run once and the end of the wait: the execution's start and end, `Name` with its Retry, a first `Prepare`
 /// and `NeedsRepo`, the last try's step, and the `Blocked` state of a wait that ends at the deadline (110 events, rounded up).
 pub const PLANNING_ONCE_EVENTS: u64 = 110;
-/// What the history of one execution leaves for the tries of a wait: 25,000 - 23,850 - 110 = 1,040 events, [`WAIT_TRIES_MAX`] tries.
+/// What the history of one execution leaves for the tries of a wait: 25,000 - 23,882 - 110 = 1,008 events, [`WAIT_TRIES_MAX`] tries.
 pub const WAIT_BUDGET_EVENTS: u64 = 25_000 - REST_OF_A_RUN_EVENTS - PLANNING_ONCE_EVENTS;
 /// The tries the history budget holds: 14, N of the schedule ([`slot_ms`]). They space a wait and never end it: slot N is the deadline.
 pub const WAIT_TRIES_MAX: u32 = (WAIT_BUDGET_EVENTS / EVENTS_PER_TRY) as u32;

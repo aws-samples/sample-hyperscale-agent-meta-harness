@@ -33,6 +33,9 @@ builds the payloads of all three.
 
 ## Local Contracts
 
+- Issue 1527: the package with a later report. `PackageRequest.withReport` gives the zip and the evidence zip keys that end in `-with-report` and ids that start with `zip-report-` and
+  `evidence-report-`, so the first pair stays as it is and every `ham`, which takes the greatest id, takes the second. The first package says that the report had not been added
+  (`TestReportSummary::not_ready`). The gateway operation `post-report` writes one scanned comment on the run's pull request under the token `hamh-pr-<run>-report`, so a repeat writes no second one. A merged pull request, whose commits are equal, gets it against the merge base under `hamh-pr-<run>-report-mb`; a merge between two tries can leave both.
 - Handlers take typed requests and are independent of the Lambda event types; CodeCommit (in
   `gateway.rs`), S3 and DynamoDB (`ports.rs`) are traits; `aws.rs` implements them; `git` and
   `gitleaks` run as child processes. `lambda.rs` builds the AWS-backed handlers from the function

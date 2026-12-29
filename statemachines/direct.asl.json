@@ -1,5 +1,5 @@
 {
-  "Comment": "hamh-direct-run: one coding run, in as many microVM sessions (slices) as its total time needs. Input {runId} from control-api. run-session decides every step; this machine only sequences them: ask for the run's name without waiting for it, stage the repository, start slice n and wait for it, have run-session read back the storage of a session that left no result (Recover), ask run-session how the slice ended (NextSlice), start slice n+1 from the work it left or go on to plan and validate the delivery, open the pull request, package the zip and finalize. A lost or timed-out session still delivers its last snapshot. The loop is bounded: a run has at most 256 slices and delivers once, after the last.",
+  "Comment": "hamh-direct-run: one coding run, in as many microVM sessions (slices) as its total time needs. Input {runId} from control-api. run-session decides every step; this machine only sequences them: ask for the run's name without waiting for it, stage the repository, start slice n and wait for it, have run-session read back the storage of a session that left no result (Recover), ask run-session how the slice ended (NextSlice), start slice n+1 from the work it left or go on to plan and validate the delivery, open the pull request, package the zip and finalize. When the session makes its test report after the delivery (issue 1527), the states behind Finalize wait for it, stop the session and add the report. A lost or timed-out session still delivers its last snapshot. The loop is bounded: a run has at most 256 slices and delivers once, after the last.",
   "StartAt": "Name",
   "TimeoutSeconds": 2628000,
   "States": {
@@ -324,7 +324,8 @@
           "runId.$": "$.runId",
           "taskToken.$": "$$.Task.Token",
           "staged.$": "$.staged.result",
-          "slice.$": "$.loop.slice"
+          "slice.$": "$.loop.slice",
+          "reportAfter": true
         }
       },
       "ResultPath": "$.session.turn",
@@ -893,7 +894,7 @@
     },
     "Finalize": {
       "Type": "Task",
-      "Comment": "Publishes the delivery events, moves the run to complete with the label, and stops the session.",
+      "Comment": "Publishes the delivery events, moves the run to complete with the label, and stops the session, unless its report follows (issue 1527).",
       "Resource": "arn:aws:states:::lambda:invoke",
       "Parameters": {
         "FunctionName": "${RunSessionArn}",
@@ -935,6 +936,228 @@
           ],
           "ResultPath": "$.failure",
           "Next": "Blocked"
+        }
+      ],
+      "Next": "ReportFollows"
+    },
+    "ReportFollows": {
+      "Type": "Choice",
+      "Comment": "Issue 1527: Finalize says whether the session of the delivered run still makes its test report; every other run ends here.",
+      "Choices": [
+        {
+          "Variable": "$.completed.result.reportFollows",
+          "IsPresent": true,
+          "Next": "AwaitReport"
+        }
+      ],
+      "Default": "Delivered"
+    },
+    "Delivered": {
+      "Type": "Succeed"
+    },
+    "AwaitReport": {
+      "Type": "Task",
+      "Comment": "Waits for worker-api's word that the report has ended, holding no Lambda. The session's heartbeats keep the wait alive, 600 s of silence end it. However it ends, AddReport reads what was stored. The retries of this state and the five behind it are what the history of the longest run leaves.",
+      "Resource": "arn:aws:states:::lambda:invoke.waitForTaskToken",
+      "Parameters": {
+        "FunctionName": "${RunSessionArn}",
+        "Payload": {
+          "op": "await-report",
+          "runId.$": "$.runId",
+          "taskToken.$": "$$.Task.Token",
+          "slice.$": "$.plan.result.slice"
+        }
+      },
+      "ResultPath": null,
+      "TimeoutSeconds": 28500,
+      "HeartbeatSeconds": 600,
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "RunSessionConflict",
+            "RunSessionUnavailable",
+            "Lambda.ServiceException",
+            "Lambda.TooManyRequestsException",
+            "Lambda.SdkClientException"
+          ],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 1,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": null,
+          "Next": "AddReport"
+        }
+      ],
+      "Next": "AddReport"
+    },
+    "AddReport": {
+      "Type": "Task",
+      "Comment": "Stops the machine first, then puts the recorded report, or why there is none, into the run's evidence and answers what the states behind it send. If it cannot, the execution fails and the reaper stops the machine; the run stays delivered.",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${RunSessionArn}",
+        "Payload": {
+          "op": "add-report",
+          "runId.$": "$.runId",
+          "plan.$": "$.plan.result",
+          "prOut.$": "$.prOut"
+        }
+      },
+      "ResultSelector": {
+        "report.$": "$.Payload"
+      },
+      "TimeoutSeconds": 330,
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "RunSessionConflict",
+            "RunSessionUnavailable",
+            "Lambda.ServiceException",
+            "Lambda.TooManyRequestsException",
+            "Lambda.SdkClientException"
+          ],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 3,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.blockedFailure",
+          "Next": "RunMachineFailed"
+        }
+      ],
+      "Next": "PackageReport"
+    },
+    "PackageReport": {
+      "Type": "Task",
+      "Comment": "The second zip, with the report, under a key and an id of its own. The first one stays as it is.",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${PackagerArn}",
+        "Payload.$": "$.report.package"
+      },
+      "ResultSelector": {
+        "artifactId.$": "$.Payload.artifactId"
+      },
+      "ResultPath": "$.report.packaged",
+      "TimeoutSeconds": 900,
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Unavailable",
+            "Lambda.ServiceException",
+            "Lambda.TooManyRequestsException",
+            "Lambda.SdkClientException"
+          ],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 1,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": null,
+          "Next": "ReportHasPr"
+        }
+      ],
+      "Next": "ReportHasPr"
+    },
+    "ReportHasPr": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.report.postReport",
+          "IsPresent": true,
+          "Next": "PostReport"
+        }
+      ],
+      "Default": "ReportAdded"
+    },
+    "PostReport": {
+      "Type": "Task",
+      "Comment": "The report's result as one comment on the pull request.",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${RepoGatewayArn}",
+        "Payload.$": "$.report.postReport"
+      },
+      "ResultSelector": {
+        "posted.$": "$.Payload.posted"
+      },
+      "ResultPath": "$.report.posted",
+      "TimeoutSeconds": 930,
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Unavailable",
+            "Lambda.ServiceException",
+            "Lambda.TooManyRequestsException",
+            "Lambda.SdkClientException"
+          ],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 1,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": null,
+          "Next": "ReportAdded"
+        }
+      ],
+      "Next": "ReportAdded"
+    },
+    "ReportAdded": {
+      "Type": "Task",
+      "Comment": "Tells the run what became of the report, the second zip and the comment.",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${RunSessionArn}",
+        "Payload": {
+          "op": "report-added",
+          "runId.$": "$.report.runId",
+          "state.$": "$.report"
+        }
+      },
+      "ResultPath": null,
+      "TimeoutSeconds": 60,
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "RunSessionConflict",
+            "RunSessionUnavailable",
+            "Lambda.ServiceException",
+            "Lambda.TooManyRequestsException",
+            "Lambda.SdkClientException"
+          ],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 1,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.blockedFailure",
+          "Next": "RunMachineFailed"
         }
       ],
       "End": true

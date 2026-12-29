@@ -46,6 +46,7 @@ fn evidence() -> DirectEvidence {
 
 fn request(d: DirectEvidence) -> PackageRequest {
     PackageRequest {
+        with_report: false,
         run_id: RUN.into(),
         repo: "hamh-e2e-python-calc-20260925".into(),
         base_sha: None,

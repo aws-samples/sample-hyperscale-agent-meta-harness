@@ -92,6 +92,7 @@ fn config_round_trips_and_holds_only_the_documented_keys() {
             keyboard_enhancement: None,
             new_run_layout: None,
             failed_output_lines: None,
+            decisions_days: None,
         }),
     };
     let text = render_config(&cfg);

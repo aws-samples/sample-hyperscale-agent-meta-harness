@@ -33,6 +33,7 @@ pub mod offset {
     pub const DELIVERY_READY: u64 = 3;
     pub const GOAL_COMPLETE: u64 = 4;
     pub const RUN_COMPLETED: u64 = 5;
+    pub const REPORT_ADDED: u64 = 6;
     pub const GOAL_BLOCKED: u64 = 1;
     pub const GOAL_BLOCKED_STATUS: u64 = 2;
     pub const RUN_BLOCKED: u64 = 3;

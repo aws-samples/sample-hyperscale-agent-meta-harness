@@ -251,6 +251,15 @@ pub const MAX_REPORT_BYTES: usize = 16 * 1024 * 1024;
 /// before it there.
 pub const REPORT_SKIPPED_NO_TIME: &str =
     "test report skipped: not enough time before the run deadline";
+/// How the `reason` of the `not_run` report starts that stands in a zip made before the report was ready (issue 1527).
+const REPORT_NOT_READY: &str = "this zip was made before the report was ready";
+
+/// The `reason` of that report. An older client shows it behind "was not made", so it names the command that shows the result.
+pub fn report_not_ready_reason(run_id: &str) -> String {
+    format!(
+        "{REPORT_NOT_READY}; `ham pull {run_id}` downloads the zip with the report once it is stored"
+    )
+}
 /// Characters of the runner name in `countsFrom`.
 pub const MAX_REPORT_RUNNER_CHARS: usize = 40;
 /// `TestStep.counts_from` of a step agentd did not run, or whose result its environment decided (a command that needs a container runtime the
@@ -4666,6 +4675,12 @@ impl TestReportSummary {
         sentence
     }
 
+    /// Whether this stands for a report that was not there yet when the zip was made (issue 1527).
+    pub fn not_ready(&self) -> bool {
+        self.status == TestReportStatus::NotRun
+            && self.why().is_some_and(|r| r.starts_with(REPORT_NOT_READY))
+    }
+
     /// The summary of a report the user switched off.
     pub fn off() -> Self {
         Self {
@@ -4834,6 +4849,16 @@ impl TestReportSummary {
         }
     }
 
+    fn not_run_sentence(&self) -> String {
+        match self.why() {
+            Some(r) if self.not_ready() => {
+                format!("The clean-checkout test report is not in this zip: {r}.")
+            }
+            Some(r) => format!("The clean-checkout test report was not made: {r}."),
+            None => "The clean-checkout test report was not made.".into(),
+        }
+    }
+
     /// One plain sentence about the commands of the report: the claim when it is allowed, else what happened. When something left commands
     /// unrun behind a failure (issue 1500), the failure comes first and what left them unrun stands behind it, with the count of every test
     /// command of the plan ([`AfterFailure`]).
@@ -4856,12 +4881,7 @@ impl TestReportSummary {
                         .into(),
                 };
             }
-            TestReportStatus::NotRun => {
-                return match self.why() {
-                    Some(r) => format!("The clean-checkout test report was not made: {r}."),
-                    None => "The clean-checkout test report was not made.".into(),
-                };
-            }
+            TestReportStatus::NotRun => return self.not_run_sentence(),
             TestReportStatus::Ran | TestReportStatus::TimedOut => {}
         }
         if let Some(claim) = self.claim() {

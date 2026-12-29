@@ -88,6 +88,7 @@ fn non_defaults() -> Vec<(&'static str, &'static str, String)> {
         ("run.pr_into_base", "off", "false".into()),
         ("run.wait_for_stage_update", "off", "false".into()),
         ("run.keep_uploads", "on", "true".into()),
+        ("run.report_after_delivery", "on", "true".into()),
         ("run.secret_repair", "off", "false".into()),
         ("ui.signed_links", "off", "false".into()),
         ("run.runway_ask_hours", "6", "6".into()),
@@ -113,6 +114,7 @@ fn non_defaults() -> Vec<(&'static str, &'static str, String)> {
         ("api_endpoint_lookup_wait_seconds", "30", "30".into()),
         ("tags.meaning_search", "off", "false".into()),
         ("ui.failed_output_lines", "3", "3".into()),
+        ("ui.decisions_days", "3", "3".into()),
     ]
 }
 

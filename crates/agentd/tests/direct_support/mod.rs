@@ -19,7 +19,7 @@ use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use harness_protocol::api::internal::{
     CredsResponse, EventsBatchRequest, EventsBatchResponse, HeartbeatRequest, PendingControl,
-    ProcessCredentials, TurnCompleteRequest,
+    ProcessCredentials, ReportCompleteRequest, TurnCompleteRequest,
 };
 use harness_protocol::api::v1::{ContinueSettings, RuleFile};
 use harness_protocol::common::Protocol;
@@ -179,6 +179,11 @@ pub struct AwsState {
     batches: Mutex<Vec<(u32, Option<bool>)>>,
     heartbeats: Mutex<Vec<HeartbeatRequest>>,
     complete: Mutex<Vec<TurnCompleteRequest>>,
+    /// Issue 1527: each `/internal/report-complete` post that was taken, and how many of the next ones answer 500.
+    report_complete: Mutex<Vec<ReportCompleteRequest>>,
+    report_complete_failures: Mutex<u32>,
+    /// Issue 1527: every listing answers 403.
+    lists_refused: Mutex<bool>,
     cancel_on: Mutex<Option<EventType>>,
     cancel_sent: Mutex<bool>,
     /// The Cancel is told on every events answer from then on, as worker-api tells it while the user's cancel is recorded.
@@ -1045,6 +1050,13 @@ async fn s3_list(
     AxPath(bucket): AxPath<String>,
     axum::extract::RawQuery(raw): axum::extract::RawQuery,
 ) -> axum::response::Response {
+    if *s.lists_refused.lock().unwrap() {
+        return (
+            StatusCode::FORBIDDEN,
+            "<Error><Code>AccessDenied</Code></Error>",
+        )
+            .into_response();
+    }
     let q: std::collections::BTreeMap<String, String> = raw
         .unwrap_or_default()
         .split('&')
@@ -1390,6 +1402,22 @@ async fn api_complete(
     axum::Json(serde_json::json!({})).into_response()
 }
 
+/// Issue 1527: the end of a report that followed its turn-complete.
+async fn api_report_complete(
+    State(s): State<Shared>,
+    headers: axum::http::HeaderMap,
+    axum::Json(req): axum::Json<ReportCompleteRequest>,
+) -> axum::response::Response {
+    note_completion_key(&s, "/internal/report-complete", &headers);
+    let mut left = s.report_complete_failures.lock().unwrap();
+    if *left > 0 {
+        *left -= 1;
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
+    s.report_complete.lock().unwrap().push(req);
+    axum::Json(serde_json::json!({"accepted": true})).into_response()
+}
+
 async fn api_creds(State(s): State<Shared>) -> axum::response::Response {
     *s.refreshes.lock().unwrap() += 1;
     // An answer that is no refresh, when a test asked for one: the status and the body of the service's own error answer.
@@ -1424,6 +1452,7 @@ impl FakeAws {
             .route("/internal/events", post(api_events))
             .route("/internal/heartbeat", post(api_heartbeat))
             .route("/internal/turn-complete", post(api_complete))
+            .route("/internal/report-complete", post(api_report_complete))
             .route("/internal/creds", post(api_creds))
             .route("/{bucket}/{*key}", get(s3_get).put(s3_put).head(s3_head))
             .route("/{bucket}", get(s3_list))
@@ -2009,6 +2038,20 @@ impl FakeAws {
         *self.state.shard_tail.lock().unwrap() = Some(tail.to_string());
     }
 
+    /// Issue 1527: every listing answers 403 from now on.
+    pub fn refuse_lists(&self) {
+        *self.state.lists_refused.lock().unwrap() = true;
+    }
+
+    /// The next `times` report-complete posts answer 500.
+    pub fn fail_report_complete(&self, times: u32) {
+        *self.state.report_complete_failures.lock().unwrap() = times;
+    }
+
+    pub fn report_complete(&self) -> Vec<ReportCompleteRequest> {
+        self.state.report_complete.lock().unwrap().clone()
+    }
+
     pub fn complete(&self) -> Vec<TurnCompleteRequest> {
         self.state.complete.lock().unwrap().clone()
     }
@@ -2184,6 +2227,8 @@ pub struct Opts {
     pub request_extra: Option<serde_json::Value>,
     /// Issue 1354: `DirectInvocationRequest.check_wait_s`, the hold at the last seal for one check result; `None`: no hold.
     pub check_wait_s: Option<u32>,
+    /// Issue 1527: the invocation says that the report may run after turn-complete.
+    pub report_after: bool,
 }
 
 /// The parts of the memory guard that a run of the rig gets unless its test gives its own ([`Opts::memory`]): the
@@ -2278,6 +2323,7 @@ impl Default for Opts {
             start_test: StartTest::default(),
             request_extra: None,
             check_wait_s: None,
+            report_after: false,
         }
     }
 }
@@ -3709,6 +3755,7 @@ impl Direct {
         let uri = |key: String| keys::uri(BUCKET, &key);
         let req = DirectInvocationRequest {
             check_wait_s: opts.check_wait_s,
+            report_after: opts.report_after,
             kind: DirectKind::Direct,
             run_id: RUN.into(),
             agent_id: "direct".into(),

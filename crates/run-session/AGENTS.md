@@ -14,6 +14,12 @@ frozen labels, `DirectSummary`, `DirectEvidence`, the `direct::s3` keys); the de
 
 ## Local Contracts
 
+- Issue 1527: the report after the delivery (`report_after.rs`; tests `tests/i1527_report_after.rs`). `start-session` sends `reportAfter` in the invocation only when the
+  definition sent it, `RunItem.reportAfter` is set, `reportTests` is not false, the image row reads the member and the stage has no cap on its Instances sessions.
+  A Turn item with `reportFollows` keeps the machine up in `next-slice` and `finalize`; the plan carries the word (`PlannedDelivery.report_follows`), so a retry takes the same
+  branch, and `finalize` answers it for the machine unless the run was discarded, whose session it stops. `await-report` stores its token before it reads `reportEndedAt`, and worker-api writes the end before it looks for the token: keep both orders. `add-report` stops the
+  session before anything else and answers the same payloads each time. `plan-repair` and `mark-blocked` stop a session whose report is open through `finalize::stop_reporting`,
+  which never touches a session of another generation. The rotation to a next session clears `reportOpen`.
 - Issue 1395, part two: the planning wait (`planning_wait.rs`). `prepare` takes the machine's state (`state`) and `startedAt`
   (`$$.Execution.StartTime`); when the state holds a caught `Throttled` or `Lambda.TooManyRequestsException` at `throttled` (StageRepo or
   CreateRepo) it writes the run's `statusReason` through `Store::set_planning_wait` (only while the run is `active`, no version move; the
@@ -31,8 +37,8 @@ frozen labels, `DirectSummary`, `DirectEvidence`, the `direct::s3` keys); the de
   on every try (else the stored request): the execution's start plus `total_s(maxRunS)` (24 hours by default), or less for a long run
   (`wait_span_ms`: the total and `DELIVERY_RESERVE_S`, 6 h, at least the worst delivery of the definition, still end inside
   `hold::RUN_MACHINE_TIMEOUT_S`; a total of 724 hours or more leaves no wait, with no underflow). The history budget names its measured
-  resource: 25,000 events (`hold::HISTORY_EVENTS_MAX`) less `REST_OF_A_RUN_EVENTS` (23,850: the worst rest of a run, 23,828 with `PauseCheck` and `Pause` counted on each
-  of the 257 passes of the session loop, rounded up to the next 50) and `PLANNING_ONCE_EVENTS` (110), 1,040 events or 14 tries at
+  resource: 25,000 events (`hold::HISTORY_EVENTS_MAX`) less `REST_OF_A_RUN_EVENTS` (23,882: the worst rest of a run, with `PauseCheck` and `Pause` counted on each
+  of the 257 passes of the session loop and 54 for the states of the report after the delivery, issue 1527) and `PLANNING_ONCE_EVENTS` (110), 1,008 events or 14 tries at
   `EVENTS_PER_TRY` (72) for each decided try (`tests/d1395bfix_history_budget.rs` holds the session list to the machine's loop through
   `StartSession` and the sum to 25,000); a loop that `PlanningPause` slept (Lambda throttled `Prepare`) is charged by the time it
   took (`after_unreachable`). While Lambda throttles `Prepare` itself the machine ends that loop from the first answer of `prepare` on:

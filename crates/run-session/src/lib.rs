@@ -47,6 +47,7 @@ pub mod ports;
 pub mod prepare;
 pub mod recover;
 pub mod repair;
+pub mod report_after;
 pub mod report_session;
 pub mod risk_model;
 pub mod run_ended;

@@ -75,6 +75,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+/// The name of the module that makes the report.
+pub const NAME: &str = "report";
 /// What the session's deadline keeps out of the report's budget: the report may use what is left of the deadline less this.
 /// It equals the protocol's
 /// `DEADLINE_MARGIN_S`, which the notes print as minutes; `direct_report_budget.rs` pins the two equal (review of issue 1296).
@@ -386,7 +388,8 @@ pub fn hook(env: &HookEnv) -> Option<Arc<dyn DirectHook>> {
     })
 }
 
-fn skips(outcome: DirectOutcome) -> bool {
+/// Whether a run that ended as `outcome` gets no report.
+pub(crate) fn skips(outcome: DirectOutcome) -> bool {
     matches!(
         outcome,
         DirectOutcome::StoppedSetupFailed
@@ -397,7 +400,7 @@ fn skips(outcome: DirectOutcome) -> bool {
 
 impl DirectHook for ReportHook {
     fn name(&self) -> &'static str {
-        "report"
+        NAME
     }
 
     fn on_startup<'a, 'b: 'a>(

@@ -47,6 +47,7 @@ fn evidence(review: Option<DirectReview>) -> DirectEvidence {
 
 fn md(review: Option<DirectReview>) -> String {
     render_evidence(&PackageRequest {
+        with_report: false,
         run_id: RUN.into(),
         repo: "hamh-e2e-python-calc-20260925".into(),
         base_sha: None,
@@ -157,6 +158,7 @@ fn md_with(before: Option<&str>) -> String {
     let mut direct = evidence(Some(ran()));
     direct.message_before_review = before.map(str::to_string);
     render_evidence(&PackageRequest {
+        with_report: false,
         run_id: RUN.into(),
         repo: "hamh-e2e-python-calc-20260925".into(),
         base_sha: None,
@@ -198,6 +200,7 @@ fn i1378_evidence_of_a_failed_round_that_changed_files_shows_its_own_end_and_the
     direct.cline_message = None;
     direct.message_before_review = Some("Yes, the goal is complete.".into());
     let text = render_evidence(&PackageRequest {
+        with_report: false,
         run_id: RUN.into(),
         repo: "hamh-e2e-python-calc-20260925".into(),
         base_sha: None,

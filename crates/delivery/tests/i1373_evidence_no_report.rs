@@ -49,6 +49,7 @@ fn evidence(s: TestReportSummary) -> DirectEvidence {
 
 fn md(s: TestReportSummary) -> String {
     render_evidence(&PackageRequest {
+        with_report: false,
         run_id: RUN.into(),
         repo: "hamh-e2e-python-calc-20260925".into(),
         base_sha: None,

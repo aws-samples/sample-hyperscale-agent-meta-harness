@@ -630,7 +630,7 @@ async fn b853_cancel_after_the_decision_stops_the_next_start() {
         "{:?}",
         out.caught
     );
-    assert_eq!(out.trace.last().map(String::as_str), Some("Finalize"));
+    assert_eq!(out.trace.last().map(String::as_str), Some("Delivered"));
 
     // The refused start invoked nothing, created no Turn item, left the Agent item at session 1 and its plan as it was.
     assert_eq!(mem.invocations().len(), 1, "no second session was invoked");

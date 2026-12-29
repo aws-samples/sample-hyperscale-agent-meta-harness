@@ -151,7 +151,8 @@ impl Lambdas for SliceWorld {
                     // Issues 1336 and 1393: control-api invokes these three; the run machine never does.
                     GatewayRequest::BaseExists(_)
                     | GatewayRequest::FetchBranch(_)
-                    | GatewayRequest::StageMessageBranch(_) => {
+                    | GatewayRequest::StageMessageBranch(_)
+                    | GatewayRequest::PostReport(_) => {
                         panic!("the run machine invokes no base-exists or fetch-branch")
                     }
                     // Issue 1471: the pull request check machine asks pr-check; the run machine never does.
@@ -767,6 +768,7 @@ fn plan_for(n: u32) -> Vec<u8> {
 
 async fn start(mem: &Mem, slice: u32) -> Result<Value, run_session::RunSessionError> {
     let op = Op::StartSession {
+        report_after: false,
         run_id: RUN.to_string(),
         task_token: "task-token".to_string(),
         staged: staged(),

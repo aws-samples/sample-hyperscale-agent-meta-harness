@@ -87,6 +87,7 @@ fn run_item() -> RunItem {
         start_inputs: None,
         test_account: None,
         delivery_problem: None,
+        report_after: false,
         start_tags: Vec::new(),
         schedule: None,
         scheduled_from: None,

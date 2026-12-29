@@ -60,6 +60,7 @@ fn evidence(note: Option<&str>, detail: Option<&str>) -> DirectEvidence {
 
 fn stub(d: DirectEvidence, target: DeliveryTarget) -> PackageRequest {
     PackageRequest {
+        with_report: false,
         run_id: RUN.into(),
         repo: REPO.into(),
         base_sha: None,
@@ -169,6 +170,7 @@ fn world(workflow: bool) -> World {
 
 fn req(w: &World, target: DeliveryTarget, detail: Option<&str>) -> PackageRequest {
     PackageRequest {
+        with_report: false,
         run_id: RUN.into(),
         repo: REPO.into(),
         base_sha: Some(w.base.clone()),
@@ -307,6 +309,7 @@ fn chain(first: &[(&str, &str)], a: &[(&str, Option<&str>)], b: &[(&str, Option<
 /// The package request of run B: staged on the head run A left, judged from `judged`.
 fn follow_up_req(c: &Chain, judged: Option<&str>) -> PackageRequest {
     PackageRequest {
+        with_report: false,
         run_id: RUN.into(),
         repo: REPO.into(),
         base_sha: Some(c.a_head.clone()),

@@ -99,6 +99,7 @@ async fn evidence_md_with(record: Option<&str>, objective: String) -> String {
             .insert(&format!("runs/{RUN}/evidence/direct.json"), r.into_bytes());
     }
     let r = PackageRequest {
+        with_report: false,
         run_id: RUN.into(),
         repo: REPO.into(),
         base_sha: Some(w.base.clone()),

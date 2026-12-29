@@ -52,6 +52,7 @@ fn route_tables_list_every_documented_route() {
             "/internal/creds",
             "/internal/heartbeat",
             "/internal/turn-complete",
+            "/internal/report-complete",
             "/internal/events",
             "/internal/message-session",
             "/internal/message-claim",
@@ -73,7 +74,7 @@ fn route_tables_list_every_documented_route() {
         .collect();
     ids.sort_unstable();
     ids.dedup();
-    assert_eq!(ids.len(), 39, "operation ids are unique");
+    assert_eq!(ids.len(), 40, "operation ids are unique");
 }
 
 #[test]
@@ -132,6 +133,7 @@ fn turn_complete_carries_no_verdict() {
         handoff: None,
         output_pins: None,
         report_owed: None,
+        report_follows: false,
     };
     let v = serde_json::to_value(&req).unwrap();
     assert!(v.get("verdict").is_none() && v.get("status").is_none());

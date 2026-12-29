@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
 
 // Direct run: the structure of statemachines/direct.asl.json, the run machine of stage `direct`.
-// The machine is 35 states and 16 Tasks (the last a Fail state); run-session decides every step and the machine only routes. After each session
+// The machine is 43 states and 21 Tasks (one a Fail state); run-session decides every step and the machine only routes. After each session
 // `NextSlice` asks run-session whether another follows, and the one cycle of the graph (StartSession, HasResult, Recover, NextSlice, SliceChoice,
 // Pause, ResetSession) is that loop. A session that left no result passes `Recover` on its way to `NextSlice`. Issue 1402: the Wait state
 // `Pause` waits the seconds NextSlice wrote before the next session (0 for none). Issue 1420: a pause passes `PauseCheck`, a callback task that
@@ -25,10 +25,11 @@ function targets(st: any): string[] {
 }
 
 describe("direct.asl.json: shape", () => {
-  test("35 states, 16 of them Tasks, and the machine has a timeout of the longest total a run may ask for plus the delivery", () => {
+  test("43 states, 21 of them Tasks, and the machine has a timeout of the longest total a run may ask for plus the delivery", () => {
     // Issue 1395 part two: PlanningLeft and PlanningCount end the loop of a Lambda throttle of Prepare in the machine.
-    expect(names.length).toBe(35);
-    expect(names.filter((n) => states[n].Type === "Task").length).toBe(16);
+    // Issue 1527: the eight states behind Finalize wait for a report that follows the delivery and add it.
+    expect(names.length).toBe(43);
+    expect(names.filter((n) => states[n].Type === "Task").length).toBe(21);
     expect(def.StartAt).toBe("Name");
     // 30 days (MAX_MAX_RUN_S) and ten hours for the stage preparation and the delivery
     expect(def.TimeoutSeconds).toBe(30 * 24 * 3600 + 36_000);
@@ -93,9 +94,9 @@ describe("direct.asl.json: shape", () => {
     expect(states.RepairSession.Parameters["loop.$"]).toBe("$.repair.loop");
   });
 
-  test("a state ends the execution only when it has End or no successor: Finalize and Blocked, and the Fail state after a Blocked that could not run", () => {
+  test("a state ends the execution only when it has End or no successor: Delivered, ReportAdded and Blocked, and the Fail state after a Blocked that could not run", () => {
     const ends = names.filter((n) => states[n].End === true || states[n].Type === "Succeed" || states[n].Type === "Fail");
-    expect(ends.sort()).toEqual(["Blocked", "Finalize", "RunMachineFailed"]);
+    expect(ends.sort()).toEqual(["Blocked", "Delivered", "ReportAdded", "RunMachineFailed"]);
     for (const n of names) {
       if (ends.includes(n)) continue;
       expect(targets(states[n]).length, n).toBeGreaterThan(0);
@@ -374,13 +375,32 @@ describe("direct.asl.json: retries, catches and timeouts", () => {
     expect(states.RunMachineFailed.Next).toBeUndefined();
   });
 
+  // Issue 1527: the Tasks behind Finalize. The run is delivered there, so none of their catches may lead to Blocked.
+  const afterDelivery = ["AwaitReport", "AddReport", "PackageReport", "PostReport", "ReportAdded"];
+
+  test("the states behind Finalize: no failure blocks a delivered run, and only the stop of the machine and the last word fail the execution", () => {
+    const catches = Object.fromEntries(afterDelivery.map((n) => [n, states[n].Catch.map((c: any) => [c.ErrorEquals, c.ResultPath, c.Next])]));
+    expect(catches).toEqual({
+      AwaitReport: [[["States.ALL"], null, "AddReport"]],
+      AddReport: [[["States.ALL"], "$.blockedFailure", "RunMachineFailed"]],
+      PackageReport: [[["States.ALL"], null, "ReportHasPr"]],
+      PostReport: [[["States.ALL"], null, "ReportAdded"]],
+      ReportAdded: [[["States.ALL"], "$.blockedFailure", "RunMachineFailed"]],
+    });
+    // The history of the longest run leaves these attempts and no more (crates/run-session/tests/d1395bfix_history_budget.rs).
+    expect(afterDelivery.map((n) => states[n].Retry.map((r: any) => r.MaxAttempts))).toEqual([[1], [3], [1], [1], [1]]);
+    expect(states.Finalize.Next).toBe("ReportFollows");
+    expect(states.ReportFollows.Default).toBe("Delivered");
+    expect(states.Delivered).toEqual({ Type: "Succeed" });
+  });
+
   const planningWait = (c: any) => c.ErrorEquals.length === 1 && ["Throttled", "Lambda.TooManyRequestsException"].includes(c.ErrorEquals[0]);
 
   test("a failed pull request push does not block; every other catch lands in Blocked, Plan or the slice decision, except the one from Name into Prepare, the one from ScoreRisk into HasPr and (issue 1395) the Throttled catch of the planning steps into Prepare", () => {
     expect(states.PushPullRequest.Catch[0].Next).toBe("PrFailed");
     expect(states.PushPullRequest.Catch[0].ResultPath).toBe("$.prFailure");
     for (const n of lambdaTasks) {
-      if (n === "PushPullRequest" || n === "StartSession" || n === "Recover" || n === "NextSlice" || n === "Blocked" || n === "Name" || n === "ScoreRisk" || n === "PauseCheck") continue;
+      if (n === "PushPullRequest" || n === "StartSession" || n === "Recover" || n === "NextSlice" || n === "Blocked" || n === "Name" || n === "ScoreRisk" || n === "PauseCheck" || afterDelivery.includes(n)) continue;
       // Issue 1395: the planning steps' Throttled catch and (issue 1395 part two) their catch of Lambda's throttle are the planning wait, pinned
       // below; every other catch of theirs lands in Blocked. Prepare's catch of Lambda's throttle goes to PlanningPause, the same wait.
       if (n === "CreateRepo" || n === "StageRepo" || n === "Prepare") {
@@ -390,7 +410,7 @@ describe("direct.asl.json: retries, catches and timeouts", () => {
       for (const c of states[n].Catch ?? []) expect(c.Next, n).toBe("Blocked");
     }
     // The one exception: a label is not worth a blocked run, so a Name that fails goes on to Prepare with the input it had.
-    const exceptions = lambdaTasks.flatMap((n) => (states[n].Catch ?? []).filter((c: any) => !planningWait(c) && !["Blocked", "Plan", "HasResult", "NextSlice", "PrFailed", "RunMachineFailed"].includes(c.Next)).map((c: any) => `${n} -> ${c.Next}`));
+    const exceptions = lambdaTasks.flatMap((n) => (states[n].Catch ?? []).filter((c: any) => !planningWait(c) && !afterDelivery.includes(n) && !["Blocked", "Plan", "HasResult", "NextSlice", "PrFailed", "RunMachineFailed"].includes(c.Next)).map((c: any) => `${n} -> ${c.Next}`));
     // Issue 1395: a CodeCommit throttle at planning waits and tries again (Prepare's op answers the pause, the Wait state PlanningWait
     // sleeps it), so it never blocks the run; so does Lambda's throttle of a planning step's invoke (issue 1395 part two).
     const waits = lambdaTasks.flatMap((n) => (states[n].Catch ?? []).filter(planningWait).map((c: any) => `${n} -> ${c.Next}`));
@@ -476,6 +496,10 @@ describe("direct.asl.json: every path a Parameters block reads is written on eve
       if (path) {
         ok.add(path);
         for (const k of Object.keys(st.ResultSelector ?? {})) ok.add(`${path}.${k.replace(/\.\$$/, "")}`);
+      } else if (path === undefined && st.ResultSelector) {
+        // Issue 1527: without a ResultPath the selected result replaces the whole state (AddReport); a catch keeps the input.
+        const made = new Set(Object.keys(st.ResultSelector).map((k) => `$.${k.replace(/\.\$$/, "")}`));
+        return [{ to: st.Next, defs: made }, ...(st.Catch ?? []).map((c: any) => ({ to: c.Next, defs: new Set([...inDefs, c.ResultPath]) }))];
       }
     } else if (st.Type === "Pass") {
       const written = defined(st.Parameters ?? (st.Result ? { x: 1 } : {}));

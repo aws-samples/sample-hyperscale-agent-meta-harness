@@ -186,6 +186,12 @@ pub const INTERNAL_ROUTES: &[Route] = &[
     ),
     route(
         "POST",
+        "/internal/report-complete",
+        "completeReport",
+        "The clean-checkout test report that ran after the caller's turn-complete has ended; ends the wait for it",
+    ),
+    route(
+        "POST",
         "/internal/events",
         "postEvents",
         "Store agent events; returns pending steer, cancel and approval answers and the notices of pending messages",

@@ -111,6 +111,7 @@ async fn package(policy: &str) -> Delivery {
         .insert(&verified_bundle_key(RUN), std::fs::read(&f).unwrap());
     let base = shas[0].clone();
     p.package(&PackageRequest {
+        with_report: false,
         run_id: RUN.into(),
         repo: REPO.into(),
         base_sha: Some(base.clone()),

@@ -52,6 +52,7 @@ fn md(d: DirectEvidence) -> String {
 
 fn request(d: DirectEvidence) -> PackageRequest {
     PackageRequest {
+        with_report: false,
         run_id: RUN.into(),
         repo: "hamh-e2e-python-calc".into(),
         base_sha: None,

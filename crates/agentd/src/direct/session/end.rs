@@ -472,20 +472,87 @@ pub fn response(
     }
 }
 
-/// Step 7: turn-complete, with the modules' last word.
-pub async fn complete_turn(
+/// Issue 1527: whether the turn ends before its clean-checkout test report runs: the invocation allows it, the report step will make one, and what
+/// the delivery reads is stored with its records. A report session's turn is its report. A foreign object at the report's key must still end the
+/// run as a conflict, so the key is looked at now; one that cannot be looked at keeps the earlier order.
+pub async fn turn_ends_first(
     Session {
         app,
         req,
         hooks,
         hook_env,
     }: Session<'_>,
-    sink: &HttpEventSink,
+    outcome: DirectOutcome,
+    work: Option<&Work<'_>>,
+    pins: &OutputPins,
+    time_left: Duration,
+) -> bool {
+    let time = time_left.saturating_sub(report::DEADLINE_MARGIN) >= report::MIN_BUDGET;
+    if !req.report_after
+        || work.is_none()
+        || report::skips(outcome)
+        || req.slice.as_ref().is_some_and(|s| s.report_only)
+        || pins.bundle.is_none()
+        || pins.summary.is_none()
+        || !time
+        || !hooks.is_live(report::NAME)
+    {
+        return false;
+    }
+    let key = harness_protocol::direct::s3::test_report_key_t(&req.run_id, req.turn);
+    let found = match hook_env.creds.current().await {
+        Ok(creds) => {
+            let objects = S3Objects::new(hook_env.region.clone(), hook_env.s3_endpoint.clone());
+            let listed = objects.key_listed(&hook_env.bucket, &key, &creds).await;
+            listed.map_err(|e| e.error)
+        }
+        Err(e) => Err(e.to_string()),
+    };
+    let why = match found {
+        Ok(false) => return true,
+        Ok(true) => "an object is at the report's key".to_string(),
+        Err(e) => format!("the report's key was not looked at: {}", scrub_detail(&e)),
+    };
+    app.log
+        .line(&format!("direct turn report before turn-complete: {why}"));
+    false
+}
+
+/// Posts a word of the end to the service, again after a pause that doubles when it was not taken; whether it was.
+pub async fn tell<F, Fut>(app: &App, what: &str, post: F) -> bool
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = Result<(), String>>,
+{
+    for attempt in 0..=UPLOAD_RETRIES {
+        match post().await {
+            Ok(()) => return true,
+            Err(e) if attempt == UPLOAD_RETRIES => {
+                app.log
+                    .line(&format!("direct turn {what} failed: {}", scrub_detail(&e)));
+            }
+            Err(_) => {
+                tokio::time::sleep(app.cfg.direct.upload_retry_pause * 2u32.pow(attempt)).await;
+            }
+        }
+    }
+    false
+}
+
+/// Step 7: the request turn-complete, with the modules' last word.
+pub async fn turn_complete(
+    Session {
+        req,
+        hooks,
+        hook_env,
+        ..
+    }: Session<'_>,
     resp: &InvocationResponse,
     classified: &Classified,
     report_owed: bool,
     pins: OutputPins,
-) {
+    report_follows: bool,
+) -> TurnCompleteRequest {
     let mut complete: TurnCompleteRequest = crate::turn::turn_complete_request(resp);
     complete.finish_reason = resp
         .stop_reason
@@ -505,18 +572,6 @@ pub async fn complete_turn(
     if !pins.is_empty() {
         complete.output_pins = Some(pins);
     }
-    for attempt in 0..=UPLOAD_RETRIES {
-        match sink.turn_complete(&complete).await {
-            Ok(()) => break,
-            Err(e) if attempt == UPLOAD_RETRIES => {
-                app.log.line(&format!(
-                    "direct turn turn-complete failed: {}",
-                    scrub_detail(&e)
-                ));
-            }
-            Err(_) => {
-                tokio::time::sleep(app.cfg.direct.upload_retry_pause * 2u32.pow(attempt)).await;
-            }
-        }
-    }
+    complete.report_follows = report_follows;
+    complete
 }

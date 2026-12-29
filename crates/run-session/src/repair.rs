@@ -339,6 +339,7 @@ where
     B: Blobs,
     P: PackageTokens,
 {
+    crate::finalize::stop_reporting(deps, run_id, Some(record.slice - 1)).await?;
     if let Some((base, restore)) = plan {
         let cap = slice_cap_s(deps.cfg.max_lifetime_s, deps.cfg.slice_deadline_s);
         write_once(
