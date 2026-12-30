@@ -233,8 +233,11 @@ impl<T: Table> Ledger<T, SystemClock> {
     }
 }
 
+/// How the error of a stored item that is wrong begins; a store that does not answer says something else.
+const CORRUPT: &str = "a stored message item cannot be read: ";
+
 fn corrupt(what: impl std::fmt::Display) -> LedgerError {
-    LedgerError::Unavailable(format!("a stored message item cannot be read: {what}"))
+    LedgerError::Unavailable(format!("{CORRUPT}{what}"))
 }
 
 fn to_item<K: Serialize + Keyed>(k: &K) -> Result<Item, LedgerError> {
@@ -509,6 +512,39 @@ impl<T: Table, C: Clock> Ledger<T, C> {
             return Err(corrupt(what));
         }
         Ok(())
+    }
+
+    /// The state of the message `id` that a claim names: what the list says, else its item. `None`: read again.
+    async fn state_of(
+        &self,
+        run_id: &str,
+        ctl: &MessageCtlItem,
+        id: &str,
+        skipped: &mut Skipped<'_>,
+    ) -> Result<Option<MessageState>, LedgerError> {
+        let what = match ctl.find(id) {
+            Some(o) if o.state == MessageState::Pending && o.epoch != ctl.epoch => format!(
+                "the control item lists message {id} as pending in {:?} and the session is {:?}",
+                o.epoch, ctl.epoch
+            ),
+            Some(o) => return Ok(Some(o.state)),
+            None => match self.read_message(run_id, id).await? {
+                // Issue 1541: it can be read, so it is no bad item; the list is wrong about it.
+                Some(Stored::Good(m))
+                    if m.state == MessageState::Pending && ctl.admission == Admission::Open =>
+                {
+                    format!("message {id} is pending and the control item does not list it")
+                }
+                Some(Stored::Good(m)) => return Ok(Some(m.state)),
+                Some(Stored::Bad(_)) => {
+                    skipped.note(id);
+                    return Ok(Some(MessageState::Failed));
+                }
+                None => return Err(Refusal::NotFound.into()),
+            },
+        };
+        self.differs(run_id, ctl, what).await?;
+        Ok(None)
     }
 
     /// The items of the messages `ctl` lists as open that `wanted` names, each in the state and session it is listed in. One that cannot be
@@ -1272,22 +1308,8 @@ impl<T: Table, C: Clock> Ledger<T, C> {
                 });
             }
             if let Some(id) = message_id {
-                let state = match ctl_old.find(id) {
-                    Some(o) if o.state == MessageState::Pending && o.epoch != ctl_old.epoch => {
-                        let what = format!(
-                            "the control item lists message {id} as pending in {:?} and the session is {:?}",
-                            o.epoch, ctl_old.epoch
-                        );
-                        self.differs(run_id, ctl_old, what).await?;
-                        continue;
-                    }
-                    Some(o) => o.state,
-                    None => match self.read_message(run_id, id).await? {
-                        Some(Stored::Good(m)) => m.state,
-                        Some(Stored::Bad(_)) => return Ok(unreadable_claim(&mut skipped, id)),
-                        None => return Err(Refusal::NotFound.into()),
-                    },
-                };
+                let state = self.state_of(run_id, ctl_old, id, &mut skipped);
+                let Some(state) = state.await? else { continue };
                 if state != MessageState::Pending {
                     return Ok(ClaimResponse::NotPending { state });
                 }
@@ -1297,15 +1319,18 @@ impl<T: Table, C: Clock> Ledger<T, C> {
                     reason: ClaimRefusal::AdmissionClosed,
                 });
             }
-            // One that is not what the list says is a fault only for a claim that reaches it.
-            let mut waiting = Vec::new();
+            // One that is not what the list says is a fault only for a claim that reaches it, and what was sent as `now` goes out before it.
+            let (mut waiting, mut fault) = (Vec::new(), None);
             for next in eligible(ctl_old).into_iter().filter(|o| asked(o)) {
                 let this = |o: &OpenMessage| o.message_id == next.message_id;
                 match self.load_open(run_id, ctl_old, this, &mut skipped).await {
                     Ok(Some(m)) => waiting.extend(m),
                     Ok(None) => continue 'rounds,
-                    Err(e) if waiting.len() < take => return Err(e),
-                    Err(_) => {}
+                    Err(_) if waiting.len() >= take => {}
+                    Err(LedgerError::Unavailable(why)) if why.starts_with(CORRUPT) => {
+                        fault = fault.or(Some(LedgerError::Unavailable(why)));
+                    }
+                    Err(e) => return Err(e),
                 }
             }
             // Each that was sent as `now` and waited between two sessions is `now` again, also when this claim does not take it.
@@ -1317,6 +1342,12 @@ impl<T: Table, C: Clock> Ledger<T, C> {
                 msgs.push((old, new));
             }
             msgs.sort_by_key(|(_, m)| (m.mode != MessageMode::Now, m.seq));
+            let now_first = msgs.partition_point(|(_, m)| m.mode == MessageMode::Now);
+            let take = match fault {
+                Some(e) if now_first == 0 => return Err(e),
+                Some(_) => take.min(now_first),
+                None => take,
+            };
             for (_, new) in msgs.iter_mut().take(take) {
                 let fate = decide(&Seen::of(new, &ctl), &Event::Claim, &ctl)?;
                 apply(new, &mut ctl, fate, &now);

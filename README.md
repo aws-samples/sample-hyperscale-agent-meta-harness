@@ -600,7 +600,7 @@ Run this command to check your setup.
 ham doctor
 ```
 
-You should see one PASS, WARN or FAIL line per check: identity, api, versions, catalog, git-host, allowlist, default-model (the model of a run that names none), provider-data-sharing (the setting and the account's Bedrock mode) and, on a stage that reads the tokens-per-minute quotas of its models, model-quotas. A `WARN model-quotas` line names each model whose quota is 0, so a run on it is refused, or could not be read; it is advice and the command still exits 0. The `versions` line names your ham and the backend, for example `PASS versions ham v5.NN | backend v5.NN`. The exit code is 0 unless a check fails. A `WARN versions` line means the two differ or the backend reports no version; it is advice and the command still exits 0. The `catalog` line states how old the newest model smoke record is and passes whatever its age. To get a warning for old records, add a limit in whole hours: `ham doctor --catalog-max-age 24` prints `WARN catalog` when the newest record is more than 24 hours old, and still exits 0. If a check fails, use this table.
+You should see one PASS, WARN or FAIL line per check: identity, api, versions, catalog, git-host, allowlist, default-model (the model of a run that names none), provider-data-sharing (the setting and the account's Bedrock mode), open-pull-requests (a WARN from 900 open pull requests of a repository on) and, on a stage that reads the tokens-per-minute quotas of its models, model-quotas. A `WARN model-quotas` line names each model whose quota is 0, so a run on it is refused, or could not be read; it is advice and the command still exits 0. The `versions` line names your ham and the backend, for example `PASS versions ham v5.NN | backend v5.NN`. The exit code is 0 unless a check fails. A `WARN versions` line means the two differ or the backend reports no version; it is advice and the command still exits 0. The `catalog` line states how old the newest model smoke record is and passes whatever its age. To get a warning for old records, add a limit in whole hours: `ham doctor --catalog-max-age 24` prints `WARN catalog` when the newest record is more than 24 hours old, and still exits 0. If a check fails, use this table.
 
 | Symptom | What to do |
 |---|---|
@@ -1247,7 +1247,7 @@ Bedrock is the only model provider.
 
 - `ham pull` downloads the S3 zip, resumes downloads and checks SHA-256.
 - `ham clone` builds a local git clone. `ham link` gives a 15-minute download link.
-- `ham pr` prints the CodeCommit pull request link. Only CodeCommit repositories receive pull requests.
+- `ham pr` prints the CodeCommit pull request link, and `ham pr close` closes old pull requests of ended runs. Only CodeCommit repositories receive pull requests.
 - GitHub and GitLab delivery are not supported. `ham push <runId> <git-url>` uses your credentials to push elsewhere.
 - See [Features](#feature-and-capability-catalog) for each command.
 

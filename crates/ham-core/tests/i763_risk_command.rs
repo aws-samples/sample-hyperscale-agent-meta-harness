@@ -179,7 +179,7 @@ fn i763_the_gate_settings_are_a_risk_table_with_no_default_and_their_bounds() {
 // ---- the lines of ham risk and ham watch (crate::risk_decision) ----
 
 use ham_core::risk_decision::{Gate, calibration_lines, gate_line, history_lines, line};
-use ham_core::settings::{DefaultValue, Key, Kind, ROWS};
+use ham_core::settings::{DefaultValue, Key, Kind};
 use harness_protocol::risk_decision::{
     MAX_CALIBRATION_RUNS, RiskCalibrationResponse, RiskDecisionHistory, RiskDecisionKind,
     RiskDecisionView,
@@ -368,9 +368,9 @@ fn i763_the_two_rows_have_no_default_and_bounds_from_the_constants() {
             ..
         }
     ));
-    assert_eq!(ROWS[ROWS.len() - 11].key, cases);
-    assert_eq!(ROWS[ROWS.len() - 10].key, agreement);
-    assert_eq!(ROWS[ROWS.len() - 9].key, Key::UiKeyboardEnhancement);
+    assert_eq!(Key::EnginePreview as usize + 1, cases as usize);
+    assert_eq!(cases as usize + 1, agreement as usize);
+    assert_eq!(agreement as usize + 1, Key::UiKeyboardEnhancement as usize);
     let cfg = parse_config(
         "configVersion = 1\n[risk]\ngate_min_cases = 20\ngate_min_agreement_percent = 90\n",
     )

@@ -7,7 +7,7 @@
 #![allow(clippy::unwrap_used)]
 
 use ham_core::command::{Command, parse};
-use ham_core::config::{KEYS, parse_config};
+use ham_core::config::parse_config;
 use ham_core::request::{DirectInputs, Origin, resolve_run_settings};
 use ham_core::settings::{DefaultValue, Group, Key, Kind};
 use harness_protocol::api::v1::StartDirectRunRequest;
@@ -124,16 +124,11 @@ fn b866_the_registry_has_the_key_as_a_switch_that_is_on_by_default() {
             row.help
         );
     }
-    // The row is the sixth from the end,
-    // after the row
-    // of the update notice, which follows the switch of reading a stopped session's storage back.
-    assert_eq!(Key::ALL[Key::ALL.len() - 36], Key::RunRemoveEarlierRecords);
-    assert_eq!(Key::ALL[Key::ALL.len() - 37], Key::UiUpdateNotice);
-    assert_eq!(Key::ALL[Key::ALL.len() - 38], Key::RunRecoverAfterStop);
     assert_eq!(
-        KEYS[KEYS.len() - 36],
-        ("run.remove_earlier_records", "run.remove_earlier_records")
+        Key::RunRecoverAfterStop as usize + 1,
+        Key::UiUpdateNotice as usize
     );
+    assert_eq!(Key::UiUpdateNotice as usize + 1, key as usize);
 }
 
 #[test]

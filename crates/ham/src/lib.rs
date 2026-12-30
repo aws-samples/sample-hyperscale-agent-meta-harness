@@ -36,6 +36,8 @@ pub mod message_states;
 pub mod open;
 pub mod output;
 pub mod pull;
+/// Issue 1544: the open pull requests of the stage's repositories.
+pub mod pull_requests;
 pub mod push;
 pub mod report;
 /// Issue 1349: `ham review <runId>` and `ham review <runId> --findings`, the calls of a review group.

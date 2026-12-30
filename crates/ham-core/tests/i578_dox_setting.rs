@@ -12,15 +12,12 @@ fn key() -> Key {
 }
 
 #[test]
-fn i578_the_registry_has_a_run_dox_row_at_the_end_with_three_values_and_default_on() {
+fn i578_the_registry_has_a_run_dox_row_with_three_values_and_default_on() {
     let key = key();
     assert_eq!(
-        Key::ALL[Key::ALL.len() - 5],
-        key,
-        "the row is the fifth from the end"
+        Key::RunWatchNoProgressAfterMinutes as usize + 1,
+        key as usize
     );
-    assert_eq!(ROWS[ROWS.len() - 5].key, key);
-    assert_eq!(KEYS[KEYS.len() - 5], ("run.dox", "run.dox"));
     assert_eq!(ROWS.len(), Key::ALL.len());
     assert_eq!(KEYS.len(), Key::ALL.len());
     let row = key.row();
@@ -119,4 +116,22 @@ fn i578_the_crate_notes_name_a_row_by_its_place_and_not_the_number_of_rows() {
         word.is_some_and(|word| word.parse::<usize>().is_ok())
     };
     assert!(!flat.split(" registry row").any(counted));
+    // Issue 1541: two changes that each add a row merge without a conflict and leave a wrong number.
+    let source = include_str!("../src/settings.rs");
+    let source = source.lines().filter(|l| l.starts_with("//!"));
+    let words: Vec<&str> = source
+        .chain([flat.as_str()])
+        .flat_map(str::split_whitespace)
+        .collect();
+    // `the 74th;` and `the 38th row`, and not the 95th percentile.
+    let numbered = |w: &[&str]| {
+        let bare = w[1].trim_matches(|c: char| !c.is_alphanumeric());
+        let digits = bare.trim_end_matches(char::is_alphabetic);
+        let nth = digits.parse::<usize>().is_ok()
+            && ["st", "nd", "rd", "th"].contains(&&bare[digits.len()..]);
+        let alone = w[0].ends_with("the") && w[1].ends_with([';', ',', ')', ':']);
+        nth && (alone || w[2].starts_with("row") || w[2].starts_with("registry"))
+    };
+    let numbered: Vec<_> = words.windows(3).filter(|w| numbered(w)).collect();
+    assert!(numbered.is_empty(), "{numbered:?}");
 }

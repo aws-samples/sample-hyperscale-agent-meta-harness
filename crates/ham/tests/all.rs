@@ -960,3 +960,5 @@ mod i1527_report_after;
 
 mod i1504_not_started;
 mod i1527_report_shown;
+
+mod i1544_full_repository;

@@ -3133,6 +3133,7 @@ impl Snapshotter {
     /// from. Without one (the end commit failed, or agentd may run no git in the checkout) the copy is the tree as it is, on the last
     /// head a periodic copy read: no git call reads the engine's repository for it. When that head cannot
     /// be read any more (the engine removed or replaced `.git`) the copy holds the whole tree and has no parent ([`Self::commit_copy`]).
+    /// The base's own tree on the base makes no commit: the copy names the base (issue 1541).
     /// A copy is made whether or not the tree changed, so the newest record always says what the end state is.
     ///
     /// It starts with the clean-up a look left due ([`Self::tidy_if_due`]), after the lock files are cleared. Before
@@ -3207,7 +3208,13 @@ impl Snapshotter {
                     .last_parent
                     .clone()
                     .unwrap_or_else(|| self.base.clone());
-                self.commit_copy(tree, Some(&parent), n).await?
+                // Issue 1541: the base's own tree on the base is the base, so the copy of a session that changed nothing is no work.
+                if parent == self.base && self.scratch.tree_of(&parent).await.as_ref() == Ok(&tree)
+                {
+                    (parent, tree)
+                } else {
+                    self.commit_copy(tree, Some(&parent), n).await?
+                }
             }
         };
         self.scratch

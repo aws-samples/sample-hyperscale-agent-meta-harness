@@ -4,24 +4,18 @@
 #![allow(clippy::unwrap_used)]
 
 use ham_core::config::{
-    Config, KEYS, get_key, keyboard_enhancement_on, parse_config, read_config, render_config,
-    set_key, unset_key,
+    Config, get_key, keyboard_enhancement_on, parse_config, read_config, render_config, set_key,
+    unset_key,
 };
 use ham_core::config_write::plan_set;
-use ham_core::settings::{Applies, DefaultValue, Group, Key, Kind, Order, ROWS};
+use ham_core::settings::{Applies, DefaultValue, Group, Key, Kind, Order};
 
 const KEY: &str = "ui.keyboard_enhancement";
 
 #[test]
-fn i454_the_key_is_the_fifth_row_from_the_end_of_the_registry() {
+fn i454_the_key_is_the_row_after_the_risk_gate() {
     let key = Key::lookup(KEY).expect("the registry knows ui.keyboard_enhancement");
-    assert_eq!(Key::ALL[Key::ALL.len() - 9], key);
-    assert_eq!(ROWS[ROWS.len() - 9].key, key);
-    assert_eq!(KEYS[KEYS.len() - 9], (KEY, KEY));
-    assert_eq!(
-        Key::ALL.get(Key::ALL.len() - 3).copied(),
-        Key::lookup("tags.meaning_search")
-    );
+    assert_eq!(Key::RiskGateMinAgreementPercent as usize + 1, key as usize);
     let row = key.row();
     assert_eq!(row.name, KEY);
     assert_eq!(row.file, ("ui", "keyboard_enhancement"));

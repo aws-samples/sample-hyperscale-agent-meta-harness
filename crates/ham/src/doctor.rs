@@ -39,10 +39,13 @@
 //!   leaves it as it is for any other mode, names the AWS command the account owner runs, and says `unknown` when the read is denied or does not answer. With several backends, a backend whose checks stopped
 //!   at one cause is not read and its line is a WARN that says the mode was not read and names the cause ([`sharing_not_checked`], issue 1272). The doctor itself never changes the mode; the start of
 //!   a run does.
+//! - `open-pull-requests` (issue 1544): the fullest repository of the allowlist, or a WARN with each one that holds 900 of the 1,000 open pull
+//!   requests CodeCommit allows or more ([`open_pull_requests_check`]). Advice, read with the person's own credentials.
 
 use crate::api::{Api, ApiError, Retry};
 use crate::http::{ControlPlane, Response, TransportError};
 use crate::output::Output;
+use crate::pull_requests;
 use crate::version;
 use ham_core::sanitize::sanitize_line;
 use ham_core::settings::Severity;
@@ -351,6 +354,103 @@ pub async fn sharing_check<P: ControlPlane>(api: &Api<P>, setting_on: bool) -> O
         Ok(a) => sharing_check_of(&a.region, setting_on, Ok(&a.response)),
         Err(e) => sharing_check_of("the stage's Region", setting_on, Err(e)),
     })
+}
+
+/// From this many open pull requests on, a repository is a warning; CodeCommit allows 1,000.
+const MANY_OPEN: usize = 900;
+/// How many repositories are counted at once.
+const COUNTED_AT_ONCE: usize = 16;
+
+/// Issue 1544: the `open-pull-requests` line from the repositories the stage may deliver to, counted with the person's own credentials. A
+/// repository that was not counted is told and is no warning. `None` for no repository, and for a stand-in with no AWS account behind it.
+async fn open_pull_requests_check<P: ControlPlane>(
+    api: &Api<P>,
+    names: &[String],
+) -> Option<Check> {
+    const NAME: &str = "open-pull-requests";
+    let mut counts: Vec<(usize, String)> = Vec::new();
+    let (mut unread, mut more) = (None, 0);
+    let deadline = tokio::time::Instant::now() + DOCTOR_DEADLINE;
+    for some in names.chunks(COUNTED_AT_ONCE) {
+        let mut set = tokio::task::JoinSet::new();
+        for name in some.iter().cloned() {
+            let api = api.clone();
+            set.spawn(async move {
+                let mut once = Default::default();
+                let ids = pull_requests::open_ids(&api, &name, &mut once);
+                (tokio::time::timeout_at(deadline, ids).await, name)
+            });
+        }
+        while let Some(Ok((ids, name))) = set.join_next().await {
+            let why = match ids {
+                Ok(Ok(ids)) => {
+                    counts.push((ids.len(), name));
+                    continue;
+                }
+                Ok(Err(e)) if e.code == pull_requests::GONE => continue,
+                Ok(Err(e)) if e.code == pull_requests::NO_ACCOUNT => return None,
+                Ok(Err(e)) => e.said,
+                Err(_) => format!("no answer in {}", within(DOCTOR_DEADLINE)),
+            };
+            more += usize::from(unread.is_some());
+            unread.get_or_insert(format!("cc:{name} was not counted: {why}"));
+        }
+    }
+    counts.sort_unstable_by(|a, b| b.cmp(a));
+    let full = counts.partition_point(|c| c.0 >= MANY_OPEN);
+    let mut parts: Vec<String> = counts[..full.max(1).min(counts.len())]
+        .iter()
+        .map(|(n, name)| {
+            format!("cc:{name} holds {n} of the 1,000 open pull requests CodeCommit allows")
+        })
+        .collect();
+    parts.extend(unread);
+    if more > 0 {
+        parts.push(format!("{more} more was not counted"));
+    }
+    if full > 0 {
+        parts.push("a run opens none in a full repository: close old ones with `ham pr close --older-than <days>`".into());
+        return Some(warning(NAME, parts.join("; ")));
+    }
+    (!parts.is_empty()).then(|| check(NAME, true, parts.join("; ")))
+}
+
+/// The lines read with the person's own credentials, for each backend: AWS data review and the open pull requests (issue 1544).
+/// `owners` holds the backend of each allowlist entry. A backend whose checks stopped at one cause gets that cause and no call (issue 1272).
+pub async fn account_checks<P: ControlPlane>(
+    api: &Api<P>,
+    d: &mut Doctor,
+    owners: Option<&[String]>,
+    sharing_on: bool,
+) {
+    let aliases = match (api.plane().backend_view(), api.target()) {
+        (Some(view), None) => view.backends.into_iter().map(|b| Some(b.alias)).collect(),
+        _ => vec![None],
+    };
+    for alias in aliases {
+        let stopped = alias.as_deref().and_then(|a| stopped_cause(d, a));
+        let lines = if let Some(cause) = stopped {
+            [Some(sharing_not_checked(sharing_on, &cause)), None]
+        } else {
+            let api = alias.as_deref().map_or_else(|| api.clone(), |a| api.on(a));
+            let own = |i: usize| owners.is_none_or(|o| o.get(i) == alias.as_ref());
+            let entries = d.allowlist.iter().enumerate();
+            let names: Vec<String> = entries
+                .filter(|(i, _)| own(*i))
+                .filter_map(|(_, r)| pull_requests::name_of(r.target.clone()))
+                .collect();
+            [
+                sharing_check(&api, sharing_on).await,
+                open_pull_requests_check(&api, &names).await,
+            ]
+        };
+        for mut c in lines.into_iter().flatten() {
+            if let Some(alias) = &alias {
+                c.detail = format!("{alias}: {}", c.detail);
+            }
+            d.checks.push(c);
+        }
+    }
 }
 
 /// The `model-quotas` line (issue 1212) from the stage's model list (`GET /v1/direct/models`), or `None` when no row carries `tpmQuota` (a backend before

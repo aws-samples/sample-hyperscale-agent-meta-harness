@@ -130,9 +130,10 @@ fn i1355_the_settings_row_has_its_wire_member_and_flag() {
 
 #[test]
 fn i1355_the_key_is_the_row_after_the_workflow_files_key() {
-    assert_eq!(Key::ALL[73], Key::RunDeliveryWorkflowFiles);
-    assert_eq!(Key::ALL.get(74).copied(), Key::lookup(KEY));
-    assert_eq!(ham_core::config::KEYS.get(74).copied(), Some((KEY, KEY)));
+    assert_eq!(
+        Key::RunDeliveryWorkflowFiles as usize + 1,
+        Key::lookup(KEY).unwrap() as usize
+    );
 }
 
 #[test]

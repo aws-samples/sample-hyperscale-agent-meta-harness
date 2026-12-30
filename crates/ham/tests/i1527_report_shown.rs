@@ -14,6 +14,7 @@ use ham::api::Api;
 use ham::https::HttpsPlane;
 use ham::sigv4::Signer;
 use ham::tui::{App, DirectSettings, Effect, perform};
+use harness_protocol::common::parse_utc_unix;
 use harness_protocol::direct::{TestReport, TestReportStatus, report_not_ready_reason};
 use harness_protocol::envelope::EventType;
 use harness_protocol::store::{ArtifactKind, s3};
@@ -321,4 +322,56 @@ async fn i1527_a_script_ends_at_the_delivery_and_its_card_says_how_the_result_co
         report_not_ready_reason(ANY)
     );
     assert_eq!(tests, [line], "{out}");
+}
+
+/// Issue 1541: the last step of a late report failed for good, so no event says how it ended. The line waits for as long as the states of the
+/// run machine can take, and then says that no result came.
+#[tokio::test]
+async fn i1541_a_result_that_never_comes_is_said_once_no_report_can_still_run() {
+    let file = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../statemachines/direct.asl.json"
+    );
+    let machine: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+    let of = |state: &str, member: &str| machine["States"][state].pointer(member)?.as_i64();
+    let once = |state: &str| of(state, "/TimeoutSeconds").unwrap();
+    let tries = |state: &str| of(state, "/Retry/0/MaxAttempts").unwrap() + 1;
+    // `AwaitReport` is tried again only when it could not begin to wait.
+    let behind = ["AddReport", "PackageReport", "PostReport", "ReportAdded"];
+    let longest: i64 = behind.iter().map(|s| once(s) * tries(s)).sum();
+    let longest = longest + once("AwaitReport");
+
+    let mut w = World::new("i1541-never").await;
+    let ended = parse_utc_unix("2026-09-25T20:00:00Z").unwrap();
+    w.app.set_now(ended + longest);
+    w.open().await;
+    w.wait().await;
+    assert!(w.tests().starts_with(LATER), "{}", w.tests());
+    w.app.set_now(ended + longest + 3_600);
+    w.wait().await;
+    let line = format!(
+        "No result of the clean-checkout test report came; `ham pull {}` downloads the newest zip.",
+        w.run
+    );
+    assert!(w.tests().starts_with(&line), "{}", w.tests());
+    assert_eq!(w.asked, 1);
+    // Pins what stays: a word that comes all the same is taken.
+    w.second_zip();
+    w.report_ended(true);
+    w.wait().await;
+    assert!(w.tests().starts_with(RESULT), "{}", w.tests());
+}
+
+/// Issue 1541: a run opened long after its report ended without a second zip never says that no result came: the event is there.
+#[tokio::test]
+async fn i1541_a_report_that_ended_long_ago_is_not_said_to_be_missing() {
+    let mut w = World::new("i1541-late").await;
+    let ended = parse_utc_unix("2026-09-25T20:00:00Z").unwrap();
+    w.app.set_now(ended + 86_400);
+    w.report_ended(false);
+    w.open().await;
+    assert!(!w.tests().starts_with("No result"), "{}", w.tests());
+    w.wait().await;
+    let line = "The zip with the clean-checkout test report was not made.";
+    assert!(w.tests().starts_with(line), "{}", w.tests());
 }

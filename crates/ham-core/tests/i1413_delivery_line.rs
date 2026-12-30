@@ -188,3 +188,23 @@ fn i1413_the_view_holds_the_problem_cleaned_like_every_api_string() {
     assert!(got.reason.starts_with("unavailable: "), "{:?}", got.reason);
     assert_eq!(got.step, DeliveryStep::PullRequest);
 }
+
+/// Issue 1544: only a reason that names the branch itself, as that of a full repository does, is left to the Detail row. Every other card is
+/// the card it was.
+#[test]
+fn i1544_a_failed_push_keeps_its_row_beside_the_detail() {
+    let shown = |step: &str, reason: &str| {
+        let branch = format!("harness/{RUN}");
+        let mut v = delivered(Some(
+            json!({"step": step, "reason": reason, "pushedBranch": branch}),
+        ))
+        .view();
+        v.result.as_mut().unwrap().detail = Some(format!("pull request not opened: {reason}"));
+        final_card(&v, &card())
+            .lines()
+            .any(|l| l.starts_with("Delivery  "))
+    };
+    assert!(shown("push", "unavailable: git push: HTTP 429"));
+    let full = format!("cc:x is full; harness/{RUN} holds the work");
+    assert!(!shown("pull-request", &full));
+}

@@ -1,17 +1,19 @@
 //! The `ui.mascot_motion` setting: `true` (the default) lets the smoke under the mascot's feet move in the empty Runs list, `false` shows the
-//! still picture. No flag and no environment variable take part: `ui.mascot` and `HAMH_NO_MASCOT` still hide the whole mascot. One registry row
-//! at the end, one reader, and a change takes effect now, like the bell and the mascot.
+//! still picture. No flag and no environment variable take part: `ui.mascot` and `HAMH_NO_MASCOT` still hide the whole mascot. One registry row,
+//! one reader, and a change takes effect now, like the bell and the mascot.
 #![allow(clippy::unwrap_used)]
 
 use ham_core::config::{
-    Config, KEYS, get_key, mascot_motion_on, parse_config, read_config, render_config, set_key,
-    unset_key,
+    Config, get_key, mascot_motion_on, parse_config, read_config, render_config, set_key, unset_key,
 };
 use ham_core::settings::{Applies, DefaultValue, Group, Key, Kind, Order};
 
 #[test]
-fn the_registry_has_one_row_for_it_at_the_end() {
-    assert_eq!(Key::ALL[31], Key::UiMascotMotion);
+fn the_registry_has_one_row_for_it_after_the_deprecation_notices() {
+    assert_eq!(
+        Key::UiDeprecationNotices as usize + 1,
+        Key::UiMascotMotion as usize
+    );
     let row = Key::UiMascotMotion.row();
     assert_eq!(row.name, "ui.mascot_motion");
     assert_eq!(row.file, ("ui", "mascot_motion"));
@@ -28,7 +30,6 @@ fn the_registry_has_one_row_for_it_at_the_end() {
     assert_eq!(row.applies, Key::UiBell.row().applies);
     assert!(!row.security);
     assert_eq!(row.wire, None, "the setting rides in no request");
-    assert_eq!(KEYS[31], ("ui.mascot_motion", "ui.mascot_motion"));
     assert_eq!(Key::lookup("ui.mascot_motion"), Some(Key::UiMascotMotion));
 }
 

@@ -1,29 +1,16 @@
 //! Issue 1236: the client setting `ui.signed_links`. On (the default), `ham pull`, `ham pull --json` and `ham watch` outside the dashboard
 //! print the zip's whole download link, as before. Off, they print the link without its signed query; `ham link <runId>` still prints the
 //! whole link. `HAMH_NO_SIGNED_LINKS` (`1`, `true`, `yes` or `on`) turns it off whatever the file says and can never turn it on. One registry
-//! row, the one before the row of the same ticket; it rides in no request and is no security key; a change takes effect at once.
+//! row; it rides in no request and is no security key; a change takes effect at once.
 #![allow(clippy::unwrap_used)]
 
-use ham_core::config::{KEYS, get_key, parse_config, read_config, render_config, set_key};
-use ham_core::settings::{
-    Applies, DefaultValue, Group, Key, Kind, Order, ROWS, reference_markdown,
-};
+use ham_core::config::{get_key, parse_config, read_config, render_config, set_key};
+use ham_core::settings::{Applies, DefaultValue, Group, Key, Kind, Order, reference_markdown};
 
 #[test]
-fn i1236_the_switch_is_the_last_row_of_the_registry() {
+fn i1236_the_switch_is_the_row_after_the_new_run_layout() {
     let key = Key::lookup("ui.signed_links").expect("the registry knows ui.signed_links");
-    // The row of the runway ask (issue 1264) follows it, then the row of the same ticket, the row of the watch session (issue 1304),
-    // the row of the approved model list (issue 1281) and the row of the workflow files (issue 1319), the newest.
-    assert_eq!(
-        Key::ALL[Key::ALL.len() - 20],
-        key,
-        "the fifth row before the newest"
-    );
-    assert_eq!(ROWS[ROWS.len() - 20].key, key);
-    assert_eq!(
-        KEYS[KEYS.len() - 20],
-        ("ui.signed_links", "ui.signed_links")
-    );
+    assert_eq!(Key::UiNewRunLayout as usize + 1, key as usize);
     let row = key.row();
     assert_eq!(row.name, "ui.signed_links");
     assert_eq!(row.file, ("ui", "signed_links"));

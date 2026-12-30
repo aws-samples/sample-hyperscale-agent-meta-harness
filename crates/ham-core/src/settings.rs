@@ -106,7 +106,7 @@
 //! exists only together with a reader that consumes it (rule R-consumer): every row here is read by a start of a run, by the terminal
 //! app or, for `run.lifecycle_flow`, by `ham rules init`. The keys of the engine file and the keys that wait for a backend are added with their readers.
 //!
-//! The row `run.check_wait_minutes` (issue 1354, the 76th, after `run.silence_minutes`) is the minutes a run waits at its last seal for one
+//! The row `run.check_wait_minutes` (issue 1354, after `run.silence_minutes`) is the minutes a run waits at its last seal for one
 //! check result from its owner, sent as `checkWaitS` in seconds; unset and 0 hold for none and send no member, and `--check-wait` wins over
 //! it for one run.
 //!
@@ -120,16 +120,16 @@
 //! is one line of the report, `not set` until both are set, and it enforces nothing. They add no member to a request; `crate::risk_decision`
 //! is their one reader.
 //!
-//! The row `run.command_window_minutes` follows the keyboard flags, the 81st: the run's own command window of the stall rule, sent as
+//! The row `run.command_window_minutes` follows the keyboard flags: the run's own command window of the stall rule, sent as
 //! `commandWindowS` in seconds; unset sends no member.
 //!
 //! The row `run.test_account` asks, for every run the client starts, for the stage's test-account access; only `true`
 //! reaches a request (the `testAccount` member, protocol 1.90.0), and `--test-account` or `--no-test-account` wins over it for one run.
 //!
-//! The row `run.watch_no_progress_after_minutes` (issue 1350, the 83rd) is the threshold of the `no_progress` transitions of a session
+//! The row `run.watch_no_progress_after_minutes` (issue 1350) is the threshold of the `no_progress` transitions of a session
 //! watch; it rides in no request.
 //!
-//! The row `api_endpoint_lookup_wait_seconds` (issue 1459, the 85th row) is a top-level key of the Connection group: the seconds a line command
+//! The row `api_endpoint_lookup_wait_seconds` (issue 1459) is a top-level key of the Connection group: the seconds a line command
 //! keeps trying a call that is safe to repeat while every try fails its lookup of the stage address, counted from the first try; 120 by default,
 //! 0 to 3,600, and 0 keeps the five tries of before. The terminal app keeps the five tries whatever the file says. It has no flag and no
 //! environment variable, rides in no request, and `config::api_endpoint_lookup_wait` is its one reader.
@@ -148,7 +148,7 @@
 //! The row `ui.decisions_days` (issue 1542, the last row) is how many days after its end a run's open decisions stay in the list of
 //! `ham decisions`; it rides in no request (`config::decisions_days` is its one reader).
 //!
-//! The row `aws_env_credentials` (issue 1472, the 37th, after `customerContent`) says whether a complete pair of `AWS_*` environment credentials
+//! The row `aws_env_credentials` (issue 1472, after `customerContent`) says whether a complete pair of `AWS_*` environment credentials
 //! signs in place of a named profile: `when_no_profile` (the default) or `first`; `HAMH_AWS_ENV_CREDENTIALS` wins over the file. It rides in no
 //! request; the signer of `ham` reads it.
 //!

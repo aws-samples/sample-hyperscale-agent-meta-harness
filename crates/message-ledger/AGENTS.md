@@ -272,6 +272,8 @@
   - The end `list` shows stands (issue 1525): a later outcome of the worker is refused and changes nothing. That holds for a waiting one too, which `list` shows as `failed` at once.
   - `get_message` stays strict.
   - A waiting message whose item is gone or is not what the list says makes a claim fail only when the claim reaches it (issue 1525).
+    A message sent as `now` behind it goes out first; one behind a message the store could not read does not (issue 1541).
+  - A claim by id of a pending message the list does not name fails as a disagreement and logs no unreadable item (issue 1541).
   - `delivered`, the history of a later session, leaves it out and logs it (issue 1515; tests `tests/i1515_settle_unreadable.rs`).
   - `outcome` settles it (issue 1515; `fate::decide`): it writes the state by attribute and takes the message off the open list.
   - The legible parts keep the fence: another worker's claim or another attempt gets `stale-attempt`; the steps count the claims when the number is not legible.

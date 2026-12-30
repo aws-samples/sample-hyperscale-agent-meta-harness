@@ -1202,8 +1202,8 @@ const FROZEN: &[(&str, &str)] = &[
     // `reportAfter` (runtime.schema.json), turn-complete gains `reportFollows` and the route `/internal/report-complete` with `ReportCompleteRequest`
     // ends such a report (openapi-internal.json); the Turn item gains `reportTokenCiphertext`, `reportPin` and `reportEndedAt`, the Agent item
     // `reportOpen` and the Run item `reportAfter` (items.schema.json); the start takes the query word `reportAfter` (openapi-v1.json). Each
-    // member is left out when absent, so every other body is byte for byte one of 1.93.0. Both OpenAPI documents change their info.version. The
-    // line is unreleased.
+    // member is left out when absent, so every other body is byte for byte one of 1.93.0. Both OpenAPI documents change their info.version. Release
+    // 5.83 published it.
     (
         "1.94.0",
         "0b7061efaa9fe9fedcfb88fb7174e49ea0ddabdf8f6e8233a5aaaba93ecef138",

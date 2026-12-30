@@ -76,14 +76,7 @@ fn i1176_the_registry_has_the_key_off_by_default_with_the_switch_as_its_flag() {
         );
     }
     assert!(KEYS.contains(&("run.keep_uploads", "run.keep_uploads")));
-    // The row of the repair attempt follows it, then the row of the signed links (issue 1236), the row of the runway ask (issue 1264)
-    // the row of the same ticket, the row of the watch session (issue 1304), the row of the approved model list (issue 1281) and the row of the
-    // workflow files (issue 1319).
-    assert_eq!(
-        Key::ALL[Key::ALL.len() - 24],
-        key,
-        "the seventh row before the newest"
-    );
+    assert_eq!(Key::RunWaitForStageUpdate as usize + 1, key as usize);
 }
 
 #[test]

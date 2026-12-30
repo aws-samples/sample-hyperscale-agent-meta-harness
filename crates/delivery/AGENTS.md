@@ -52,7 +52,7 @@ builds the payloads of all three.
   S3 failure stays `Unavailable`. A CodeCommit answer no retry can change is `Invalid`
   (`CodeCommit <operation>: <code>: <message>`), matched on the SDK's typed variants: the refusal of a
   comment on a pull request with no commits (`BeforeCommitIdAndAfterCommitIdAreSameException`) and each
-  operation's input-validation `Invalid*Exception`. Every other CodeCommit error stays `Unavailable`
+  operation's input-validation `Invalid*Exception`, and for CreatePullRequest every answer waiting cannot change (issue 1544). Every other CodeCommit error stays `Unavailable`
   and is retried: throttling, 5xx and transport errors, access and key errors, and the
   `...DoesNotExist` answers, which right after a push can name a reference the API does not see yet.
   Its text names the service and the operation (`CodeCommit <operation>: <SDK text>`), so a blocked run reads
@@ -434,6 +434,10 @@ builds the payloads of all three.
   passes `None`, so its callers and the golden files are unchanged), and `Gateway::with_proxy_lockfiles` appends it to the pull request description after `with_held_back`'s text,
   scanned on its own and left out alone when flagged or over CodeCommit's limit, so the held-back section stays. The evidence zip's section points to the source zip's `src/`
   and `repo.bundle`. The text names a file by what it holds, a loopback URL, and never claims that the run's proxy wrote it (a repository may hold one of its own). The lint edits no file and refuses nothing; a read that fails adds nothing and logs one line.
+- A repository at the quota of open pull requests (issue 1544; `aws.rs` `create_pull_request_permanent`, `gateway.rs` `no_room`, `checks.rs` `pull_requests_page` and
+  `full_repository`, `packager.rs` `opened` and `pull_request_row`; tests `i1544_*` in `tests/aws_adapters.rs`, `tests/i1413_throttle.rs` and `tests/packager_direct.rs`): every answer of
+  CreatePullRequest that waiting cannot change is `Invalid`, so nothing asks again. `handle_by` answers the full repository with `{url, problem}`: the page of its pull requests, and the pushed note with
+  the way out. An answer and no error, because the machine hands the packager only `url`: a `prUrl` equal to that page is no pull request, and the `Pull request` row of EVIDENCE.md gives the sentence.
 - Throttled push-pr steps and the note of a pushed branch (issue 1413; `throttle.rs` `ThrottleWait`, `is_throttled`, `ceiling_ms`, `admits`, `Budget`,
   `log_line`; `error.rs` `DeliveryError::after_push`; `gateway.rs` `Gateway.throttle`, `push_pr_by`, `handle_by`, `after_pull_request`; `lambda.rs`
   `Config.throttle`, `serve_with_deadline`, `gateway_event_by`; tests `tests/i1413_throttle.rs`, `tests/i1430_one_bound.rs`): inside one `push-pr` call only CreatePullRequest

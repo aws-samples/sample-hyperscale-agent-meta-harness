@@ -444,6 +444,7 @@ fn every_option_a_command_accepts_is_in_its_help_and_nothing_else_is_offered() {
         ("cancel", vec!["cancel", RUN], set(&[])),
         ("models", vec!["models"], set(&["--server"])),
         ("pr", vec!["pr", RUN], set(&[])),
+        ("pr", vec!["pr", "close"], set(&["--repo"])),
         (
             "pull",
             vec!["pull", RUN],

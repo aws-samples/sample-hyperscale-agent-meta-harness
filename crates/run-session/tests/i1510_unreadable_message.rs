@@ -474,6 +474,23 @@ async fn i1510_mark_blocked_writes_the_last_event_finalize_would_have_written() 
     assert_eq!(told[0], told[1]);
 }
 
+/// Issue 1544: the same for a repository that was full, whose problem push-pr answered in place of a failure.
+#[tokio::test]
+async fn i1544_mark_blocked_names_a_full_repository_as_finalize_does() {
+    let mem = one_bad().await;
+    let p = call(&mem, plan_op(done())).await.unwrap();
+    mem.set_run_status_raw(GoalStatus::Complete);
+    let mut ask = blocked_op();
+    ask["state"]["plan"] = json!({"result": p});
+    ask["state"]["prOut"] =
+        json!({"pr": {"url": "https://example.invalid/pull-requests", "problem": "cc:x is full"}});
+    call(&mem, ask).await.unwrap();
+    let told = mem.events_of(EventType::RunCompleted).pop().unwrap();
+    let detail = told["detail"].as_str().unwrap_or_default();
+    let want = "ull request not opened: cc:x is full";
+    assert!(detail.contains(want), "{told}");
+}
+
 /// The session of a delivered run could not be stopped: `mark-blocked` fails, so it is asked again, and the retry stops the session.
 #[tokio::test]
 async fn i1510_mark_blocked_of_a_delivered_run_is_asked_again_when_the_stop_fails() {

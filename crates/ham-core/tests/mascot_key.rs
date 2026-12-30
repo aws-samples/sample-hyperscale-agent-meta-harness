@@ -24,8 +24,7 @@ fn with(mode: &str) -> Config {
 
 #[test]
 fn the_registry_has_one_row_for_it_next_to_the_bell() {
-    assert_eq!(Key::ALL[14], Key::UiBell);
-    assert_eq!(Key::ALL[15], Key::UiMascot);
+    assert_eq!(Key::UiBell as usize + 1, Key::UiMascot as usize);
     let row = Key::UiMascot.row();
     assert_eq!(row.name, "ui.mascot");
     assert_eq!(row.file, ("ui", "mascot"));

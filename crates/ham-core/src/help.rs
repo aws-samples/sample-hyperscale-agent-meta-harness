@@ -303,7 +303,18 @@ const ABOUT_COSTS: &str = "The stage prices the tokens your runs' turns reported
 const OPT_COSTS_BY: &str = "Group the totals by model (default), by run or by UTC day.";
 const OPT_COSTS_SINCE: &str = "Count the runs created on this UTC day or later.";
 const OPT_COSTS_UNTIL: &str = "Count the runs created on this UTC day or earlier.";
-const ABOUT_PR: &str = "Use this for runs that target a CodeCommit repository.";
+const ABOUT_PR: &str = "Use this for runs that target a CodeCommit repository. A repository holds at most 1,000 open pull requests, and a run opens none in a full one: ham pr close lists the open pull requests of the stage's ended runs (source branch harness/<runId>) that are older than the days you give, and closes them only with --yes. The branches stay. It calls CodeCommit with your own credentials. You reach your own runs, and as an operator of the stage every run.";
+const OPTS_PR_CLOSE: [(&str, &str); 3] = [
+    (
+        "--older-than <days>",
+        "Take the pull requests opened more than this many days ago.",
+    ),
+    (
+        "--repo cc:<name>",
+        "Look in this repository only; the default is every repository of the stage's allowlist.",
+    ),
+    ("--yes", "Close them; without it nothing changes."),
+];
 const ABOUT_PULL: &str = "The default download is the zip. Files go to download_dir when set, otherwise your current folder.";
 const OPT_PULL_ARTIFACT: &str = "Choose zip (default), evidence (a zip without source), or partial. The partial option finds nothing for runs started with --direct.";
 const OPT_PULL_FINDINGS: &str = "For a review run (ham continue <runId> --review): write its review/FINDINGS.md and a record beside it that names the reviewed run, its base and proposed head, the reviewer, its digests and what else the run changed. The record is evidence for your own review and no approval. It exits 0 only for a report with the four headings and no change outside review/ and .ham/; otherwise it says why and exits 1 for a report that is missing or short, a start commit that is not known, a change record that cannot be read or a zip that cannot be read, 2 for a run that is not a review run or a word that is no run id.";
@@ -342,10 +353,16 @@ const ABOUT_ENGINE: &str = "Each coding engine keeps its settings in ~/.config/h
 const OPT_ENGINE_REPLACE: &str =
     "Replace an existing coding-agent settings file with the imported file.";
 const ABOUT_RISK: &str = "Use ham risk record <runId> accept when you agree with the disposition of a run's advisory risk report, override when you go against it with authority, and revert when the delivered change was later reverted or hotfixed. An override and a revert need --reason, and a revert may name the later run that fixed it with --hotfix-run. The stage stores each decision beside the report with you as the caller and its own time, and ham watch <runId> lists them; the same command retried is recorded once. ham risk calibration counts your runs with a decision and how many of their newest decisions accept the report, and prints the activation gate of risk.gate_min_cases and risk.gate_min_agreement_percent: not set until both are set, then met or not met. The gate enforces nothing and changes no run.";
-const OPT_RISK_REASON: &str =
-    "Why you decided so; required for override and revert, at most 256 KiB.";
-const OPT_RISK_HOTFIX: &str =
-    "The later run of yours that reverted or hotfixed the change (record revert).";
+const OPTS_RISK: [(&str, &str); 2] = [
+    (
+        "--reason <text>",
+        "Why you decided so; required for override and revert, at most 256 KiB.",
+    ),
+    (
+        "--hotfix-run <runId>",
+        "The later run of yours that reverted or hotfixed the change (record revert).",
+    ),
+];
 const ABOUT_TAG: &str = "Use ham tag <runId> <tag>... to change the tags you added to one run from a shell, with the words and rules of /tag in the terminal app: kind:value or a bare word (a topic) adds a tag and a word that starts with one minus sign removes the tag after it. The kinds are project, topic and tech, and at most 12 words go in one edit. A word that breaks a rule is refused before anything is sent, and a tag that looks like a key, token or password is refused without being printed back. With several backends the edit goes to the backend that holds the run. It prints the run's tags after the edit; --json prints the result. It exits 0 when the edit is stored and 1 when the stage refuses it.";
 const ABOUT_SAY: &str = "Use ham say <runId> <text>, or give - as the text to read standard input. The text is your answer to the coding agent's open question, and the command waits up to 20 seconds for the agent to take it. When no question is open on an active run, --next sends the text to the agent as a message after its current turn, and --now sends it as an interrupt of the turn. A run that waits to start (--after or --start-at) takes --next: the coding agent gets the text with its first prompt.";
 const OPT_SAY_NEXT: &str = "With no open question on an active run, send the text to the coding agent as a message after its current turn. On a run that waits to start, it queues the text for the run's first prompt.";
@@ -535,7 +552,10 @@ fn forms(name: &str) -> Vec<String> {
         }
         "cancel" => fixed(&["ham cancel <runId> [--discard]"]),
         "models" => fixed(&["ham models [--server]"]),
-        "pr" => fixed(&["ham pr <runId>"]),
+        "pr" => fixed(&[
+            "ham pr <runId>",
+            "ham pr close --older-than <days> [--repo cc:<name>] [--yes]",
+        ]),
         "pull" => fixed(&[
             "ham pull <runId> [--artifact zip|partial|evidence | --snapshot | --read-back <n> | --before-refusal <notice id>]",
             "ham pull <runId> --artifact findings",
@@ -669,10 +689,8 @@ fn sections(name: &str) -> Vec<Section> {
         ]),
         "cancel" => with_json(&[("--discard", OPT_CANCEL_DISCARD)]),
         "decisions" => with_json(&OPTS_DECISIONS),
-        "risk" => with_json(&[
-            ("--reason <text>", OPT_RISK_REASON),
-            ("--hotfix-run <runId>", OPT_RISK_HOTFIX),
-        ]),
+        "pr" => with_json(&OPTS_PR_CLOSE),
+        "risk" => with_json(&OPTS_RISK),
         "costs" => with_json(&[
             ("--by run|model|day", OPT_COSTS_BY),
             ("--since <day>", OPT_COSTS_SINCE),

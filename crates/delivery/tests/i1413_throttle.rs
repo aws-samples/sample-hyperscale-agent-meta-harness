@@ -737,6 +737,49 @@ async fn i1413_an_error_after_the_push_keeps_its_variant_and_carries_the_note() 
     assert_eq!(prs_of(&w, RUN), 1);
 }
 
+/// Issue 1544: every other answer that waiting cannot change stays an error: only a full repository is called full.
+#[tokio::test]
+async fn i1544_another_refusal_of_the_pull_request_is_not_called_a_full_repository() {
+    let w = world(None, ThrottleWait::off());
+    let (_, head) = delivered(&w, RUN);
+    w.gw.push_pr(&request(RUN, &head, None)).await.unwrap();
+    let changed = PushPrRequest {
+        title: "another title under the same token".into(),
+        ..request(RUN, &head, None)
+    };
+    let answer = w.gw.handle(GatewayRequest::PushPr(changed)).await;
+    assert_eq!(answer.unwrap_err().error_type(), "Invalid");
+}
+
+/// Issue 1544: a repository at the quota of open pull requests is asked once, with no pause, and `push-pr` answers what is wrong and what to
+/// do; the branch is there. The `url` is the page of the repository's pull requests, which the packager knows.
+#[tokio::test]
+async fn i1544_a_full_repository_is_asked_once_and_answers_the_way_out() {
+    let (t, seen) = wait(480, |c| c);
+    let w = world(None, t);
+    let (_, head) = delivered(&w, RUN);
+    *w.gw.codecommit.full.lock().unwrap() = true;
+    let out =
+        w.gw.handle(GatewayRequest::PushPr(request(RUN, &head, None)))
+            .await
+            .unwrap();
+    let page = format!(
+        "https://{}.console.aws.amazon.com/codesuite/codecommit/repositories/{FIXTURE}/pull-requests",
+        harness_protocol::target::E2E_REGION
+    );
+    assert_eq!(
+        out,
+        json!({"url": page, "problem": format!(
+            "the branch harness/{RUN} was pushed; cc:{FIXTURE} holds the most open pull requests CodeCommit allows (1,000) and the branch harness/{RUN} holds the work: close old ones with `ham pr close --older-than <days> --repo cc:{FIXTURE}` and open one from that branch in the CodeCommit console ({page})"
+        )})
+    );
+    assert_eq!(branch_of(&w, RUN), Some(head));
+    assert_eq!(seen.pauses(), Vec::<u64>::new());
+    let calls = w.gw.codecommit.calls.lock().unwrap().clone();
+    let creates = calls.iter().filter(|c| c.starts_with("CreatePullRequest"));
+    assert_eq!(creates.count(), 1, "{calls:?}");
+}
+
 #[test]
 fn i1413_after_push_keeps_every_variant() {
     let b = format!("harness/{RUN}");

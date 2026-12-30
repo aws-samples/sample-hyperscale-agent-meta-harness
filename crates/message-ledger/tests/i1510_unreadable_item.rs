@@ -12,7 +12,7 @@ use harness_protocol::messages::{
 };
 use harness_protocol::store::keys;
 use message_ledger::dynamo::DynamoTable;
-use message_ledger::{CloseReason, Ledger, ManualClock};
+use message_ledger::{CloseReason, Ledger, LedgerError, ManualClock};
 use serde_json::{Value, json};
 use support::*;
 
@@ -303,4 +303,22 @@ async fn i1510_a_taken_bad_item_that_names_no_worker_is_not_shown_as_being_taken
     r.table.put_raw(i);
     let state = r.ledger.list(RUN).await.unwrap().messages[0].state;
     assert_eq!(state, MessageState::DeliveryUnknown);
+}
+
+/// Issue 1541: a waiting message that can be read and that the list does not name is no bad item: the claim says that the two disagree, and does
+/// not answer (and log) that the message cannot be read.
+#[tokio::test]
+async fn i1541_a_readable_message_the_list_does_not_name_is_not_called_unreadable() {
+    let r = rig();
+    r.session(1, "s1").await;
+    r.admit(1, "m").await;
+    let mut ctl = r.table.item(&keys::run_pk(RUN), keys::MESSAGE_CTL).unwrap();
+    ctl.insert("open".into(), json!([]));
+    r.table.put_raw(ctl);
+    let (g, id) = (gen_(1), mid(1));
+    let c = r.ledger.claim(RUN, &g, "s1", Some(&id), 1, false).await;
+    assert!(
+        matches!(&c, Err(LedgerError::Unavailable(why)) if why.contains("does not list it")),
+        "{c:?}"
+    );
 }

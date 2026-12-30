@@ -1130,7 +1130,7 @@ List the nine models offline; `*` marks the next-run model.
 ham models
 ```
 
-Check identity, api, versions, catalog, git-host, allowlist, model-quotas, the limits that can stop work (quota-use, session-limits, throttled-runs), default-model and provider-data-sharing.
+Check identity, api, versions, catalog, git-host, allowlist, model-quotas, the limits that can stop work (quota-use, session-limits, throttled-runs), default-model, provider-data-sharing and open-pull-requests.
 
 ```bash
 ham doctor
@@ -10091,7 +10091,7 @@ The report can take longer than everything else at the end of a run, so a run is
 A run is delivered as soon as its work is stored, and a run that waits for it with `--after` can start. The report then runs in the same session.
 `ham config set run.report_after_delivery off` has your next runs wait for their report, as before. Leave the terminal app and start it again after you change it.
 
-- **On your screen.** The terminal app downloads the zip at the delivery, and its `Tests` line says that the result comes there. When the report has ended, the app downloads the zip with the report and the line shows the result. A run you open later shows it at once. `ham watch` on a terminal is the terminal app.
+- **On your screen.** The terminal app downloads the zip at the delivery, and its `Tests` line says that the result comes there. When the report has ended, the app downloads the zip with the report and the line shows the result. A run you open later shows it at once. When no result has come 10 hours after the delivery, the line says so and names `ham pull <runId>`. `ham watch` on a terminal is the terminal app.
 - **In a script.** `ham watch` that a script runs ends at the delivery, with the exit code it always had. Its `Tests` line reads `The clean-checkout test report is not in this zip: this zip was made before the report was ready;` and names `ham pull <runId>`, the command that downloads the zip with the report once it is stored.
 - **The pull request.** Its description says that no clean-checkout test report had been added when it was opened. When the report has ended, the harness adds the result as a comment.
 - **The second zip.** It has a name of its own, which ends in `-with-report.zip`, and holds the same work with the report. `ham pull <runId>` takes it as soon as it is there. The first zip stays as it is.
@@ -10408,7 +10408,33 @@ pull request not opened: <reason>
 Delivered as a zip; the pull request was not opened: <reason>. The branch harness/<runId> was pushed.
 ```
 
-The second sentence is there only when the branch reached the repository before the failure. Without it, the delivery stopped at or before the push, and the branch may be missing from the repository. `ham watch --json` and `ham runs --json` carry the same fact as `deliveryProblem`, with `step` (`push` or `pull-request`), `reason` and, for `pull-request`, `pushedBranch`. A run whose pull request opened has no such line.
+The second sentence is there only when the branch reached the repository before the failure and the reason does not name it. Without a word of the branch, the delivery stopped at or before the push, and the branch may be missing from the repository. `ham watch --json` and `ham runs --json` carry the same fact as `deliveryProblem`, with `step` (`push` or `pull-request`), `reason` and, for `pull-request`, `pushedBranch`. A run whose pull request opened has no such line.
+
+#### When the repository is full
+
+CodeCommit lets a repository hold 1,000 open pull requests. A run whose repository is full pushes its branch and delivers its zip and its label as always, and opens no pull request. It does not wait. Its card in `ham watch` and `ham pull`, `ham runs`, and the `Pull request` row of EVIDENCE.md in the zip say (the card once, in its Detail line):
+
+```text
+cc:<name> holds the most open pull requests CodeCommit allows (1,000) and the branch harness/<runId> holds the work: close old ones with `ham pr close --older-than <days> --repo cc:<name>` and open one from that branch in the CodeCommit console (<url>)
+```
+
+List the old pull requests first, then close them:
+
+```bash
+ham pr close --older-than 30
+ham pr close --older-than 30 --repo cc:<name> --yes
+```
+
+A full repository takes hundreds of calls. When CodeCommit asks to slow down, the command says so once, waits and goes on, which can take many minutes. You can stop it and run it again: it goes on with what is still open.
+
+- It takes the open pull requests that this stage's runs opened (source branch `harness/<runId>`), that are more than the given days old, and whose run has ended.
+- Without `--yes` it lists them and changes nothing. With `--yes` it closes them. A closed CodeCommit pull request cannot be opened again; the branches stay, so you can open a new one from the same branch.
+- Without `--repo` it looks in every repository of the stage's allowlist. With several backends, name one with `--backend <alias>` or set `default_backend`.
+- It reaches your own runs. An operator of the stage reaches every run. It counts the pull requests it left open because their run still works or is not yours to see.
+- `--json` prints `pullRequests` (`repository`, `pullRequestId`, `runId`, `createdAt`, `closed`) and `leftOpen`.
+- It calls CodeCommit with your own credentials, which need `codecommit:ListPullRequests`, `codecommit:GetPullRequest` and, with `--yes`, `codecommit:UpdatePullRequestStatus`. When one is missing, one sentence names it. When a close fails, the ones before it stay closed. A pull request that someone closed in the meantime counts as closed.
+
+`ham doctor` warns before a repository is full: its `open-pull-requests` line names the repository of the allowlist with the most open pull requests and is a WARN for each one with 900 or more. When your credentials may not list pull requests, the line names the missing permission. It never changes the exit code.
 
 The detail reads as sentences. When a sentence stands before either text, the text begins with a capital letter, for example `The run used 3 sessions. No pull request: Cline left the repository unchanged`.
 
@@ -10780,6 +10806,7 @@ Find your symptom below, then follow the fix in that row.
 | Notice `No event from the run's session since <time>` | The worker of the session has missed two of its events in a row, and half a minute more has passed. A session that sends no heartbeat for 600 seconds is lost: the service starts a new session, and the run goes on. The new session starts from the files the service read back from the lost session's own storage when its checks leave no doubt, and from the last saved copy of the work otherwise. After your cancel is recorded, no new session starts. The run ends when the service calls the session lost. The service then delivers by the rule that `ham cancel` printed. | Wait: the run goes on by itself. `ham pull <runId> --snapshot` downloads the last saved copy at any time. |
 | `ham watch` ends with `ended early: FAILED ...`, ABORTED, or TIMED_OUT; the run is `cleared` and exits 15 | The workflow stopped for an AWS-side reason. Another cause is a cancel that clears the run: `ham cancel <runId> --discard`, or a cancel of a run whose first session had not started. | Tell the operator to read the execution. |
 | The run is `complete` with exit code 0, but the PR is missing | `--s3-only` or a head equal to the base opens no pull request. Opening may also have failed; the detail says `pull request not opened: <reason>`. | Run `ham pr <runId>` to see the reason. Get the code with `ham pull <runId>` or `ham clone <runId>`. |
+| The detail says `cc:<name> holds the most open pull requests CodeCommit allows (1,000)` | The repository is full, so the run opened no pull request. The branch `harness/<runId>` holds the work. | See "When the repository is full": close old pull requests with `ham pr close`, then open one from that branch. |
 
 ### Downloading and cloning
 

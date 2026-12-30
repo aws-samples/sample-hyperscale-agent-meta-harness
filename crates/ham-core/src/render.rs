@@ -648,13 +648,7 @@ fn card_text(v: &RunView, card: &FinalCard, on_screen: bool) -> String {
     }
     lines.push(format!("PR        {}", v.pr_url.clone().unwrap_or_else(na)));
     // Issue 1413: a run whose repository delivery failed says so, after the PR row; every other card is the card it was.
-    if let Some(p) = &v.delivery_problem {
-        lines.push(format!(
-            "{}{}",
-            crate::delivery_problem::CARD_LABEL,
-            crate::delivery_problem::line(p)
-        ));
-    }
+    lines.extend(crate::delivery_problem::card_row(v));
     lines.push(format!("Zip       {zip}"));
     lines.push(format!("{LINK_LABEL}{link}"));
     if v.zip.is_some() {

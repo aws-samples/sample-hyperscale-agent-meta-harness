@@ -152,6 +152,7 @@ pub enum Command {
     Pr {
         run_id: String,
     },
+    PrClose(PrClose),
     Pull {
         run_id: String,
         artifact: PullArtifact,
@@ -296,6 +297,47 @@ pub enum RiskCommand {
 
 /// Issue 763: the forms of `ham risk`, the text of every refusal of its words.
 pub const RISK_USAGE: &str = "ham risk record <runId> <accept|override|revert> [--reason <text>] [--hotfix-run <runId>] records a decision on a run's risk report; ham risk calibration counts your decisions";
+
+/// Issue 1544: `ham pr close`: closes the open pull requests of ended runs, or lists them without `yes`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrClose {
+    pub older_than_days: u64,
+    /// The one CodeCommit repository to look in; `None` for every repository of the stage's allowlist.
+    pub repo: Option<String>,
+    pub yes: bool,
+}
+
+pub const PR_CLOSE_USAGE: &str = "ham pr close --older-than <days> [--repo cc:<name>] [--yes] takes whole days, 0 or more, and a CodeCommit repository";
+
+impl PrClose {
+    fn argv(&self) -> Vec<String> {
+        let mut line = format!("pr close --older-than {}", self.older_than_days);
+        if let Some(name) = &self.repo {
+            line.push_str(&format!(" --repo cc:{name}"));
+        }
+        if self.yes {
+            line.push_str(" --yes");
+        }
+        line.split(' ').map(str::to_string).collect()
+    }
+}
+
+fn parse_pr_close(s: Sub) -> Result<Command, ParseError> {
+    let days = s.opt("--older-than").and_then(|d| d.parse().ok());
+    let repo = s.opt("--repo").map(|r| parse_target("--repo", &r));
+    match (days, repo.transpose()) {
+        (Some(older_than_days), Ok(repo @ (None | Some(RepoTarget::CodeCommit { .. }))))
+            if s.positional.len() == 1 =>
+        {
+            Ok(Command::PrClose(PrClose {
+                older_than_days,
+                repo: repo.map(|r| r.to_string()["cc:".len()..].to_string()),
+                yes: s.has("--yes"),
+            }))
+        }
+        _ => err(PR_CLOSE_USAGE),
+    }
+}
 
 /// Issue 763: `ham risk` read from its words after the name. A missing reason of an `override` or a `revert` is refused in the service's
 /// words ([`harness_protocol::risk_decision::REASON_REQUIRED`]) before any call; a hotfix run is a run id other than the run's own.
@@ -2656,15 +2698,12 @@ fn parse_sub(name: &str, a: Args) -> Result<Command, ParseError> {
                 discard: s.has("--discard"),
             }
         }
-        "models" => {
-            let s = scan(name, a, &[], &["--server"], 0)?;
-            if s.has("--server") {
-                Command::ModelsServer
-            } else {
-                Command::Models
-            }
-        }
-        "pr" => Command::Pr { run_id: one(a)? },
+        "models" => match scan(name, a, &[], &["--server"], 0)?.has("--server") {
+            true => Command::ModelsServer,
+            false => Command::Models,
+        },
+        "pr" if a.tokens.get(a.pos).is_none_or(|t| t != "close") => Command::Pr { run_id: one(a)? },
+        "pr" => parse_pr_close(scan(name, a, &["--older-than", "--repo"], &["--yes"], 2)?)?,
         "pull" => {
             let s = scan(
                 name,
@@ -3648,6 +3687,7 @@ impl Invocation {
                 }
             }
             Command::Pr { run_id } => push(&["pr", run_id]),
+            Command::PrClose(c) => c.argv().iter().for_each(|w| push(&[w])),
             Command::Pull { run_id, artifact } => {
                 push(&["pull", run_id]);
                 match artifact {
@@ -3674,11 +3714,10 @@ impl Invocation {
             }
             Command::Costs { by, since, until } => {
                 push(&["costs", "--by", by.word()]);
-                if let Some(d) = since {
-                    push(&["--since", d]);
-                }
-                if let Some(d) = until {
-                    push(&["--until", d]);
+                for (option, day) in [("--since", since), ("--until", until)] {
+                    if let Some(d) = day {
+                        push(&[option, d]);
+                    }
                 }
             }
             Command::Emptied { older, newer, base } => {

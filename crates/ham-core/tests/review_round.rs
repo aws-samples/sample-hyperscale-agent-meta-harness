@@ -52,8 +52,10 @@ fn with(word: &str) -> Config {
 
 #[test]
 fn the_registry_has_one_row_for_it_after_the_lifecycle_flow_row() {
-    assert_eq!(Key::ALL[22], Key::RunLifecycleFlow);
-    assert_eq!(Key::ALL[23], Key::RunReviewRound);
+    assert_eq!(
+        Key::RunLifecycleFlow as usize + 1,
+        Key::RunReviewRound as usize
+    );
     let row = Key::RunReviewRound.row();
     assert_eq!(row.name, "run.review_round");
     assert_eq!(row.file, ("run", "review_round"));

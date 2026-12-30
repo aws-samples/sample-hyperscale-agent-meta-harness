@@ -15,7 +15,7 @@ use crate::ports::{Blobs, PutMeta};
 use harness_protocol::store::s3::verified_bundle_key;
 use std::fmt;
 use std::fs::File;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use tokio::process::Command;
 
@@ -128,16 +128,18 @@ pub async fn download_verified<B: Blobs>(
     })
 }
 
-/// Whether git's `index` ends with the SHA-1 of the bytes before it, as git writes it. Without `sha1sum` no index counts as whole.
+/// Whether git's `index` ends with the SHA-1 of the bytes before it, as git writes it. Without a `sha1sum` that works no index counts as whole.
 async fn is_whole(index: &Path) -> Result<bool, std::io::Error> {
     let bytes = std::fs::read(index)?;
     let Some((body, sum)) = bytes.split_last_chunk::<20>() else {
         return Ok(false);
     };
-    let file = index.with_extension("body");
-    std::fs::write(&file, body)?;
-    let out = Command::new("sha1sum").arg(&file).output().await?;
-    std::fs::remove_file(file)?;
+    let mut file = tempfile::NamedTempFile::new_in(index.parent().unwrap_or(index))?;
+    file.write_all(body)?;
+    let out = Command::new("sha1sum").arg(file.path()).output().await?;
+    if !out.status.success() {
+        return Err(std::io::Error::other(format!("sha1sum: {}", out.status)));
+    }
     Ok(out.stdout.starts_with(hex(sum).as_bytes()))
 }
 

@@ -29,7 +29,7 @@
 //! `ART#<artifactId>` item records it; the return value is the `delivery.ready` payload.
 
 use crate::bundle::whole_bundle;
-use crate::checks::{check_head_sha, harness_ref};
+use crate::checks::{check_head_sha, full_repository, harness_ref, pull_requests_page};
 use crate::copy_differs::{CopyAnswer, CopyDiffers, HEADING};
 use crate::credential::civil;
 use crate::end_commit::EndCommit;
@@ -122,6 +122,21 @@ impl PackageRequest {
     /// What the key and the id of a package with a later report hold beside those of the first package.
     fn suffix(&self) -> &'static str {
         if self.with_report { "-with-report" } else { "" }
+    }
+
+    /// The link of the pull request that was opened: the page of a full repository is none (issue 1544).
+    fn opened(&self) -> Option<String> {
+        let page = pull_requests_page(&self.repo);
+        self.pr_url.clone().filter(|u| *u != page)
+    }
+
+    /// The value of the `Pull request` row.
+    fn pull_request_row(&self) -> String {
+        match (self.opened(), &self.pr_url) {
+            (Some(url), _) => cell(&url),
+            (None, Some(_)) => format!("none: {}", full_repository(&self.repo, &self.run_id)),
+            (None, None) => "none".into(),
+        }
     }
 
     /// `id` of a first package, `<kind>-<sha20>`; `<kind>-report-<sha20>` with the report. `r` sorts after every hex digit.
@@ -477,10 +492,7 @@ pub fn render_evidence_lockfiles(
         ));
     }
     line(format!("| Head | `{}` |", r.head_sha));
-    line(format!(
-        "| Pull request | {} |",
-        r.pr_url.as_deref().map_or("none".to_string(), cell)
-    ));
+    line(format!("| Pull request | {} |", r.pull_request_row()));
     line(format!("| Outcome | {} |", cell(&d.label)));
     if let Some(detail) = detail_row(d.detail.as_deref(), zip_holds) {
         line(format!("| Detail | {} |", cell(&detail)));
@@ -1629,7 +1641,7 @@ impl<B: Blobs, T: Artifacts> Packager<B, T> {
                 artifact_id: id,
                 sha256,
                 size_bytes,
-                pr_url: r.pr_url.clone(),
+                pr_url: r.opened(),
                 delivery_problem: None,
             },
             copy_differs: copy.map(|c| c.answer()),

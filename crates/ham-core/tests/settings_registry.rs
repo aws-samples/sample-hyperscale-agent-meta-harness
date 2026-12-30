@@ -72,6 +72,7 @@ fn every_key_variant_has_one_row_and_every_row_one_variant() {
         assert_eq!(ROWS[i].key, *key, "row {i} is out of the variant order");
         assert_eq!(key.row().key, *key);
         assert_eq!(*key as usize, i, "the row index is the variant's number");
+        assert_eq!(KEYS[i], (file_name(key.row()).as_str(), key.row().name));
     }
     let mut seen = std::collections::BTreeSet::new();
     for row in &ROWS {
@@ -151,10 +152,9 @@ fn the_nine_legacy_rows_keep_name_type_range_env_and_spelling() {
         assert_eq!(row.since, 1, "{name} is written with configVersion 1");
         assert!(row.file_alias.is_none());
     }
-    // The sixteenth row is the mascot: three words, written with configVersion 1 like the rows before it.
-    let mascot = &ROWS[15];
+    // The mascot: three words, written with configVersion 1 like the rows before it.
+    let mascot = Key::UiMascot.row();
     assert_eq!(mascot.name, "ui.mascot");
-    assert_eq!(KEYS[15], ("ui.mascot", "ui.mascot"));
     assert_eq!(mascot.kind, Kind::Mascot);
     assert_eq!(mascot.since, 1);
     assert_eq!(mascot.env, "HAMH_NO_MASCOT");

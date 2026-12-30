@@ -53,11 +53,7 @@ fn i524h_engine_preview_is_a_registry_row_of_the_engine_table_off_by_default_who
     );
     assert!(row.wire.is_none(), "the key adds no member to a request");
     assert!(TABLES.contains(&"engine"), "{TABLES:?}");
-    assert_eq!(
-        Key::ALL[Key::ALL.len() - 12],
-        key,
-        "the row is appended after the rows before it, with the keyboard flags and command window rows after it"
-    );
+    assert_eq!(Key::RunCheckWaitMinutes as usize + 1, key as usize);
     assert!(
         engine_words(row.help).is_empty(),
         "the registry names no engine: {}",

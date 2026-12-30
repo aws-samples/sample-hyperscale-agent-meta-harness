@@ -10,7 +10,7 @@ use ham_core::config::{Config, ConfigError, RunTable, get_key, render_config, se
 use ham_core::notice::{NoticeKind, notice_of};
 use ham_core::render::{FinalCard, final_card, status_line};
 use ham_core::request::{DirectInputs, Origin, resolve_run_settings};
-use ham_core::settings::{Key, ROWS};
+use ham_core::settings::Key;
 use ham_core::state::{RunState, RunView};
 use harness_protocol::direct::{ReportProgress, TestReportStatus};
 use harness_protocol::envelope::Envelope;
@@ -46,12 +46,10 @@ fn request_of(cfg: &Config) -> Value {
 }
 
 #[test]
-fn the_key_is_the_seventeenth_row_of_the_registry_and_goes_on_the_wire_as_report_step_s() {
+fn the_key_is_the_row_after_the_mascot_and_goes_on_the_wire_as_report_step_s() {
     let key = Key::lookup("run.report_command_minutes").expect("the key exists");
-    // It joined the registry after the sixteen older keys; the five stall limits were appended after it.
-    assert_eq!(Key::ALL.get(16), Some(&key));
+    assert_eq!(Key::UiMascot as usize + 1, key as usize);
     let row = key.row();
-    assert_eq!(ROWS.get(16).map(|r| r.key), Some(key));
     assert_eq!(row.file, ("run", "report_command_minutes"));
     assert_eq!(row.wire, Some("reportStepS"));
     assert_eq!(row.since, 1);

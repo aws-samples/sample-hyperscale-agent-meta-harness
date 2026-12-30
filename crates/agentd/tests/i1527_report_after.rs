@@ -215,17 +215,20 @@ async fn i1527_both_orders_say_the_same_of_the_run() {
             .collect::<Vec<_>>()
     };
     assert_eq!(steps(&off), steps(&on));
-    let kinds = |d: &Direct| {
-        let mut k: Vec<String> = d
-            .aws
+    // The events as they came: the report's words follow the end of the turn, and nothing else moves.
+    let came = |d: &Direct| {
+        d.aws
             .events()
             .iter()
-            .map(|(e, v)| format!("{e:?} {}", v["report"]["state"]))
-            .collect();
-        k.sort();
-        k
+            .map(|(e, v)| format!("{e:?} {} {}", v["kind"], v["state"]))
+            .collect::<Vec<_>>()
     };
-    assert_eq!(kinds(&off), kinds(&on));
+    let (first, mut after) = (came(&off), came(&on));
+    let end = after.iter().position(|e| e.starts_with("TurnEnded"));
+    let after_end = &mut after[end.unwrap()..];
+    assert!(after_end.len() > 1, "the report's words come last");
+    after_end.rotate_left(1);
+    assert_eq!(first, after);
     let ended = |d: &Direct| d.events_of(EventType::TurnEnded)[0]["label"].clone();
     assert_eq!(ended(&off), ended(&on));
 }

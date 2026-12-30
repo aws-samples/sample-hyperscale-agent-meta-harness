@@ -285,9 +285,27 @@ pub fn prcheck_rule_content(stage: &str) -> String {
     ))
 }
 
+/// The console page of the repository's pull requests. In the `url` of push-pr's answer and the `prUrl` of a package it says that the
+/// repository was full, so no pull request was opened (issue 1544).
+pub fn pull_requests_page(repository: &str) -> String {
+    format!(
+        "https://{E2E_REGION}.console.aws.amazon.com/codesuite/codecommit/repositories/{repository}/pull-requests"
+    )
+}
+
+/// Issue 1544: what is wrong and what to do when the repository holds the most open pull requests CodeCommit allows.
+pub fn full_repository(repository: &str, run_id: &str) -> String {
+    let branch = harness_protocol::delivery_problem::run_branch(run_id);
+    format!(
+        "cc:{repository} holds the most open pull requests CodeCommit allows (1,000) and the branch {branch} holds the work: close old ones with `ham pr close --older-than <days> --repo cc:{repository}` and open one from that branch in the CodeCommit console ({})",
+        pull_requests_page(repository)
+    )
+}
+
 pub fn pr_console_url(repository: &str, pull_request_id: &str) -> String {
     format!(
-        "https://{E2E_REGION}.console.aws.amazon.com/codesuite/codecommit/repositories/{repository}/pull-requests/{pull_request_id}/details"
+        "{}/{pull_request_id}/details",
+        pull_requests_page(repository)
     )
 }
 
@@ -295,11 +313,9 @@ pub fn pr_console_url(repository: &str, pull_request_id: &str) -> String {
 /// repository or Region, another page, an id that is not a number). A follow-up run reads the link its predecessor's `delivery.pr` event
 /// kept, so the id is taken from it only when the link is exactly the one this crate writes.
 pub fn pull_request_id_in(url: &str, repository: &str) -> Option<String> {
-    let prefix = format!(
-        "https://{E2E_REGION}.console.aws.amazon.com/codesuite/codecommit/repositories/{repository}/pull-requests/"
-    );
     let id = url
-        .strip_prefix(prefix.as_str())?
+        .strip_prefix(&pull_requests_page(repository))?
+        .strip_prefix('/')?
         .strip_suffix("/details")?;
     // CodeCommit pull request ids are decimal numbers.
     let number = !id.is_empty() && id.len() <= 18 && id.bytes().all(|b| b.is_ascii_digit());

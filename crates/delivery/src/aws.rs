@@ -83,8 +83,8 @@ where
 
 /// A CodeCommit answer no retry can change is `Invalid`, which the run machine catches without a
 /// retry (an HTTP 400 that is retried five times is refused five times): the refusal of a
-/// comment on a pull request with no commits, and the input-validation `Invalid*` exceptions,
-/// matched on the SDK's typed variants. Everything else stays `Unavailable` and is retried:
+/// comment on a pull request with no commits, the input-validation `Invalid*` exceptions, and for CreatePullRequest every
+/// answer waiting cannot change (issue 1544), matched on the SDK's typed variants. Everything else stays `Unavailable` and is retried:
 /// throttling, 5xx and transport errors, access and key errors, and the `...DoesNotExist` answers,
 /// which right after a push can name a reference the API does not see yet. Issue 1395: its text names
 /// the service and the operation (`CodeCommit <op>: <SDK text>`), so a run blocked by it says which call failed; a throttle's text is
@@ -173,6 +173,19 @@ fn create_pull_request_permanent(e: &CreatePullRequestError) -> bool {
             // A follow-up whose old branch moved between two attempts repeats a token with a changed request: no retry changes that.
             | E::IdempotencyParameterMismatchException(_)
             | E::SourceAndDestinationAreSameException(_)
+            // Issue 1544: nor these: a full repository, a request that is wrong in itself, a key a person has to repair.
+            | E::MaximumOpenPullRequestsExceededException(_)
+            | E::ClientRequestTokenRequiredException(_)
+            | E::EncryptionIntegrityChecksFailedException(_)
+            | E::EncryptionKeyDisabledException(_)
+            | E::EncryptionKeyNotFoundException(_)
+            | E::MultipleRepositoriesInPullRequestException(_)
+            | E::ReferenceNameRequiredException(_)
+            | E::ReferenceTypeNotSupportedException(_)
+            | E::RepositoryNameRequiredException(_)
+            | E::TargetRequiredException(_)
+            | E::TargetsRequiredException(_)
+            | E::TitleRequiredException(_)
     )
 }
 

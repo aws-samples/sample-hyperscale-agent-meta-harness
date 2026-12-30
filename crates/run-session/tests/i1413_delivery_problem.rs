@@ -27,6 +27,8 @@ const PR: &str = "https://us-east-1.console.aws.amazon.com/codesuite/codecommit/
 enum PushPr {
     Opens,
     Fails(&'static str, String),
+    /// Issue 1544: the answer for a repository that takes no further pull request.
+    Full(Value),
 }
 
 struct World {
@@ -64,6 +66,7 @@ impl Lambdas for World {
                     GatewayRequest::NewRepo(_) => Ok(json!({"repo": "hamh-e2e-new-20261013"})),
                     GatewayRequest::PushPr(_) => match &self.push_pr {
                         PushPr::Opens => Ok(json!({"url": PR})),
+                        PushPr::Full(answer) => Ok(answer.clone()),
                         PushPr::Fails(kind, message) => Err((kind.to_string(), message.clone())),
                     },
                     // Issues 1336 and 1393: control-api invokes these three; the run machine never does.
@@ -191,6 +194,36 @@ async fn i1413_a_push_pr_that_fails_after_its_push_ends_complete_with_the_member
         e.completed["detail"],
         format!("pull request not opened: {reason}")
     );
+    assert!(!e.mem.event_types().contains(&"delivery.pr".to_string()));
+}
+
+/// Issue 1544: `push-pr` answers for a full repository with the page of its pull requests and the problem. The run is delivered as after a
+/// caught failure, and nobody takes the page for a pull request, also when the packager hands it back as one of an earlier release does.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1544_a_full_repository_ends_the_run_complete_with_the_way_out_and_no_link() {
+    let page = PR.strip_suffix("/1/details").unwrap();
+    let sentence = format!("cc:hamh-e2e-python-calc is full; harness/{RUN} holds the work");
+    let answer = json!({"url": page, "problem": format!("{}{sentence}", pushed_note(&format!("harness/{RUN}")))});
+    let e = walked(repo_target(), PushPr::Full(answer)).await;
+    assert!(!e.trace.contains(&"PrFailed".to_string()), "{:?}", e.trace);
+    let run = e.mem.run();
+    assert_eq!(run.status, GoalStatus::Complete);
+    let want = DeliveryProblem {
+        step: DeliveryStep::PullRequest,
+        reason: sentence.clone(),
+        pushed_branch: Some(format!("harness/{RUN}")),
+    };
+    assert_eq!(run.delivery_problem.as_deref(), Some(&want), "the Run item");
+    assert_eq!(
+        e.ready["deliveryProblem"],
+        serde_json::to_value(&want).unwrap()
+    );
+    assert!(e.ready.get("prUrl").is_none(), "{}", e.ready);
+    assert_eq!(e.ready["artifactId"], "zip-0123456789abcdef0123");
+    assert_eq!(e.completed["label"], "Cline reported done");
+    let detail = e.completed["detail"].as_str().unwrap();
+    assert!(detail.starts_with("pull request not opened: "), "{detail}");
+    assert!(detail.ends_with(&sentence), "{detail}");
     assert!(!e.mem.event_types().contains(&"delivery.pr".to_string()));
 }
 

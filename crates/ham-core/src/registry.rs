@@ -273,9 +273,9 @@ pub const ENTRIES: &[Entry] = &[
     ),
     sub(
         "pr",
-        "<runId>",
-        "Print the pull request link of a run",
-        Fx::NONE,
+        "<runId> | close --older-than <days> [--repo cc:<name>] [--yes]",
+        "Print the pull request link of a run, or close old ones of ended runs",
+        Fx::REMOTE_MUTATION,
         Required,
         1,
     ),
@@ -803,7 +803,8 @@ pub fn effects_of(command: &Command) -> Effects {
                 Effects::BILLABLE.union(Effects::REMOTE_MUTATION)
             }
         }
-        Command::Rules(RulesCommand::Edit { .. }) => {
+        // The editor needs the terminal, so it is a hand-off as well as a write.
+        Command::Rules(RulesCommand::Edit { .. }) | Command::Config(ConfigCommand::Edit) => {
             Effects::LOCAL_WRITE.union(Effects::TERMINAL_HANDOFF)
         }
         Command::Rules(RulesCommand::Show { .. }) => Effects::NONE,
@@ -816,10 +817,6 @@ pub fn effects_of(command: &Command) -> Effects {
             | ConfigCommand::Migrate { dry_run: true },
         ) => Effects::NONE,
         Command::Config(ConfigCommand::Migrate { dry_run: false }) => Effects::LOCAL_WRITE,
-        // The editor needs the terminal, so it is a hand-off as well as a write.
-        Command::Config(ConfigCommand::Edit) => {
-            Effects::LOCAL_WRITE.union(Effects::TERMINAL_HANDOFF)
-        }
         Command::Config(ConfigCommand::Set { key, .. } | ConfigCommand::Unset { key }) => {
             if is_security_key(key) {
                 Effects::LOCAL_WRITE.union(Effects::CONFIG_SECURITY)
@@ -844,6 +841,7 @@ pub fn effects_of(command: &Command) -> Effects {
         | Command::Models
         | Command::ModelsServer
         | Command::Pr { .. }
+        | Command::PrClose(crate::command::PrClose { yes: false, .. })
         | Command::Link { .. }
         | Command::MessageStatus { .. }
         | Command::Emptied { .. }
@@ -866,6 +864,7 @@ pub fn effects_of(command: &Command) -> Effects {
         Command::Risk(crate::command::RiskCommand::Record { .. }) => Effects::REMOTE_MUTATION,
         Command::Risk(crate::command::RiskCommand::Calibration) => Effects::NONE,
         Command::Cancel { .. }
+        | Command::PrClose(_)
         | Command::Say { .. }
         | Command::NewSession { .. }
         | Command::TryModel { .. }

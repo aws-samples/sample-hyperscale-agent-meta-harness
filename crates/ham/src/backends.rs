@@ -1130,6 +1130,22 @@ impl<P: ControlPlane> ControlPlane for Backends<P> {
         }
     }
 
+    async fn codecommit(
+        &self,
+        target: Option<&str>,
+        operation: &str,
+        input: &serde_json::Value,
+    ) -> Option<Result<Response, TransportError>> {
+        let alias = match self.retention_alias(target) {
+            Ok(a) => a,
+            Err(e) => return Some(Err(e)),
+        };
+        match self.plane_of(&alias).await {
+            Ok(plane) => plane.codecommit(None, operation, input).await,
+            Err(e) => Some(Err(e)),
+        }
+    }
+
     async fn start_backend(
         &self,
         target: Option<&str>,

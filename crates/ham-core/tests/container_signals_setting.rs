@@ -36,17 +36,11 @@ fn request_json(cfg: &Config, extra: &[&str]) -> Value {
 }
 
 #[test]
-fn b632_the_registry_has_the_row_as_its_last_key_with_the_default_list_and_the_compute_member() {
-    // The default_engine row, the update_source row, the two copy interval rows and the row of the delivery
-    // note follow it now, the row of reading a stopped session's storage back, the row of the update notice and the row of the earlier run's records,
-    // and the rows after those up to the switch of where a pull request of a run started from another branch points (issue 1114), the wait in the stage's queue
-    // and the row that keeps uploads (issue 1176); the row of the try at high after a content filter (issue 1198) is among them, and the
-    // row of the repair attempt follows them, the row of the signed links (issue 1236) after it, then the row of the runway ask (issue 1264), the row of the same ticket, the row of the watch session (issue 1304), the
-    // row of the approved model list (issue 1281), the row of the workflow files (issue 1319), the silence limit (issue 1355), the row of
-    // the check hold (issue 1354), the preview engines, the two rows of the risk gate, the row of the keyboard flags, the row of the
-    // command window, the row of the test account, the row of the no-progress watch (issue 1350), and the row of the DOX starter is the newest.
-    let last = Key::ALL.len() - 44;
-    assert_eq!(Key::ALL[last], Key::RunContainerSignals);
+fn b632_the_registry_has_the_row_with_the_default_list_and_the_compute_member() {
+    assert_eq!(
+        Key::ResearchMaxRunMib as usize + 1,
+        Key::lookup(KEY).unwrap() as usize
+    );
     assert_eq!(ROWS.len(), Key::ALL.len());
     assert_eq!(KEYS.len(), Key::ALL.len());
     let row = Key::RunContainerSignals.row();

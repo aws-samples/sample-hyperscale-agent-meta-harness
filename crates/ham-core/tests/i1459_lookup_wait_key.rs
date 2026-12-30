@@ -16,22 +16,10 @@ const NAME: &str = "api_endpoint_lookup_wait_seconds";
 fn i1459_the_lookup_wait_is_a_row_of_the_registry() {
     let key = Key::lookup(NAME).expect("the registry knows api_endpoint_lookup_wait_seconds");
     assert_eq!(Key::lookup("apiEndpointLookupWaitSeconds"), Some(key));
-    // Issue 569 added `tags.meaning_search` after it and issue 1475 `ui.failed_output_lines` after that, and issue 1542 `ui.decisions_days`: the row is the fourth from the end.
-    assert_eq!(
-        Key::ALL[Key::ALL.len() - 4],
-        key,
-        "the row is the fourth from the end"
-    );
-    assert_eq!(ROWS[ROWS.len() - 4].key, key);
+    assert_eq!(Key::RunDox as usize + 1, key as usize);
+    assert_eq!(key as usize + 1, Key::TagsMeaningSearch as usize);
     assert_eq!(ROWS.len(), Key::ALL.len());
     assert_eq!(KEYS.len(), Key::ALL.len());
-    assert_eq!(
-        KEYS[KEYS.len() - 4],
-        (
-            "apiEndpointLookupWaitSeconds",
-            "api_endpoint_lookup_wait_seconds"
-        )
-    );
     let row = key.row();
     assert_eq!(row.name, NAME);
     assert_eq!(row.file, ("", "apiEndpointLookupWaitSeconds"));

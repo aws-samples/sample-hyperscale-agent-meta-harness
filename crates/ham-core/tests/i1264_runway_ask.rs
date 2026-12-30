@@ -1,17 +1,17 @@
 //! Issue 1264: the client setting `run.runway_ask_hours` and the ask for new work that `ham runs` prints when the runway of a deployment
-//! falls below it. The row is the fifth from the end of the registry: whole hours from 0 to the longest time one run may be given, 24 by default, 0
+//! falls below it: whole hours from 0 to the longest time one run may be given, 24 by default, 0
 //! off; it rides in no request and `ham runs` is its one reader. The ask (`ham_core::runway::ask`) is a pure function of the runway value
 //! and the setting: no clock, no I/O and no text member of a row. Each case builds its rows from JSON as `GET /v1/runs` sends them and fixes
 //! the time now, so no test reads a clock.
 #![allow(clippy::unwrap_used)]
 
 use ham_core::config::{
-    Config, KEYS, RUNWAY_ASK_HOURS_DEFAULT, get_key, parse_config, render_config, runway_ask_hours,
+    Config, RUNWAY_ASK_HOURS_DEFAULT, get_key, parse_config, render_config, runway_ask_hours,
     set_key,
 };
 use ham_core::run_index::RunRow;
 use ham_core::runway::{self, Runway};
-use ham_core::settings::{Applies, DefaultValue, Group, Key, Kind, Order, ROWS};
+use ham_core::settings::{Applies, DefaultValue, Group, Key, Kind, Order};
 use harness_protocol::common::rfc3339_of_unix;
 use harness_protocol::direct::MAX_MAX_RUN_S;
 use serde_json::{Value, json};
@@ -87,20 +87,9 @@ fn one_working(ago: i64) -> Vec<RunRow> {
 // ---- the row and its reader ----
 
 #[test]
-fn i1264_the_ask_setting_is_the_last_row_of_the_registry() {
+fn i1264_the_ask_setting_is_the_row_after_the_signed_links() {
     let key = Key::lookup("run.runway_ask_hours").expect("the registry knows run.runway_ask_hours");
-    // The row of the same ticket follows it, then the row of the watch session (issue 1304), the row of the approved model list
-    // (issue 1281) and the row of the workflow files (issue 1319), the newest.
-    assert_eq!(
-        Key::ALL[Key::ALL.len() - 19],
-        key,
-        "the fourth row before the newest"
-    );
-    assert_eq!(ROWS[ROWS.len() - 19].key, key);
-    assert_eq!(
-        KEYS[KEYS.len() - 19],
-        ("run.runway_ask_hours", "run.runway_ask_hours")
-    );
+    assert_eq!(Key::UiSignedLinks as usize + 1, key as usize);
     let row = key.row();
     assert_eq!(row.name, "run.runway_ask_hours");
     assert_eq!(row.file, ("run", "runway_ask_hours"));

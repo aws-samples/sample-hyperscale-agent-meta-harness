@@ -1012,6 +1012,7 @@ pub async fn execute<P: ControlPlane>(
         }
         Command::ModelsServer => cmd_models_server(api, ctx.cfg, ctx.env, json, out).await,
         Command::Pr { run_id } => commands::cmd_pr(api, run_id, json, out).await,
+        Command::PrClose(c) => crate::pull_requests::close(api, c, json, out).await,
         Command::Decisions { all, download } => {
             let days = (!all).then(|| ham_core::config::decisions_days(ctx.cfg));
             crate::decisions_cmd::run(api, days, download.as_deref(), json, out).await
@@ -1074,32 +1075,8 @@ pub async fn execute<P: ControlPlane>(
                 }
                 checks.checks.push(c);
             }
-            // AWS data review: the setting and the account's Bedrock data retention mode, one line for each backend.
             let sharing_on = sharing_setting(ctx.cfg);
-            match (api.plane().backend_view(), api.target()) {
-                (Some(view), None) => {
-                    for info in &view.backends {
-                        // Issue 1272: a backend whose checks stopped at one cause gets that cause here too, and no call is made for it.
-                        let line = match crate::doctor::stopped_cause(&checks, &info.alias) {
-                            Some(cause) => {
-                                Some(crate::doctor::sharing_not_checked(sharing_on, &cause))
-                            }
-                            None => {
-                                crate::doctor::sharing_check(&api.on(&info.alias), sharing_on).await
-                            }
-                        };
-                        if let Some(mut c) = line {
-                            c.detail = format!("{}: {}", info.alias, c.detail);
-                            checks.checks.push(c);
-                        }
-                    }
-                }
-                _ => {
-                    if let Some(c) = crate::doctor::sharing_check(api, sharing_on).await {
-                        checks.checks.push(c);
-                    }
-                }
-            }
+            crate::doctor::account_checks(api, &mut checks, owners.as_deref(), sharing_on).await;
             // What is wrong with the config file comes first; a healthy file adds no line.
             let mut lines = crate::doctor::config_checks(ctx.env);
             lines.append(&mut checks.checks);

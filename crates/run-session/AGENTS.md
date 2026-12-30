@@ -426,6 +426,7 @@ frozen labels, `DirectSummary`, `DirectEvidence`, the `direct::s3` keys); the de
   base the validator judges from); a run without it and a zip run send the payloads of the release before. The run card of a pull request that took or removed a workflow file names
   it with `harness_protocol::direct::pull_request_workflows` (the finding's detail says "the pull request holds it" or "the pull request removes it") in place of the zip's sentence. A delivery refused for a
   workflow file keeps its way back (the follow-up with `--s3-only`, the snapshot); the validator's refusal it quotes names the setting.
+- `StatesFailure::of_push_pr` (issue 1544) reads the `problem` that push-pr answered for a full repository as a caught failure; with either, the run has no pull request link, whatever `prLink` holds.
 - The problem of a failed repository delivery (issue 1413; `finalize.rs` `finalize`, `ports.rs` `Store::set_delivery_problem`, `aws.rs` its UpdateItem; tests
   `tests/i1413_delivery_problem.rs`): when the machine caught a push-pr failure (`prFailure`), `finalize` computes `deliveryProblem` once
   (`failure_reason`, then `harness_protocol::delivery_problem::of_failure_or` with the error type for an empty reason), puts it on `delivery.ready` and writes

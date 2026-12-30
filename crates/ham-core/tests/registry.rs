@@ -68,7 +68,15 @@ fn samples() -> Vec<(&'static str, Vec<Vec<&'static str>>)> {
         ),
         ("cancel", vec![vec![RUN]]),
         ("models", vec![vec![], vec!["--server"]]),
-        ("pr", vec![vec![RUN]]),
+        // Issue 1544: `close` lists, and closes with `--yes`.
+        (
+            "pr",
+            vec![
+                vec![RUN],
+                vec!["close", "--older-than", "30"],
+                vec!["close", "--older-than", "30", "--yes"],
+            ],
+        ),
         ("pull", vec![vec![RUN], vec![RUN, "--artifact", "partial"]]),
         ("clone", vec![vec![RUN], vec![RUN, "somewhere"]]),
         (
@@ -317,7 +325,9 @@ fn run_arg_says_where_the_run_id_goes() {
             ),
             RunArg::Required => {
                 assert!(
-                    forms.iter().all(|f| f.first() == Some(&RUN)),
+                    // Issue 1544: `pr close` is the one form that names no run.
+                    forms.iter().all(|f| f.first() == Some(&RUN)
+                        || (e.name == "pr" && f.first() == Some(&"close"))),
                     "{}: every sample starts with the run id",
                     e.name
                 );

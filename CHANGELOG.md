@@ -6,6 +6,20 @@ The root `VERSION` file supplies the version shown on every terminal screen as `
 
 ## [Unreleased]
 
+## [5.85] - 2026-12-30
+
+### Added
+
+- Use `ham pr close --older-than <days>` to list older open pull requests of your finished runs (of every finished run if you operate the stage). Add `--yes` to close them or `--repo cc:<name>` to limit the command to one repository. Branches stay in place. Update only `ham`.
+
+- Run `ham doctor` to see which repository of your stage has the most open pull requests. It warns when a repository has 900 or more open pull requests, before the limit of 1,000. Update only `ham`.
+
+### Fixed
+
+- When a repository has 1,000 open pull requests, your run is delivered right away instead of retrying for three minutes. The run card, run list and zip tell you the repository is full, show which branch holds your work, and explain how to close old pull requests. Update your stage and `ham`.
+
+- If a test report does not arrive within ten hours of delivery, the terminal app stops saying it is on the way and points you to `ham pull <runId>`. Update only `ham`.
+
 ## [5.84] - 2026-12-29
 
 ### Changed

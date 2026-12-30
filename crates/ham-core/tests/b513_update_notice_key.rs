@@ -1,10 +1,10 @@
 //! The setting `ui.update_notice`: whether the terminal app looks for a newer release and shows the update notice. On unless the file
 //! says `false`; `HAMH_NO_UPDATE_NOTICE` (`1`, `true`, `yes` or `on`) turns it off whatever the file says and can never turn it on. One
-//! registry row, the last; it rides in no request and is no security key; a change takes effect at once.
+//! registry row; it rides in no request and is no security key; a change takes effect at once.
 #![allow(clippy::unwrap_used)]
 
 use ham_core::config::{
-    Config, KEYS, NO_UPDATE_NOTICE, get_key, parse_config, read_config, render_config, set_key,
+    Config, NO_UPDATE_NOTICE, get_key, parse_config, read_config, render_config, set_key,
     unset_key, update_notice_on,
 };
 use ham_core::settings::{Applies, DefaultValue, Group, Key, Kind, Order, reference_markdown};
@@ -20,8 +20,10 @@ fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> +
 
 #[test]
 fn b513_the_switch_is_a_row_of_the_registry() {
-    assert_eq!(Key::ALL[51], Key::UiUpdateNotice);
-    assert_eq!(KEYS[51], ("ui.update_notice", "ui.update_notice"));
+    assert_eq!(
+        Key::RunRecoverAfterStop as usize + 1,
+        Key::UiUpdateNotice as usize
+    );
     assert_eq!(Key::lookup("ui.update_notice"), Some(Key::UiUpdateNotice));
 
     let row = Key::UiUpdateNotice.row();

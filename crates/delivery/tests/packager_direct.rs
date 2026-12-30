@@ -506,3 +506,33 @@ fn the_wire_form_is_camel_case() {
     assert_eq!(back, r);
     let _unused: Option<PathBuf> = None;
 }
+
+/// Issue 1544: the page of the repository's pull requests in place of a pull request says that the repository was full: EVIDENCE.md names
+/// what is wrong and what to do, and the zip's answer names no pull request.
+#[tokio::test]
+async fn i1544_the_zip_of_a_run_on_a_full_repository_says_the_way_out() {
+    let w = world();
+    let page = format!(
+        "https://{}.console.aws.amazon.com/codesuite/codecommit/repositories/{REPO}/pull-requests",
+        harness_protocol::target::E2E_REGION
+    );
+    let r = PackageRequest {
+        pr_url: Some(page.clone()),
+        ..req(&w, evidence(DirectOutcome::ReportedDone))
+    };
+    let out = w.p.package(&r).await.unwrap();
+    assert_eq!(out.pr_url, None);
+    let zip =
+        w.p.blobs
+            .get(&s3::deliverable_key(RUN, REPO, &w.head[..7]))
+            .unwrap();
+    let md = entries(&zip)
+        .into_iter()
+        .find(|(n, _)| n.ends_with("/EVIDENCE.md"))
+        .map(|(_, b)| String::from_utf8(b).unwrap())
+        .unwrap();
+    let row = format!(
+        "| Pull request | none: cc:{REPO} holds the most open pull requests CodeCommit allows (1,000) and the branch harness/{RUN} holds the work: close old ones with `ham pr close --older-than <days> --repo cc:{REPO}` and open one from that branch in the CodeCommit console ({page}) |"
+    );
+    assert!(md.lines().any(|l| l == row), "{md}");
+}

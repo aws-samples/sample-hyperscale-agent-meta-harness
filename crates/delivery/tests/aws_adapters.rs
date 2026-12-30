@@ -482,6 +482,29 @@ async fn input_validation_refusals_are_invalid_on_every_codecommit_call() {
     assert_eq!(got, "Invalid", "update-default-branch");
 }
 
+/// Issue 1544: the answers of CreatePullRequest that waiting cannot change are `Invalid`, so the run machine asks once.
+#[tokio::test]
+async fn i1544_an_answer_to_create_pull_request_that_waiting_cannot_change_is_permanent() {
+    for kind in [
+        "MaximumOpenPullRequestsExceededException",
+        "ClientRequestTokenRequiredException",
+        "EncryptionIntegrityChecksFailedException",
+        "EncryptionKeyDisabledException",
+        "EncryptionKeyNotFoundException",
+        "MultipleRepositoriesInPullRequestException",
+        "ReferenceNameRequiredException",
+        "ReferenceTypeNotSupportedException",
+        "RepositoryNameRequiredException",
+        "TargetRequiredException",
+        "TargetsRequiredException",
+        "TitleRequiredException",
+    ] {
+        let r = replay(vec![(400, J11, &service_error(kind))]);
+        let got = kind_of(kind, cc(&r).create_pull_request(&a_pull_request()).await);
+        assert_eq!(got, "Invalid", "create-pull-request {kind}");
+    }
+}
+
 #[tokio::test]
 async fn throttling_server_faults_and_the_races_after_a_push_stay_retryable() {
     // A ...DoesNotExist answer right after the git push can be the push not yet visible to the API.

@@ -159,6 +159,18 @@ pub trait ControlPlane: Send + Sync + 'static {
         async { None }
     }
 
+    /// Issue 1544: one CodeCommit operation in the stage's account and Region with the caller's own credentials (`crate::pull_requests`).
+    /// `None` for a plane with no credentials of its own (a stand-in). `target` names the backend, as for the read of the mode.
+    fn codecommit(
+        &self,
+        target: Option<&str>,
+        operation: &str,
+        input: &serde_json::Value,
+    ) -> impl Future<Output = Option<Result<Response, TransportError>>> + Send {
+        let _ = (target, operation, input);
+        async { None }
+    }
+
     /// The backend a start goes to: the one `target` names, else the one that holds the runs of `source` (the run a follow-up, a resume or
     /// a retry continues, and the run a held start waits for, issue 1268), else the default one. `Ok(None)` for a plane with one backend, which is never aimed. The set of backends refuses a start that
     /// names another backend than the one that holds those runs, a run no backend holds, and a new run with no backend chosen: the check of

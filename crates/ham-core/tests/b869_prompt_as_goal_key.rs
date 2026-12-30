@@ -5,9 +5,9 @@
 #![allow(clippy::unwrap_used)]
 
 use ham_core::command::{Command, parse};
-use ham_core::config::{KEYS, parse_config};
+use ham_core::config::parse_config;
 use ham_core::request::{DirectInputs, Origin, resolve_run_settings};
-use ham_core::settings::{Applies, DefaultValue, Group, Key, Kind, Order, ROWS};
+use ham_core::settings::{Applies, DefaultValue, Group, Key, Kind, Order};
 use harness_protocol::api::v1::StartDirectRunRequest;
 use harness_protocol::direct::check_goal;
 use serde_json::json;
@@ -139,15 +139,7 @@ fn b869_the_registry_has_the_key_as_a_switch_that_is_on_by_default() {
         row.help,
         "On, the engine's goal for the run is your first prompt, followed by the harness's short rule on the goal card and on BLOCKED:; a prompt over about 1,450 bytes is named and not repeated. Your later messages join the goal, and one whose first word is Stop ends the goal loop, unless the next word makes Stop part of a noun such as 'stop words' or 'stop signs'. Off, the goal is 'Finish the task you were given.', it quotes no message, and a message that begins with Stop is an ordinary message."
     );
-    // The row is the fifth from the end,
-    // after the row of the earlier run's records.
-    assert_eq!(Key::ALL[Key::ALL.len() - 35], Key::RunPromptAsGoal);
-    assert_eq!(Key::ALL[Key::ALL.len() - 36], Key::RunRemoveEarlierRecords);
-    assert_eq!(ROWS[ROWS.len() - 35].key, Key::RunPromptAsGoal);
-    assert_eq!(
-        KEYS[KEYS.len() - 35],
-        ("run.prompt_as_goal", "run.prompt_as_goal")
-    );
+    assert_eq!(Key::RunRemoveEarlierRecords as usize + 1, key as usize);
 }
 
 #[test]

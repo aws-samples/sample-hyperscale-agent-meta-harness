@@ -1190,7 +1190,7 @@ pub struct App {
     pub(crate) download: DownloadState,
     /// The words of the `Tests` line of the delivered zip's clean-checkout test report, read once when the download ends; `None` while the
     /// zip is not there or holds no report.
-    pub(crate) tests: Option<String>,
+    tests: Option<String>,
     /// The word of the `Flow` row of the delivered zip, read once with the tests line; `None` while the zip is
     /// not there or records no flow.
     pub(crate) flow: Option<String>,
@@ -6973,6 +6973,21 @@ impl App {
         }
     }
 
+    /// The `Tests` line as it is drawn. Issue 1541: a report that is not here once none can still run does not come; one that does is still taken.
+    pub(crate) fn tests_line(&self) -> Option<String> {
+        let waited = self.now.zip(self.run_ended).map(|(now, end)| now - end);
+        if waited <= Some(REPORT_TAKES_S) || self.tests.as_deref() != Some(REPORT_COMES) {
+            return self.tests.clone();
+        }
+        let run = self.run.as_ref().filter(|r| r.report_added().is_none());
+        let Some(run_id) = run.map(RunState::run_id) else {
+            return self.tests.clone();
+        };
+        Some(format!(
+            "No result of the clean-checkout test report came; `ham pull {run_id}` downloads the newest zip."
+        ))
+    }
+
     /// How the download of a zip in place of another ended. Issue 1527: nobody pressed a key for the zip with the report, so the line of the
     /// person's last key stays, unless it says that the zip is downloading.
     fn say_download(&mut self, how: String) {
@@ -7012,6 +7027,9 @@ const REPORT_DOWNLOADS: &str =
     "The clean-checkout test report has ended; the zip with it is downloading.";
 const REPORT_ENDED: &str = "The clean-checkout test report has ended; d downloads the zip with it.";
 const REPORT_ZIP_NOT_MADE: &str = "The zip with the clean-checkout test report was not made.";
+/// Issue 1541: more seconds than the states behind the delivery can take (`AwaitReport` to `ReportAdded` of `statemachines/direct.asl.json`). When
+/// one of them failed for good, no event says so.
+const REPORT_TAKES_S: i64 = 10 * 3_600;
 
 /// The notice that asks for a second `c` (the run id follows) and the one that asks for a second `f`.
 const ASK_CANCEL: &str = "press c again to cancel run ";

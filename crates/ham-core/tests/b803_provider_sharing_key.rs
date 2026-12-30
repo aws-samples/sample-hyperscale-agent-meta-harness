@@ -58,7 +58,18 @@ fn smoked() -> Models {
 
 #[test]
 fn b803_the_row_follows_the_total_run_time_and_rides_in_the_provider_sharing_member() {
-    assert_eq!(Key::ALL[33], Key::RunProviderSharing);
+    assert_eq!(
+        Key::RunMaxRunHours as usize + 1,
+        Key::RunProviderSharing as usize
+    );
+    assert_eq!(
+        Key::RunProviderSharing as usize + 1,
+        Key::DefaultBackend as usize
+    );
+    assert_eq!(
+        Key::DefaultBackend as usize + 1,
+        Key::CustomerContent as usize
+    );
     let r = Key::RunProviderSharing.row();
     assert_eq!(r.name, "run.provider_sharing");
     assert_eq!(r.file, ("run", "provider_sharing"));
@@ -87,9 +98,6 @@ fn b803_the_row_follows_the_total_run_time_and_rides_in_the_provider_sharing_mem
         Some(Key::RunProviderSharing)
     );
     assert!(KEYS.contains(&("run.provider_sharing", "run.provider_sharing")));
-    assert_eq!(KEYS[33], ("run.provider_sharing", "run.provider_sharing"));
-    assert_eq!(Key::ALL[34], Key::DefaultBackend);
-    assert_eq!(Key::ALL[35], Key::CustomerContent);
 }
 
 #[test]

@@ -40,8 +40,11 @@ fn request(cfg: &Config, extra: &[&str]) -> Value {
 }
 
 #[test]
-fn b688_the_row_is_the_last_key_and_rides_in_the_max_run_member() {
-    assert_eq!(Key::ALL[32], Key::RunMaxRunHours);
+fn b688_the_row_follows_the_mascot_motion_and_rides_in_the_max_run_member() {
+    assert_eq!(
+        Key::UiMascotMotion as usize + 1,
+        Key::RunMaxRunHours as usize
+    );
     let r = Key::RunMaxRunHours.row();
     assert_eq!(r.name, "run.max_run_hours");
     assert_eq!(r.file, ("run", "max_run_hours"));

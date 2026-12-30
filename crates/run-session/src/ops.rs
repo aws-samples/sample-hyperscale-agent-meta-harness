@@ -127,6 +127,17 @@ impl StatesFailure {
     pub fn is_set(&self) -> bool {
         self.error.is_some() || self.cause.is_some()
     }
+
+    /// Why the run has no pull request: the `caught` failure of push-pr, or the `problem` it answered (issue 1544).
+    pub fn of_push_pr(caught: Option<Self>, pr_out: &Value) -> Option<Self> {
+        caught.filter(Self::is_set).or_else(|| {
+            let problem = pr_out["pr"]["problem"].as_str()?;
+            Some(Self {
+                error: None,
+                cause: Some(problem.to_string()),
+            })
+        })
+    }
 }
 
 /// `{turn, failure}`: what the `StartSession` state left (`Init` sets both to null).
@@ -440,7 +451,7 @@ where
                     packaged,
                     pr_link,
                     pr_out,
-                    pr_failure: pr_failure.as_ref().filter(|f| f.is_set()),
+                    pr_failure: StatesFailure::of_push_pr(pr_failure.clone(), pr_out).as_ref(),
                 },
             )
             .await?,

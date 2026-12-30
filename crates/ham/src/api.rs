@@ -10,7 +10,7 @@ use ham_core::runfilter::{IndexEntry, IndexedRead, Pages, Refresh, RunsRead};
 use ham_core::runtag::wire::{TagEditRequest, TagEditResponse};
 use ham_core::settings::Key;
 use ham_core::state::RunState;
-use ham_core::throttle::{Tries, asked_to_slow_down, later_status};
+use ham_core::throttle::{Tries, asked_to_slow_down, is_throttle_code, later_status};
 use harness_protocol::api::ApiError as WireError;
 use harness_protocol::api::v1::{
     ArtifactView, DownloadUrlResponse, EventsPage, InputAccepted, InputAnswer,
@@ -1192,6 +1192,24 @@ impl<P: ControlPlane> Api<P> {
         let slow = |a: &Option<Result<RetentionAnswer, _>>| matches!(a, Some(Ok(a)) if a.response.status == 429);
         self.asked(slow, || self.plane.data_retention(self.target()))
             .await
+    }
+
+    /// One CodeCommit operation ([`ControlPlane::codecommit`]), asked again after a throttle, a 5xx and a network error.
+    pub(crate) async fn codecommit(
+        &self,
+        operation: &str,
+        input: &serde_json::Value,
+    ) -> Option<Result<Response, TransportError>> {
+        let later = |a: &Option<Result<Response, TransportError>>| {
+            a.as_ref().is_some_and(|a| match a {
+                Ok(r) => {
+                    later_status(r.status) || is_throttle_code(&crate::pull_requests::error_code(r))
+                }
+                Err(e) => e.is_retryable(),
+            })
+        };
+        let call = || self.plane.codecommit(self.target(), operation, input);
+        self.asked(later, call).await
     }
 
     pub(crate) async fn once<T: DeserializeOwned>(

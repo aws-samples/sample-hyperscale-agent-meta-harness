@@ -53,8 +53,7 @@ fn request_json(cfg: &Config, extra: &[&str]) -> Value {
 
 #[test]
 fn the_registry_has_one_row_for_it_after_the_review_round_row() {
-    assert_eq!(Key::ALL[23], Key::RunReviewRound);
-    assert_eq!(Key::ALL[24], Key::RunCompute);
+    assert_eq!(Key::RunReviewRound as usize + 1, Key::RunCompute as usize);
     let row = Key::RunCompute.row();
     assert_eq!(row.name, "run.compute");
     assert_eq!(row.file, ("run", "compute"));

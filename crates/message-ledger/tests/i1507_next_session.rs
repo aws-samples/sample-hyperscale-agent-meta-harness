@@ -9,7 +9,9 @@ use harness_protocol::messages::{
     SealResponse,
 };
 use harness_protocol::store::keys;
-use message_ledger::{CloseReason, NextSession, Refusal};
+use message_ledger::mem::MemTable;
+use message_ledger::table::{Item, Table, TableError, WriteOp};
+use message_ledger::{CloseReason, Ledger, LedgerError, NextSession, Refusal};
 use serde_json::{Value, json};
 use support::*;
 
@@ -354,4 +356,60 @@ async fn i1507_the_wish_holds_when_the_session_before_never_reported_itself() {
         (left[0].message_id.clone(), left[0].mode),
         (mid(5), MessageMode::Now)
     );
+}
+
+/// Issue 1541: the list still names a message whose item says withdrawn. One sent as `now` behind it goes out at once, whatever the claim could
+/// take; the claim that reaches the wrong entry says that the two disagree.
+#[tokio::test]
+async fn i1541_a_now_message_behind_one_the_list_is_wrong_about_goes_out_at_once() {
+    for limit in [1, 3] {
+        let r = active().await;
+        r.admit(1, "next").await;
+        let now = send_now(2, "now");
+        r.ledger.admit(RUN, OWNER, &now).await.unwrap();
+        next(&r).await;
+        r.session(2, "s2").await;
+        let sk = keys::message_sk(&mid(1));
+        let mut item = r.table.item(&keys::run_pk(RUN), &sk).unwrap();
+        item.insert("state".into(), json!("withdrawn"));
+        r.table.put_raw(item);
+        assert_eq!(ids(&claimed(r.claim(2, "s2", limit).await)), [mid(2)]);
+        let sent = MessageOutcome::Submitted { turn: 1 };
+        r.outcome(2, "s2", 2, 1, &sent).await.unwrap();
+        let e = r.claim_err(2, "s2", limit).await;
+        assert!(matches!(e, LedgerError::Unavailable(_)), "{e:?}");
+    }
+}
+
+/// The table of a run in which the item with this sort key cannot be read now.
+struct Throttled(MemTable, String);
+
+impl Table for Throttled {
+    async fn get(&self, pk: &str, sk: &str) -> Result<Option<Item>, TableError> {
+        if sk == self.1 {
+            return Err(TableError::Unavailable("throttled".into()));
+        }
+        self.0.get(pk, sk).await
+    }
+    async fn query(&self, pk: &str, sk_prefix: &str) -> Result<Vec<Item>, TableError> {
+        self.0.query(pk, sk_prefix).await
+    }
+    async fn transact(&self, ops: Vec<WriteOp>) -> Result<(), TableError> {
+        self.0.transact(ops).await
+    }
+}
+
+/// Pins what stays (issue 1541): a store that does not answer says nothing about the message, so a later `now` message does not overtake it.
+#[tokio::test]
+async fn i1541_a_message_the_store_could_not_read_is_not_overtaken() {
+    let r = active().await;
+    for n in 1..=2 {
+        let now = send_now(n, "now");
+        r.ledger.admit(RUN, OWNER, &now).await.unwrap();
+    }
+    let table = Throttled(r.table.clone(), keys::message_sk(&mid(1)));
+    let ledger = Ledger::with_clock(table, r.clock.clone());
+    let c = ledger.claim(RUN, &gen_(1), "s1", None, 1, false).await;
+    assert!(matches!(c, Err(LedgerError::Unavailable(_))), "{c:?}");
+    assert_eq!(ids(&claimed(r.claim(1, "s1", 1).await)), [mid(1)]);
 }

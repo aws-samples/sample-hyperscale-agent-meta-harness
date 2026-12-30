@@ -34,8 +34,7 @@ fn request(cfg: &Config, extra: &[&str]) -> Value {
 
 #[test]
 fn the_row_follows_the_compute_row_and_rides_in_the_goal_member() {
-    assert_eq!(Key::ALL[24], Key::RunCompute);
-    assert_eq!(Key::ALL[25], Key::RunStallNewCalls);
+    assert_eq!(Key::RunCompute as usize + 1, Key::RunStallNewCalls as usize);
     let r = Key::RunStallNewCalls.row();
     assert_eq!(r.name, "run.stall_new_calls");
     assert_eq!(r.file, ("run", "stall_new_calls"));

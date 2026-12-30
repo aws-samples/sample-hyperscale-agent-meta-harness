@@ -1984,7 +1984,7 @@ impl App {
                     let again = matches!(self.download, DownloadState::Refresh(_));
                     let base = card(self.detail.as_ref(), Some(p));
                     let shown = ham_core::render::FinalCard {
-                        tests: self.tests.clone(),
+                        tests: self.tests_line(),
                         flow: self.flow.clone(),
                         check: self.check.clone(),
                         outside_prompts: self.outside_prompts(&base),

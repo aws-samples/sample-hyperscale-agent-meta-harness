@@ -213,40 +213,24 @@ where
 }
 
 impl HttpsPlane {
-    /// `GET /data-retention` on the Bedrock control plane of the signer's Region, signed for `bedrock`.
-    async fn read_retention(&self) -> Result<RetentionAnswer, TransportError> {
+    /// One call of an AWS service in the signer's Region with the caller's own credentials.
+    async fn aws(
+        &self,
+        service: &str,
+        method: &str,
+        path: &str,
+        headers: &[(String, String)],
+        body: Vec<u8>,
+    ) -> Result<RetentionAnswer, TransportError> {
         let region = self.signer.region().to_string();
-        let url = format!("https://bedrock.{region}.amazonaws.com/data-retention");
-        let what = format!("GET {}", redact_url(&url));
+        let url = format!("https://{service}.{region}.amazonaws.com{path}");
+        let what = format!("{method} {}", redact_url(&url));
         let uri = check_url(&url)?;
         let signed = self
             .signer
-            .sign_for("bedrock", "GET", &url, &[], &[])
+            .sign_for(service, method, &url, headers, &body)
             .await?;
-        let mut builder = http::Request::builder().method("GET").uri(uri);
-        for (k, v) in &signed {
-            builder = builder.header(k.as_str(), v.as_str());
-        }
-        let req = builder
-            .body(Full::new(Bytes::new()))
-            .map_err(|e| TransportError::Refused(format!("{what}: {e}")))?;
-        let response = self.send(req, &what, CALL_TIMEOUT, None).await?;
-        Ok(RetentionAnswer { region, response })
-    }
-
-    /// `PUT /data-retention` with `{"mode": mode}` on the Bedrock control plane of the signer's Region, signed for `bedrock`.
-    async fn write_retention(&self, mode: &str) -> Result<RetentionAnswer, TransportError> {
-        let region = self.signer.region().to_string();
-        let url = format!("https://bedrock.{region}.amazonaws.com/data-retention");
-        let what = format!("PUT {}", redact_url(&url));
-        let uri = check_url(&url)?;
-        let body = serde_json::json!({ "mode": mode }).to_string().into_bytes();
-        let headers = [("content-type".to_string(), "application/json".to_string())];
-        let signed = self
-            .signer
-            .sign_for("bedrock", "PUT", &url, &headers, &body)
-            .await?;
-        let mut builder = http::Request::builder().method("PUT").uri(uri);
+        let mut builder = http::Request::builder().method(method).uri(uri);
         for (k, v) in headers.iter().chain(signed.iter()) {
             builder = builder.header(k.as_str(), v.as_str());
         }
@@ -268,7 +252,10 @@ impl ControlPlane for HttpsPlane {
         if self.base.starts_with("http://") {
             return None;
         }
-        Some(self.read_retention().await)
+        Some(
+            self.aws("bedrock", "GET", "/data-retention", &[], Vec::new())
+                .await,
+        )
     }
 
     async fn put_data_retention(
@@ -280,7 +267,32 @@ impl ControlPlane for HttpsPlane {
         if self.base.starts_with("http://") {
             return None;
         }
-        Some(self.write_retention(mode).await)
+        let headers = [("content-type".to_string(), "application/json".to_string())];
+        let body = serde_json::json!({ "mode": mode }).to_string().into_bytes();
+        Some(
+            self.aws("bedrock", "PUT", "/data-retention", &headers, body)
+                .await,
+        )
+    }
+
+    async fn codecommit(
+        &self,
+        _target: Option<&str>,
+        operation: &str,
+        input: &serde_json::Value,
+    ) -> Option<Result<Response, TransportError>> {
+        // The same rule as the read of the mode: no account stands behind a loopback stand-in.
+        if self.base.starts_with("http://") {
+            return None;
+        }
+        let headers = [
+            ("content-type", "application/x-amz-json-1.1".to_string()),
+            ("x-amz-target", format!("CodeCommit_20150413.{operation}")),
+        ]
+        .map(|(k, v)| (k.to_string(), v));
+        let body = input.to_string().into_bytes();
+        let answer = self.aws("codecommit", "POST", "/", &headers, body).await;
+        Some(answer.map(|a| a.response))
     }
 
     async fn call(

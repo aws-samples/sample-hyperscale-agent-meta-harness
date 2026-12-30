@@ -5,9 +5,9 @@
 #![allow(clippy::unwrap_used)]
 
 use ham_core::command::{Command, parse};
-use ham_core::config::{KEYS, PROMPT_HELP_DEFAULT, parse_config, prompt_help_on};
+use ham_core::config::{PROMPT_HELP_DEFAULT, parse_config, prompt_help_on};
 use ham_core::request::{DirectInputs, Origin, resolve_run_settings};
-use ham_core::settings::{Applies, DefaultValue, Group, Key, Kind, Order, ROWS};
+use ham_core::settings::{Applies, DefaultValue, Group, Key, Kind, Order};
 
 fn resolved(config: &str) -> ham_core::request::ResolvedRun {
     let args = match parse(&["Add a health check", "--s3-only", "--direct"])
@@ -52,15 +52,7 @@ fn b668_the_registry_has_the_key_as_a_switch_that_is_on_by_default() {
         "On, the New run form asks the helper model for a clearer wording of your prompt when you send it and shows it beside yours: Enter sends yours, s sends the suggestion. The helper reads the typed prompt and nothing else. Off, the prompt goes as typed."
     );
     assert!(!row.help.contains("300"), "prompt help has no length rule");
-    // The row is the fourth from the end, after the row of the prompt as
-    // the goal.
-    assert_eq!(Key::ALL[Key::ALL.len() - 34], Key::RunPromptHelp);
-    assert_eq!(Key::ALL[Key::ALL.len() - 35], Key::RunPromptAsGoal);
-    assert_eq!(ROWS[ROWS.len() - 34].key, Key::RunPromptHelp);
-    assert_eq!(
-        KEYS[KEYS.len() - 34],
-        ("run.prompt_help", "run.prompt_help")
-    );
+    assert_eq!(Key::RunPromptAsGoal as usize + 1, key as usize);
 }
 
 #[test]

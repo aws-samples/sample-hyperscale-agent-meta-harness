@@ -494,6 +494,8 @@ pub struct FakeCodeCommit {
     /// Issue 1403: operations (`UpdatePullRequestStatus`) whose next call is refused once for good (`Invalid`), after it is logged, as
     /// CodeCommit answers a close of a pull request that someone closed or merged between the read and the close.
     pub refuse_once: Mutex<Vec<String>>,
+    /// Issue 1544: every repository holds the most open pull requests CodeCommit allows, in the words of the adapter.
+    pub full: Mutex<bool>,
 }
 
 impl FakeCodeCommit {
@@ -510,6 +512,7 @@ impl FakeCodeCommit {
             descriptions: Mutex::default(),
             fail_once: Mutex::default(),
             refuse_once: Mutex::default(),
+            full: Mutex::default(),
         }
     }
     /// The next call of `operation` is refused once for good (issue 1403).
@@ -666,6 +669,11 @@ impl CodeCommit for FakeCodeCommit {
     ) -> Result<PullRequestInfo, DeliveryError> {
         self.call(format!("CreatePullRequest {}", pr.repository));
         self.injected("CreatePullRequest")?;
+        if *self.full.lock().unwrap() {
+            return Err(DeliveryError::invalid(
+                "CodeCommit CreatePullRequest: MaximumOpenPullRequestsExceededException: too many open pull requests",
+            ));
+        }
         let mut prs = self.prs.lock().unwrap();
         // CreatePullRequest API reference: the token "ensures the request cannot be repeated with a changed parameter"
         // (IdempotencyParameterMismatchException, a 400 no retry can change); the same parameters return the first request's pull request.

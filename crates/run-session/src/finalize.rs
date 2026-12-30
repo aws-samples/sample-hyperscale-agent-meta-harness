@@ -1263,9 +1263,10 @@ impl Known {
             packaged: result("packaged"),
             pr_link: of("prLink"),
             pr_out: of("prOut"),
-            pr_failure: serde_json::from_value(of("prFailure"))
-                .ok()
-                .filter(StatesFailure::is_set),
+            pr_failure: StatesFailure::of_push_pr(
+                serde_json::from_value(of("prFailure")).ok(),
+                &of("prOut"),
+            ),
             plan: Some(plan),
             listed,
         })
@@ -1443,12 +1444,11 @@ where
             f.error.as_deref(),
         )
     });
-    let pr_url = input
-        .pr_link
-        .get("prUrl")
-        .and_then(Value::as_str)
+    let pr_url = input.pr_link["prUrl"]
+        .as_str()
         .map(str::to_string)
-        .or(ready.pr_url.clone());
+        .or(ready.pr_url.clone())
+        .filter(|_| input.pr_failure.is_none());
     ready.pr_url.clone_from(&pr_url);
     let ms = plan.planned_at_ms;
     // Written before the status moves, so a run already in the status it ends in has it from the attempt that moved it: a retry writes

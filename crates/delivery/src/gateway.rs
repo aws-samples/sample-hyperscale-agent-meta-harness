@@ -24,8 +24,9 @@ use crate::checks::{
     BUILD_FILE, COMMENT_MAX_CHARS, DESTINATION_BRANCH, DESTINATION_REF, HARNESS_REF_PREFIX,
     HarnessRef, NO_CHECK_NOTE, NOT_MAIN_NOTE, PR_DESCRIPTION_MAX_CHARS, PRCHECK_RULE,
     check_allowlisted, check_comment, check_head_sha, check_new_repo_name, check_pr_text,
-    check_repository_arn, codecommit_name_in, harness_ref, is_build_file, normalize_base_ref,
-    pr_console_url, prcheck_rule_content, pull_request_id_in, push_ref,
+    check_repository_arn, codecommit_name_in, full_repository, harness_ref, is_build_file,
+    normalize_base_ref, pr_console_url, prcheck_rule_content, pull_request_id_in,
+    pull_requests_page, push_ref,
 };
 use crate::credential::rfc3339;
 use crate::end_commit::EndCommit;
@@ -41,6 +42,7 @@ use crate::git_tries::within_operation;
 use crate::ports::{Allowlist, Blobs, FollowUpIntents, PutMeta};
 use crate::repo_names::RepoNames;
 use crate::throttle;
+use harness_protocol::delivery_problem::{pushed_note, run_branch};
 use harness_protocol::direct::{
     ReadRepo, check_fetch_base, check_fetch_run, check_read_repos, clone_base, fetch_branch_name,
     fetch_ref, is_commit_id, read_branch, required_base_sha_ok, tip_differs_sentence,
@@ -801,6 +803,27 @@ fn to_value<T: Serialize>(v: &T) -> Result<Value, DeliveryError> {
     serde_json::to_value(v).map_err(|e| DeliveryError::unavailable(e.to_string()))
 }
 
+/// Issue 1544: a pushed run whose repository holds the most open pull requests CodeCommit allows is answered, not failed: the machine then hands
+/// the packager the `url`, so the zip says it too, and `finalize` reads the `problem`. Any other error stays the answer.
+fn no_room(r: &PushPrRequest, e: DeliveryError) -> Result<Value, DeliveryError> {
+    let note = pushed_note(&run_branch(&r.run_id));
+    match (&r.target, &e) {
+        (RepoTarget::CodeCommit { name }, DeliveryError::Invalid(m))
+            if m.strip_prefix(&note).is_some_and(|m| {
+                m.starts_with(
+                    "CodeCommit CreatePullRequest: MaximumOpenPullRequestsExceededException",
+                )
+            }) =>
+        {
+            Ok(serde_json::json!({
+                "url": pull_requests_page(name),
+                "problem": format!("{note}{}", full_repository(name, &r.run_id)),
+            }))
+        }
+        _ => Err(e),
+    }
+}
+
 fn same_rule(a: &str, b: &str) -> bool {
     match (
         serde_json::from_str::<Value>(a),
@@ -837,9 +860,9 @@ impl<C: CodeCommit, A: Allowlist + FollowUpIntents, B: Blobs, R: Remotes> Gatewa
                 // of the Lambda main future.
                 GatewayRequest::Stage(r) => to_value(&Box::pin(self.stage(&r)).await?),
                 GatewayRequest::NewRepo(r) => to_value(&Box::pin(self.new_repo(&r)).await?),
-                GatewayRequest::PushPr(r) => {
-                    to_value(&Box::pin(self.push_pr_by(&r, deadline_ms)).await?)
-                }
+                GatewayRequest::PushPr(r) => Box::pin(self.push_pr_by(&r, deadline_ms))
+                    .await
+                    .map_or_else(|e| no_room(&r, e), |o| to_value(&o)),
                 GatewayRequest::PostReport(r) => Box::pin(self.post_report(&r)).await,
                 // Line 1 (issues 1336 and 1393): the read-only base check, the branch of a message and its stage off the request path share
                 // the one bound of the operation (issue 1430).

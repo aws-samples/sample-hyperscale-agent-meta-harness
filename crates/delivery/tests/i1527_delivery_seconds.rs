@@ -8,6 +8,7 @@
 use crate::common;
 
 use common::*;
+use delivery::bundle::download_verified;
 use delivery::error::DeliveryError;
 use delivery::files::sha256_hex;
 use delivery::gateway::Gateway;
@@ -335,10 +336,18 @@ async fn i1527_a_damaged_index_costs_time_only() {
         let bundle = w.package().await;
         let clone = w.cloned(&bundle, name);
         assert_eq!(git(&clone, &["rev-parse", "HEAD"]), w.head, "{name}");
+        // Issue 1541: the copy that `sha1sum` reads is gone however the question ended.
+        let work = w.root.join(format!("{name}-asked"));
+        std::fs::create_dir(&work).unwrap();
+        let got = download_verified(&w.blobs, BUCKET, &work, RUN).await;
+        assert!(got.is_ok(), "{name}: {got:?}");
+        let left = std::fs::read_dir(&work).unwrap().count();
+        assert_eq!(left, 2, "{name}: the bundle and its index");
     }
 }
 
-/// Each function that does not take an index logs one line that says why, and a machine without `sha1sum` delivers too.
+/// Each function that does not take an index logs one line that says why, and a machine without `sha1sum` delivers too. Issue 1541: so does one
+/// whose `sha1sum` starts and fails, and no index is called damaged there for that.
 #[test]
 fn i1527_an_index_that_is_not_taken_is_logged_with_its_reason() {
     let tmp = tmp();
@@ -348,7 +357,20 @@ fn i1527_an_index_that_is_not_taken_is_logged_with_its_reason() {
         let found = found.find(|f| f.is_file()).unwrap();
         std::os::unix::fs::symlink(found, tmp.path().join(name)).unwrap();
     }
-    for (path, damaged, unread) in [(path.as_os_str(), 8, 0), (tmp.path().as_os_str(), 4, 4)] {
+    let fails = tmp.path().join("fails");
+    std::fs::create_dir(&fails).unwrap();
+    std::fs::write(fails.join("sha1sum"), "#!/bin/sh\nexit 1\n").unwrap();
+    std::fs::set_permissions(
+        fails.join("sha1sum"),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    let fails = std::env::join_paths([fails.as_path(), tmp.path()]).unwrap();
+    for (path, damaged, unread, why) in [
+        (path.as_os_str(), 12, 0, "Err("),
+        (tmp.path().as_os_str(), 6, 6, "NotFound"),
+        (fails.as_os_str(), 6, 6, "Err("),
+    ] {
         let out = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--nocapture", "--exact"])
             .arg("i1527_delivery_seconds::i1527_a_damaged_index_costs_time_only")
@@ -364,7 +386,7 @@ fn i1527_an_index_that_is_not_taken_is_logged_with_its_reason() {
                 .count()
         };
         assert_eq!(
-            (lines("Ok(false)"), lines("NotFound")),
+            (lines("Ok(false)"), lines(why)),
             (damaged, unread),
             "{said}"
         );

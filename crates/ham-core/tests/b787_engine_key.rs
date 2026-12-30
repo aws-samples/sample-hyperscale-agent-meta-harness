@@ -48,8 +48,11 @@ fn body(cfg: &Config, extra: &[&str]) -> Value {
 }
 
 #[test]
-fn b787_the_default_engine_row_is_the_last_key_with_a_flag_and_a_cline_default() {
-    assert_eq!(Key::ALL[45], Key::DefaultEngine);
+fn b787_the_default_engine_row_follows_the_container_signals_with_a_flag_and_a_cline_default() {
+    assert_eq!(
+        Key::RunContainerSignals as usize + 1,
+        Key::DefaultEngine as usize
+    );
     let r = Key::DefaultEngine.row();
     assert_eq!(r.name, "default_engine");
     assert_eq!(r.file, ("", "defaultEngine"));

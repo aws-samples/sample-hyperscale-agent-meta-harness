@@ -5,19 +5,22 @@
 #![allow(clippy::unwrap_used)]
 
 use ham_core::config::{
-    Config, DEFAULT_FAILED_OUTPUT_LINES, KEYS, failed_output_lines, get_key, parse_config, set_key,
+    Config, DEFAULT_FAILED_OUTPUT_LINES, failed_output_lines, get_key, parse_config, set_key,
     unset_key,
 };
-use ham_core::settings::{Applies, DefaultValue, Group, Key, Kind, Order, ROWS};
+use ham_core::settings::{Applies, DefaultValue, Group, Key, Kind, Order};
 
 const KEY: &str = "ui.failed_output_lines";
 
 #[test]
 fn i1475_the_key_is_a_row_of_the_registry_a_number_from_0_to_16() {
     let key = Key::lookup(KEY).expect("the registry knows ui.failed_output_lines");
-    assert_eq!(Key::ALL.iter().rev().nth(1), Some(&key));
-    assert_eq!(ROWS.iter().rev().nth(1).map(|r| r.key), Some(key));
-    assert_eq!(KEYS.iter().rev().nth(1), Some(&(KEY, KEY)));
+    assert_eq!(Key::TagsMeaningSearch as usize + 1, key as usize);
+    assert_eq!(
+        Key::UiFailedOutputLines as usize + 1,
+        Key::UiDecisionsDays as usize
+    );
+    assert_eq!(Key::ALL.last(), Some(&Key::UiDecisionsDays));
     let row = key.row();
     assert_eq!(row.file, ("ui", "failed_output_lines"));
     assert_eq!(
