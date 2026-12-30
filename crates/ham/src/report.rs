@@ -180,13 +180,8 @@ pub fn card_line(summary: &TestReportSummary) -> String {
 }
 
 /// The words of the `Tests` line for `summary`, safe for a screen.
-fn screen_text(summary: &TestReportSummary) -> String {
+pub(crate) fn screen_text(summary: &TestReportSummary) -> String {
     sanitize_line(&tests_text(summary))
-}
-
-/// The words of the `Tests` line for the zip at `path`, safe for a screen; `None` when the zip has no report or cannot be read.
-pub fn tests_of_zip(path: &Path) -> Option<String> {
-    summary_of_zip(path).map(|s| screen_text(&s))
 }
 
 /// The report in the zip `pulled` names, when it is the delivered zip and holds one: for a caller that needs the

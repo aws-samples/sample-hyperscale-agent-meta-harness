@@ -19,7 +19,7 @@
 //! Target checks come first, in this order and before any repository read or push: scheme and
 //! the stage's repository-name rule (default `hamh-e2e-*`), the allowlist item, then `GetRepository` and the ARN's account and Region.
 
-use crate::bundle::load_verified;
+use crate::bundle::{load_verified, whole_bundle};
 use crate::checks::{
     BUILD_FILE, COMMENT_MAX_CHARS, DESTINATION_BRANCH, DESTINATION_REF, HARNESS_REF_PREFIX,
     HarnessRef, NO_CHECK_NOTE, NOT_MAIN_NOTE, PR_DESCRIPTION_MAX_CHARS, PRCHECK_RULE,
@@ -1360,11 +1360,8 @@ impl<C: CodeCommit, A: Allowlist + FollowUpIntents, B: Blobs, R: Remotes> Gatewa
         base_sha: String,
         container_signals: Option<&[String]>,
     ) -> Result<StageOutput, DeliveryError> {
-        self.git.symbolic_head(repo, &base_ref).await?;
         let bundle = work.join("repo.bundle");
-        self.git
-            .bundle_create(repo, &bundle, &["HEAD", base_ref.as_str()])
-            .await?;
+        whole_bundle(&self.git, repo, &bundle, &base_ref, &base_sha).await?;
         self.git.bundle_verify(repo, &bundle).await?;
         let (sha256, size_bytes) = sha256_file(&bundle)?;
         // The check reads the object database before anything is uploaded, so a failed read leaves nothing behind.
@@ -1621,11 +1618,8 @@ impl<C: CodeCommit, A: Allowlist + FollowUpIntents, B: Blobs, R: Remotes> Gatewa
         let sha = self.git.rev_parse(&repo, &git_ref).await?.ok_or_else(|| {
             DeliveryError::unavailable(format!("{git_ref} of cc:{name} fetched but absent"))
         })?;
-        self.git.symbolic_head(&repo, &git_ref).await?;
         let bundle = work.path().join("read.bundle");
-        self.git
-            .bundle_create(&repo, &bundle, &["HEAD", git_ref.as_str()])
-            .await?;
+        whole_bundle(&self.git, &repo, &bundle, &git_ref, &sha).await?;
         self.git.bundle_verify(&repo, &bundle).await?;
         let (sha256, size_bytes) = sha256_file(&bundle)?;
         let key = s3::read_bundle_key(run_id, name);
@@ -2453,8 +2447,8 @@ impl<C: CodeCommit, A: Allowlist + FollowUpIntents, B: Blobs, R: Remotes> Gatewa
     }
 
     /// Issue 1527: one comment with the report's result, scanned as every text of the harness's delivery is. CodeCommit refuses a pair of equal
-    /// commits, which a merged pull request can report, so the merge base is the second one to compare with. Each pair has its own token, so a
-    /// refused first try cannot stand for the second; a token that was used says that an earlier try, whose answer was lost, posted the comment.
+    /// commits, which a merged pull request can report, so such a comment compares with the merge base. The comment has one token whatever it
+    /// compares with: CodeCommit's word that the token was used says that an earlier try, whose answer was lost, posted the comment.
     async fn post_report(&self, r: &PostReportRequest) -> Result<Value, DeliveryError> {
         let hr = harness_ref(&r.run_id)?;
         let (name, _) = self.resolve(&r.target).await?;
@@ -2482,15 +2476,13 @@ impl<C: CodeCommit, A: Allowlist + FollowUpIntents, B: Blobs, R: Remotes> Gatewa
             comment = String::from_utf8_lossy(&l.body).into_owned();
         }
         check_comment(&comment)?;
-        let token = format!("hamh-pr-{}-report", r.run_id);
-        let mut said = self.post(&name, &pr, &comment, token.clone()).await;
-        let used = |said: &Result<(), DeliveryError>| matches!(said, Err(DeliveryError::Invalid(m)) if m.contains("IdempotencyParameterMismatch"));
-        if matches!(said, Err(DeliveryError::Invalid(_))) && !used(&said) {
+        if pr.destination_commit == pr.source_commit {
             pr.destination_commit = pr.merge_base.clone();
-            said = self.post(&name, &pr, &comment, format!("{token}-mb")).await;
         }
-        if !used(&said) {
-            said?;
+        let token = format!("hamh-pr-{}-report", r.run_id);
+        match self.post(&name, &pr, &comment, token).await {
+            Err(DeliveryError::Invalid(m)) if m.contains("IdempotencyParameterMismatch") => {}
+            said => said?,
         }
         Ok(serde_json::json!({ "posted": true }))
     }

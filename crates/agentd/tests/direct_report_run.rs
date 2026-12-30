@@ -8,7 +8,7 @@ use crate::common;
 
 use agentd::direct::report::plan::PlannedStep;
 use agentd::direct::report::run::{RunEnv, checkout, run_step};
-use harness_protocol::direct::{TestCommandSource, TestCounts, TestStepRole};
+use harness_protocol::direct::{TestCommandSource, TestStepRole};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -68,7 +68,7 @@ async fn a_failing_exit_code_is_recorded_as_it_is() {
 }
 
 #[tokio::test]
-async fn the_output_of_both_streams_is_kept_and_its_summary_is_counted() {
+async fn the_output_of_both_streams_is_kept_and_its_summary_gives_no_counts() {
     let s = run("echo \"setup noise\"; echo \"warning on stderr\" 1>&2; echo \"4 passed, 1 failed in 0.02s\"", 30).await;
     assert_eq!(s.exit_code, Some(0));
     assert!(s.output_tail.contains("setup noise"), "{:?}", s.output_tail);
@@ -77,15 +77,8 @@ async fn the_output_of_both_streams_is_kept_and_its_summary_is_counted() {
         "{:?}",
         s.output_tail
     );
-    assert_eq!(
-        s.counts,
-        Some(TestCounts {
-            passed: 4,
-            failed: 1,
-            skipped: 0
-        })
-    );
-    assert_eq!(s.counts_from.as_deref(), Some("pytest"));
+    assert_eq!(s.counts, None);
+    assert_eq!(s.counts_from, None);
 }
 
 #[tokio::test]
@@ -729,14 +722,7 @@ async fn a_step_that_needs_neither_is_run_as_before() {
     let s = run_in(&env, &work, "echo '4 passed in 0.02s'").await;
     assert_eq!(s.exit_code, Some(0));
     assert!(!not_run(&s));
-    assert_eq!(
-        s.counts,
-        Some(TestCounts {
-            passed: 4,
-            failed: 0,
-            skipped: 0
-        })
-    );
+    assert_eq!(s.counts, None);
 }
 
 // ---- a program that is not installed in the report's environment ----------------------------------------------
@@ -892,14 +878,7 @@ async fn the_words_of_a_full_disk_change_nothing_for_a_step_that_passes_times_ou
     .await;
     assert!(!not_run(&red), "{red:?}");
     assert_eq!(red.exit_code, Some(1));
-    assert_eq!(
-        red.counts,
-        Some(TestCounts {
-            passed: 1,
-            failed: 2,
-            skipped: 0
-        })
-    );
+    assert_eq!(red.counts, None);
     // A step stopped at its limit has no exit code to judge.
     let cwd = work.join("checkout");
     std::fs::create_dir_all(&cwd).unwrap();
@@ -919,23 +898,17 @@ async fn the_words_of_a_full_disk_change_nothing_for_a_step_that_passes_times_ou
 async fn a_run_out_of_disk_after_passing_tests_is_not_run_and_keeps_the_runners_counts() {
     let work = common::scratch("report-disk-partial");
     let env = env_for(&work);
-    let s = common::on_a_full_disk(run_in(
-        &env,
-        &work,
-        "echo '3 passed in 0.01s'; echo 'write failed: No space left on device' 1>&2; exit 2",
-    ))
-    .await;
+    common::nextest_stand_in(
+        &work.join("checkout"),
+        &common::nextest_results(&[[3, 0, 0, 0]]),
+        "echo '9 passed in 0.01s'; echo 'write failed: No space left on device' 1>&2; exit 2\n",
+    );
+    let s = common::on_a_full_disk(run_in(&env, &work, "./cargo nextest run")).await;
     assert!(not_run(&s), "{s:?}");
     assert_eq!(s.exit_code, Some(2));
-    // Issue 1346: the counts stay on the step as the runner gave them; the step is not run, so no summary reads them as a result.
-    assert_eq!(
-        s.counts,
-        Some(TestCounts {
-            passed: 3,
-            failed: 0,
-            skipped: 0
-        })
-    );
+    // The counts of the file stay on the step; it is not run, so no summary reads them as a result.
+    let counts = s.counts.map(|c| (c.passed, c.failed, c.skipped));
+    assert_eq!(counts, Some((3, 0, 0)));
     let report = harness_protocol::direct::TestReport {
         schema_version: 1,
         run_id: "R1".into(),

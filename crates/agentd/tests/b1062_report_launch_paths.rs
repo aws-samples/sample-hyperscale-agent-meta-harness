@@ -35,7 +35,8 @@ const TEST_USER: (u32, u32) = (65534, 65534);
 const SETPRIV: &str = "/usr/bin/setpriv";
 
 fn search_path() -> Vec<PathBuf> {
-    vec![PathBuf::from("/usr/bin"), PathBuf::from("/bin")]
+    let system = [PathBuf::from("/usr/bin"), PathBuf::from("/bin")];
+    common::given_pytest().into_iter().chain(system).collect()
 }
 
 fn step(command: &str) -> PlannedStep {
@@ -95,6 +96,29 @@ fn setpriv_missing(work: &Path) -> Option<String> {
         }
     }
     None
+}
+
+/// pytest writes the counts of the step where agentd reads them on this launch path too (issue 1543).
+async fn assert_counts(env: &RunEnv, cwd: &Path) {
+    let has = run_in(env, cwd, "python3 -m pytest --version").await;
+    if has.exit_code != Some(0) {
+        assert!(
+            common::given_pytest().is_none(),
+            "the pytest this run was given does not run: {}",
+            has.output_tail
+        );
+        eprintln!(
+            "NOT RUN: the counts of pytest on this path: {}",
+            has.output_tail
+        );
+        return;
+    }
+    // The step writes its test file: the checkout can belong to the user that the step runs as.
+    let write = "printf 'def test_a(): pass\\ndef test_b(): pass\\n' > test_two.py";
+    assert_eq!(run_in(env, cwd, write).await.exit_code, Some(0));
+    let s = run_in(env, cwd, "python3 -m pytest -p no:cacheprovider").await;
+    assert_eq!(s.exit_code, Some(0), "{s:?}");
+    assert_eq!(s.counts.map(|c| c.passed), Some(2), "{s:?}");
 }
 
 #[tokio::test]
@@ -157,6 +181,7 @@ async fn b1062_a_report_step_with_a_test_user_runs_through_setpriv_as_that_user(
         Some(format!("{want}\n").as_str()),
         "a helper of the report runs as the test user too"
     );
+    assert_counts(&env, &cwd).await;
 }
 
 /// The folders of the run that the engine's sandbox grants, and the report's folder inside the agent data, as `direct::mod` and `report::mod`
@@ -197,6 +222,14 @@ fn layout(label: &str) -> Layout {
 fn report_sandbox(l: &Layout, nobody: Option<PathBuf>) -> Sandbox {
     let mut cfg = Config::from_vars(|_| None);
     cfg.agentd_exe = PathBuf::from(env!("CARGO_BIN_EXE_agentd"));
+    if let Some(bin) = common::given_pytest() {
+        // The steps may read its environment and the Python it was made from.
+        let python = bin.join("python3").canonicalize().unwrap();
+        for program in [bin.join("python3"), python] {
+            cfg.engine_path
+                .push(program.ancestors().nth(2).unwrap().to_path_buf());
+        }
+    }
     let (mut policy, _) = Policy::for_config(&cfg, None)
         .with_read_write(&l.engine_repo)
         .with_read_write(&l.agent_data.join("data"))
@@ -315,6 +348,7 @@ async fn b1062_a_report_step_in_the_landlock_mode_runs_in_the_domain_of_its_own_
     .await;
     assert_eq!(out.as_deref(), Some("helper-done\n"));
     assert!(!l.agent_data.join("data/escape-capture").exists());
+    assert_counts(&env, &l.cwd).await;
 }
 
 #[tokio::test]
@@ -359,4 +393,5 @@ async fn b1062_a_report_step_on_the_nobody_route_runs_as_the_overflow_user_in_th
         "on the nobody route the step reads as the overflow user: {}",
         s.output_tail
     );
+    assert_counts(&env, &l.cwd).await;
 }

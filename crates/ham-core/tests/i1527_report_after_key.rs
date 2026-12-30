@@ -1,4 +1,4 @@
-//! Issue 1527: the switch `run.report_after_delivery` (off by default) has a run delivered before its clean-checkout test report runs. It adds no
+//! Issue 1527: the switch `run.report_after_delivery` (on by default) has a run delivered before its clean-checkout test report runs. It adds no
 //! member to a request: the start says it with a query word, so the request is the same whatever the switch says.
 #![allow(clippy::unwrap_used)]
 
@@ -14,11 +14,11 @@ fn file(value: &str) -> String {
 }
 
 #[test]
-fn i1527_the_switch_is_off_and_read_from_the_file_alone() {
+fn i1527_the_switch_is_on_and_read_from_the_file_alone() {
     let row = Key::lookup(NAME).unwrap().row();
     assert_eq!(
         (row.default, row.default_text),
-        (DefaultValue::Bool(false), "off")
+        (DefaultValue::Bool(true), "on")
     );
     assert_eq!(
         (row.file, row.kind, row.group),
@@ -28,7 +28,7 @@ fn i1527_the_switch_is_off_and_read_from_the_file_alone() {
     // The client reads it once, when it connects.
     assert_eq!(row.applies, Applies::Restart);
     let unset = "configVersion = 1\n".to_string();
-    for (config, want) in [(unset, false), (file("false"), false), (file("true"), true)] {
+    for (config, want) in [(unset, true), (file("false"), false), (file("true"), true)] {
         let cfg = parse_config(&config).unwrap();
         assert_eq!(report_after_delivery(&cfg), want, "{config}");
     }
@@ -46,5 +46,5 @@ fn i1527_the_request_of_a_start_does_not_change() {
         let request = settings.unwrap().request(DirectInputs::default()).unwrap();
         serde_json::to_vec(&request).unwrap()
     };
-    assert_eq!(request(&file("true")), request("configVersion = 1\n"));
+    assert_eq!(request(&file("false")), request("configVersion = 1\n"));
 }

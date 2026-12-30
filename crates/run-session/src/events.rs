@@ -369,13 +369,13 @@ pub fn goal_blocked(run_id: &str, base_ms: u64, reason: &str) -> Envelope {
 }
 
 /// B2: written inside the status transaction.
-pub fn goal_blocked_status(run_id: &str, base_ms: u64) -> Envelope {
+pub fn goal_blocked_status(run_id: &str, base_ms: u64, phase: GoalPhase) -> Envelope {
     goal_status(
         run_id,
         base_ms + offset::GOAL_BLOCKED_STATUS,
         4,
         GoalStatus::Blocked,
-        GoalPhase::Delivering,
+        phase,
     )
 }
 

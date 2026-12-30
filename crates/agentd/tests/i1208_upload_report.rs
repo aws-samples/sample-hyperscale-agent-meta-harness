@@ -139,17 +139,14 @@ async fn i1208_an_uploaded_file_reaches_the_reports_setup_and_every_command_runs
         assert_eq!(s.role, TestStepRole::Test, "{s:?}");
         assert!(!s.is_not_run(), "{s:?}");
         assert_eq!(s.exit_code, Some(0), "{s:?}");
-        assert_eq!(s.counts.unwrap().passed, i as u32 + 1, "{s:?}");
+        assert!(
+            s.output_tail.contains(&format!("{} passed", i as u32 + 1)),
+            "{s:?}"
+        );
     }
     let summary = r.summary();
     assert!(!summary.setup_failed, "{summary:?}");
-    // The summary takes the largest count of the steps of one runner (`combine_counts` in harness-protocol's `test_report.rs`): three pytest-style
-    // steps that print 1, 2 and 3 passed read 3 of 3.
-    assert_eq!(
-        summary.claim().as_deref(),
-        Some("repository tests pass in a clean checkout: 3 of 3"),
-        "{r:?}"
-    );
+    assert!(summary.all_exit_zero, "{r:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

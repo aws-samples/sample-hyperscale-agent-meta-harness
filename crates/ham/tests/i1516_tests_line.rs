@@ -77,7 +77,7 @@ fn line_of_steps(label: &str, reason: &str, record: Option<Value>, steps: Vec<Te
         entry("direct.json", serde_json::to_vec(&record).unwrap());
     }
     zip.finish().unwrap();
-    ham::report::tests_of_zip(&path).unwrap()
+    ham::report::tests_text(&ham::report::summary_of_zip(&path).unwrap())
 }
 
 fn worker(protocol: &str) -> Option<Value> {

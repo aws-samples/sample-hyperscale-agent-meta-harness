@@ -192,9 +192,9 @@ pub enum Effect {
         run_id: String,
         cursors: Vec<(u8, Option<String>)>,
     },
+    /// The run's newest zip, as `ham pull` takes it.
     Download {
         run_id: String,
-        artifact_id: String,
     },
     /// Tokens and USD for the final card.
     LoadDetail {
@@ -1782,9 +1782,13 @@ impl App {
         self.session_throttled = ham_core::limits::throttle_of(&events);
         let reason = self.detail_reason(&v.run_id);
         let uploads = self.detail_uploads(&v.run_id);
-        let v = v
+        let mut v = v
             .with_status_reason(reason.as_deref())
             .with_uploads(uploads);
+        // Issue 1527: the zip on the card is the one with the report once it is here.
+        if let DownloadState::Done(p) | DownloadState::Refresh(p) = &self.download {
+            v = crate::pull::view_of_pulled(&v, p);
+        }
         self.agent_rows = rows(&v);
         self.list = Vec::with_capacity(self.agent_rows.len() + 2);
         let mut i = 0;
@@ -6641,29 +6645,28 @@ impl App {
                 self.download = match (r, earlier) {
                     (Ok(p), earlier) => {
                         self.link_expires = None;
-                        // The report in the zip is read once, here, and not on every redraw of the card.
-                        self.tests = (p.artifact.kind
-                            == harness_protocol::store::ArtifactKind::Zip)
-                            .then(|| crate::report::tests_of_zip(&p.path))
-                            .flatten();
+                        if earlier.is_some() {
+                            self.say_download(format!(
+                                "saved {} (sha256 matched)",
+                                p.path.display()
+                            ));
+                        }
+                        self.read_tests(&p, earlier.is_none());
                         // The flow the run declared is read with it, once.
                         self.flow = (p.artifact.kind == harness_protocol::store::ArtifactKind::Zip)
                             .then(|| crate::flow::flow_word_of_zip(&p.path))
                             .flatten();
                         // Issue 1354: the check of the delivered head, read with it, once.
                         self.check = crate::flow::check_line_of_pulled(&p);
-                        if earlier.is_some() {
-                            self.notice =
-                                Some(format!("saved {} (sha256 matched)", p.path.display()));
-                        }
                         DownloadState::Done(p)
                     }
                     (Err(e), Some(earlier)) => {
-                        self.notice = Some(format!("download failed: {e}"));
+                        self.say_download(format!("download failed: {e}"));
                         DownloadState::Done(earlier)
                     }
                     (Err(e), None) => DownloadState::Failed(e),
                 };
+                self.refresh();
                 vec![]
             }
             Msg::Opened(r) => {
@@ -6901,19 +6904,19 @@ impl App {
         let Some(view) = self.view() else {
             return vec![];
         };
-        let Some(zip) = view.zip.clone() else {
+        if view.zip.is_none() {
             self.notice = Some(
                 ham_core::saved_copy::no_delivery(view.status).unwrap_or_else(|| {
                     "nothing is delivered yet, so there is nothing to download".to_string()
                 }),
             );
             return vec![];
-        };
+        }
         let next = match std::mem::replace(&mut self.download, DownloadState::None) {
             DownloadState::Done(p) => DownloadState::Refresh(p),
             busy @ (DownloadState::Pending | DownloadState::Refresh(_)) => {
                 self.download = busy;
-                self.notice = Some("the zip is already downloading".to_string());
+                self.notice = Some(ZIP_DOWNLOADS.to_string());
                 return vec![];
             }
             DownloadState::None | DownloadState::Failed(_) => DownloadState::Pending,
@@ -6921,8 +6924,7 @@ impl App {
         self.download = next;
         self.notice = None;
         vec![Effect::Download {
-            run_id: view.run_id.clone(),
-            artifact_id: zip.artifact_id,
+            run_id: view.run_id,
         }]
     }
 
@@ -6936,28 +6938,80 @@ impl App {
         LinkKeys { pr, zip }
     }
 
-    /// On `delivery.ready` the zip downloads once.
+    /// On `delivery.ready` the zip downloads once, and once more with a report that came later (issue 1527).
     fn maybe_download(&mut self) -> Vec<Effect> {
         let Some(view) = self.view() else {
             return vec![];
         };
         match (&view.zip, &self.download) {
-            (Some(zip), DownloadState::None) if finished(&view) => {
+            (Some(_), DownloadState::None) if finished(&view) => {
                 self.download = DownloadState::Pending;
                 vec![
                     Effect::Download {
                         run_id: view.run_id.clone(),
-                        artifact_id: zip.artifact_id.clone(),
                     },
                     Effect::LoadDetail {
                         run_id: view.run_id.clone(),
                     },
                 ]
             }
+            (_, DownloadState::Done(p)) if self.tests.as_deref() == Some(REPORT_COMES) => {
+                self.take_report(p.clone())
+            }
             _ => vec![],
         }
     }
+
+    /// The words of the `Tests` line, read from the zip `p` once and not on every redraw of the card. Issue 1527: a `first` zip that was
+    /// made before the report was ready waits for the run's word that the report has ended.
+    fn read_tests(&mut self, p: &Pulled, first: bool) {
+        let report = crate::report::summary_of_pulled(p);
+        if !report.as_ref().is_some_and(|r| r.not_ready()) {
+            self.tests = report.as_ref().map(crate::report::screen_text);
+        } else if first {
+            self.tests = Some(REPORT_COMES.to_string());
+        }
+    }
+
+    /// How the download of a zip in place of another ended. Issue 1527: nobody pressed a key for the zip with the report, so the line of the
+    /// person's last key stays, unless it says that the zip is downloading.
+    fn say_download(&mut self, how: String) {
+        let own = self.tests.as_deref() == Some(REPORT_DOWNLOADS);
+        if own {
+            self.tests = Some(REPORT_ENDED.to_string());
+        }
+        if !own || self.notice.as_deref() == Some(ZIP_DOWNLOADS) {
+            self.notice = Some(how);
+        }
+    }
+
+    /// Issue 1527: the report that followed the delivery has ended: the zip with it is downloaded, once, while `first` stays on the card.
+    fn take_report(&mut self, first: Pulled) -> Vec<Effect> {
+        let Some(packaged) = self.run.as_ref().and_then(RunState::report_added) else {
+            return vec![];
+        };
+        if !packaged {
+            self.tests = Some(REPORT_ZIP_NOT_MADE.to_string());
+            return vec![];
+        }
+        self.tests = Some(REPORT_DOWNLOADS.to_string());
+        self.download = DownloadState::Refresh(first);
+        let run_id = self.focused_run().unwrap_or_default().to_string();
+        vec![Effect::Download { run_id }]
+    }
 }
+
+/// What `d` says while a zip downloads.
+const ZIP_DOWNLOADS: &str = "the zip is already downloading";
+
+/// Issue 1527: the `Tests` line of a run delivered before its report: until the report has ended, while the zip with it downloads, when that
+/// failed, and when the stage could not make that zip.
+const REPORT_COMES: &str =
+    "The clean-checkout test report is not in this zip; its result comes here when it is ready.";
+const REPORT_DOWNLOADS: &str =
+    "The clean-checkout test report has ended; the zip with it is downloading.";
+const REPORT_ENDED: &str = "The clean-checkout test report has ended; d downloads the zip with it.";
+const REPORT_ZIP_NOT_MADE: &str = "The zip with the clean-checkout test report was not made.";
 
 /// The notice that asks for a second `c` (the run id follows) and the one that asks for a second `f`.
 const ASK_CANCEL: &str = "press c again to cancel run ";

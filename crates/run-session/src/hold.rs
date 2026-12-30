@@ -464,10 +464,10 @@ where
 
 /// The state of the machine that `mark-blocked` reads for a held run that never starts: the frozen label `<engine> did not start`, with the
 /// reason as its detail.
-fn never_started(reason: &str) -> Value {
+pub(crate) fn never_started(reason: &str) -> Value {
     json!({
         "failure": {"Error": "HeldRunNotStarted", "Cause": reason},
-        "plan": {"result": {"outcome": "stopped_setup_failed", "detail": reason}},
+        "plan": {"result": {"outcome": "stopped_setup_failed", "detail": reason, "neverStarted": true}},
     })
 }
 

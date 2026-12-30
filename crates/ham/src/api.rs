@@ -931,8 +931,8 @@ pub struct Api<P> {
     /// A start asks the stage to queue it while the stage is being updated (the query word `duringUpdate=wait`); the user's
     /// `run.wait_for_stage_update`, on by default.
     pub(crate) wait_during_update: bool,
-    /// Issue 1527: a start asks for the delivery before the test report (the query word `reportAfter=1`); the user's
-    /// `run.report_after_delivery`, off by default.
+    /// Issue 1527: a start asks for the delivery before the test report (the query word `reportAfter=1`): `cli::connect` sets it from the
+    /// user's `run.report_after_delivery`.
     pub(crate) report_after_delivery: bool,
     /// Issue 1325: a read of the run list asks for each run's messages (`messages=1`, `ham_core::run_index::MESSAGES_QUERY`): `ham runs
     /// --json` alone.

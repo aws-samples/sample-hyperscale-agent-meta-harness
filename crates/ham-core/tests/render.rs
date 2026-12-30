@@ -219,9 +219,14 @@ fn a_finished_run_shows_no_phase_whatever_phase_it_stopped_in() {
 fn a_run_that_is_not_over_shows_the_phase_it_is_in_or_stopped_in() {
     for status in STATUSES.into_iter().filter(|s| !is_over(*s)) {
         for (phase, word) in PHASES {
+            // Issue 1504: the service stores a run whose engine never started as blocked in the phase of its creation.
+            let want = match (status, phase) {
+                (GoalStatus::Blocked, GoalPhase::Planning) => "did not start",
+                _ => word,
+            };
             assert_eq!(
                 phase_shown(Some(status), Some(phase)),
-                Some(word),
+                Some(want),
                 "{status:?} in {word}"
             );
         }

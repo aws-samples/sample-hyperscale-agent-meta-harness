@@ -1,3 +1,0 @@
-✓  internal/app (52ms)
-
-DONE 1 tests in 0.052s

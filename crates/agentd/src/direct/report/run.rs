@@ -10,8 +10,8 @@
 //! by itself or at its limit, its whole process group is stopped, so a background process cannot hold the report open. A process that
 //! starts its own session leaves the group; the microVM that ends the run is the last boundary for it.
 //!
-//! Nothing a step prints is trusted: the counts come only from the scanned stream, never from a file the step wrote, and the command and
-//! the tail are redacted before they are kept.
+//! Nothing a step prints gives a count: the counts come only from the file the step's own tool was asked for ([`super::results`], issue 1543).
+//! The command and the tail are redacted before they are kept.
 
 use crate::checked_write::{FileCalls, Host};
 use crate::direct::report::cancel::{Cancel, STOPPED_BY_CANCEL};
@@ -19,6 +19,7 @@ use crate::direct::report::command::{self, Parsed, Shorthand, UNREADABLE};
 use crate::direct::report::parse::{OutputScan, last_bytes};
 use crate::direct::report::part::{AGAIN_PREFIX, NEW_CHECKOUT_PREFIX};
 use crate::direct::report::plan::{PlannedStep, first_words, pytest_words, uses_container_tools};
+use crate::direct::report::results::Asked;
 use crate::direct::report::volumes::{DiskState, Place, Watched};
 use crate::engine::{LaunchSpec, command_argv, resolve_program};
 use harness_core::refusal::redact;
@@ -121,7 +122,7 @@ pub const OUT_OF_DISK: &str = harness_protocol::direct::OUT_OF_DISK_REASON;
 pub const SHORT_OF_DISK: &str = harness_protocol::direct::SHORT_OF_DISK_REASON;
 /// The same for a command whose own words alone say so, with its exit code too: no volume it writes to was below its mark (issue 1346).
 pub const MAY_BE_OUT_OF_DISK: &str = harness_protocol::direct::MAY_BE_OUT_OF_DISK_REASON;
-/// The start of the name a `NEEDS:` line gives a full disk (issue 1346): a test command whose runner reported failed tests keeps its exit code
+/// The start of the name a `NEEDS:` line gives a full disk (issue 1346): a test command that failed a test keeps its exit code
 /// and its counts, and the summary's sentence and details print the name beside them.
 pub use harness_protocol::direct::ROOM_NEED;
 /// The reason of a step that was not started because an earlier one filled the disk: on a volume that is still full its result would say nothing.
@@ -547,17 +548,20 @@ fn places(env: &RunEnv, cwd: &Path) -> Vec<Place> {
 }
 
 /// Writes on `step`, a command that failed, how the disk stood (issue 1346; `disk` from [`Watched::failed`], `line` the output's own line about a
-/// full disk, `room` the line with the folders). A test command whose runner reported failed tests stays a command that ran, with its exit code
-/// and its counts, and gets a `NEEDS:` line that names the volume, the bytes and the inodes. Any other failed command is not run, with the same
-/// figures in its reason, because what it did is no result of the repository; its exit code and the runner's counts stay on the step.
+/// full disk, `room` the line with the folders). A test command that failed a test (its counts say so, or a line of its output does,
+/// `failed_test`: a tool on a full disk may not have written its file) stays a command that ran, with its exit code and its counts, and gets a
+/// `NEEDS:` line that names the volume, the bytes and the inodes. Any other failed command is not run, with the same figures in its reason,
+/// because what it did is no result of the repository; its exit code and its counts stay on the step.
 fn note_disk(
     step: &mut TestStep,
     disk: &DiskState,
+    failed_test: bool,
     line: Option<&str>,
     room: Option<&str>,
     cap: usize,
 ) {
-    if step.role == TestStepRole::Test && step.counts.is_some_and(|c| c.failed > 0) {
+    let failed_test = failed_test || step.counts.is_some_and(|c| c.failed > 0);
+    if step.role == TestStepRole::Test && failed_test {
         let how = match disk.low {
             Some(low) if low.empty => format!("it was full {}", low.when),
             Some(low) => format!("it was short of room {}", low.when),
@@ -1933,8 +1937,10 @@ async fn run_step_files(
     prepare_dirs(calls, env, &home, &tmp, cancel).await;
     let mut vars = step_env(env, &home, &tmp);
     vars.extend(launch.env);
+    let mut argv = launch.argv;
+    let asked = Asked::of(env, cwd, &mut argv, &mut vars);
     let spec = LaunchSpec {
-        argv: launch.argv,
+        argv,
         env: vars,
         cwd: cwd.to_path_buf(),
         path: env.step_path(&home),
@@ -2137,7 +2143,7 @@ async fn run_step_files(
     let only_building = scan.only_building();
     // Hidden before the cut and before agentd's lines take their room (issue 1339): a value that lies across either would leave a part of itself.
     let secrets = crate::direct::report::services::secrets(&env.engine_env);
-    let scanned = scan.finish_hiding(&step.command, &secrets);
+    let scanned = scan.finish_hiding(&secrets);
     // Issue 1346: a command that failed has its volumes read when it ended. The cancel ends the wait.
     let failed = timed_out || result.exit_code.is_some_and(|c| c != 0);
     if failed {
@@ -2175,22 +2181,14 @@ async fn run_step_files(
             BuildScan::default(),
         );
     }
-    let missing_runtime = scanned.container_runtime_missing;
-    let missing_program = scanned.missing_program.clone();
-    let out_of_disk = scanned.out_of_disk.clone();
-    let pytest_not_found = scanned.pytest_not_found.clone();
-    let refused_ports = scanned.refused_ports.clone();
-    let runtime_lines = scanned.runtime_lines.clone();
-    result.output_tail = redact(&scanned.tail);
-    result.output_tail = without_made_up_disk(&result.output_tail);
+    result.output_tail = without_made_up_disk(&redact(&scanned.tail));
     result.output_truncated = scanned.truncated;
-    if let Some((runner, counts)) = scanned.counts {
-        result.counts = Some(counts);
-        result.counts_from = Some(runner.to_string());
+    if let Some(asked) = asked {
+        asked.tell(&mut result, pid, tail_bytes);
     }
     // A command that failed and said it found no container runtime to talk to was stopped by the session, not by the repository's code:
     // not red. A command that exited 0, or that did not say so, is judged by its exit code as before.
-    if !timed_out && result.exit_code.is_some_and(|c| c != 0) && missing_runtime {
+    if !timed_out && result.exit_code.is_some_and(|c| c != 0) && scanned.container_runtime_missing {
         let why = if env.has_container_runtime() {
             RUNTIME_DOWN
         } else {
@@ -2200,12 +2198,17 @@ async fn run_step_files(
         // The tail of a step holds the end of its output; Testcontainers prints what it tried near the start. The lines about the runtime come from
         // the whole output, with what the runtime's socket does now.
         let socket = runtime_socket_state(&env.engine_env).await;
-        add_runtime_block(&mut result, socket.as_deref(), &runtime_lines, tail_bytes);
+        add_runtime_block(
+            &mut result,
+            socket.as_deref(),
+            &scanned.runtime_lines,
+            tail_bytes,
+        );
     } else if let Some(program) = program_missing_here(
         &step.command,
         result.exit_code,
         timed_out,
-        missing_program.as_deref(),
+        scanned.missing_program.as_deref(),
     ) {
         // The report's environment has no such program (the direct tool set has no Rust toolchain, for one): a fact about the environment and
         // no test result, so the step says so and the card does not show an exit code as a failure of the repository's tests.
@@ -2220,7 +2223,8 @@ async fn run_step_files(
         note_disk(
             &mut result,
             disk,
-            out_of_disk.as_deref(),
+            scanned.failed_test,
+            scanned.out_of_disk.as_deref(),
             room.as_deref(),
             tail_bytes,
         );
@@ -2229,7 +2233,7 @@ async fn run_step_files(
         cwd,
         result.exit_code,
         timed_out,
-        pytest_not_found.as_deref(),
+        scanned.pytest_not_found.as_deref(),
     ) {
         // The command the log wrote names a path the clean checkout does not have: pytest refused it before any test, so the step is
         // no result of the repository's tests, and the reason says what was missing in plain words.
@@ -2250,7 +2254,7 @@ async fn run_step_files(
     }
     (
         result,
-        refused_ports,
+        scanned.refused_ports,
         BuildScan {
             at_allowance: stopped_building,
             only_building,

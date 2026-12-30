@@ -188,7 +188,7 @@ type CreatedRepo = (String, String, Vec<(String, String)>);
 pub struct MemBlobs {
     pub objects: Mutex<Objects>,
     pub reads: Mutex<Vec<String>>,
-    /// Key prefixes the role has no grant for: a read of a key under one, and a listing of a prefix under one, answer
+    /// Key prefixes the role has no grant for: a read or a write of a key under one, and a listing of a prefix under one, answer
     /// `AccessDenied` as S3 does (the message names the operation and the key).
     pub denied: Mutex<Vec<String>>,
     /// Older versions of a key, by (key, version id); the current object stays in `objects`.
@@ -286,6 +286,11 @@ impl Blobs for MemBlobs {
         }
     }
     async fn put_file(&self, key: &str, path: &Path, meta: &PutMeta) -> Result<(), DeliveryError> {
+        if self.is_denied(key) {
+            return Err(DeliveryError::AccessDenied(format!(
+                "s3 put {key}: AccessDenied"
+            )));
+        }
         let body = std::fs::read(path).unwrap();
         self.objects
             .lock()

@@ -171,7 +171,6 @@ async fn i1488_the_shorter_report_is_stored_from_memory_too() {
         let n = u32::try_from(i + 1).unwrap();
         assert_eq!(s.output_tail, "", "step {n}");
         assert!(s.output_truncated, "step {n}");
-        assert_eq!(s.counts.map(|c| c.passed), Some(n), "step {n}");
     }
     assert_eq!(pin_of(&d).unwrap().sha256, sha(&bytes));
     let ended = ended_of(&d);

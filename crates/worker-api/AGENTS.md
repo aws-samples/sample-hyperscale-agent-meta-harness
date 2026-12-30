@@ -17,7 +17,8 @@ Owned by `crates/AGENTS.md`. Deployed by the control stack (`infra/lib/stacks/co
 - Issue 1527: a test report that runs after its turn-complete. `turn-complete` with `reportFollows` (kept only from a call that proved the run's completion key) sets `reportOpen` on the Agent item
   (`Store::open_report`) before the run machine is told. `POST /internal/report-complete` needs that key too; it writes the record and the end on the Turn item (`Store::end_report`) and only then
   looks for the token of the state that waits. run-session stores the token before it reads the end, so one of the two always sees the other: keep both orders. Heartbeats go to the report's token
-  first. `creds::decide` mints for a delivered run only while `reportOpen` is set and the binding is not revoked.
+  first. `creds::decide` mints for a delivered run only while `reportOpen` is set and the binding is not revoked, and the route refuses once the Turn item holds the end of the report (issue 1541): a
+  wake-up that failed leaves the revocation to the 600 s of the wait.
 - The caller is taken from the API Gateway IAM identity (`requestContext.identity.userArn`), never
   from the body; the body's run and agent must equal the caller's `<run>.<agent>` session name.
 - Re-mint only for an unrevoked, bound agent whose `runtimeSessionId` matches, whose root goal is

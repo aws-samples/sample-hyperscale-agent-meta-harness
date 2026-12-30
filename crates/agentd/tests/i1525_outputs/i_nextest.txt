@@ -1,0 +1,7 @@
+    Finished `test` profile [unoptimized] target(s) in 0.00s
+────────────
+    Starting 2 tests across 1 binary (1 test skipped)
+        PASS [   0.004s] (1/2) o b
+        PASS [   0.004s] (2/2) o a
+────────────
+     Summary [   0.004s] 2 tests run: 2 passed, 1 skipped

@@ -16,8 +16,7 @@ use agentd::direct::report::{ReportHook, Settings};
 use agentd::direct::{Deps, TEST_REPORT_OBJECT};
 use direct_support::{Direct, Opts, PutFailure, RUN};
 use harness_protocol::direct::{
-    DirectOutcome, TestCommandSource, TestCounts, TestReport, TestReportStatus, TestStepRole,
-    s3 as keys,
+    DirectOutcome, TestCommandSource, TestReport, TestReportStatus, TestStepRole, s3 as keys,
 };
 use harness_protocol::envelope::EventType;
 use harness_protocol::runtime::{InvocationResponse, TurnOutcome};
@@ -75,23 +74,13 @@ async fn a_green_test_command_of_the_delivered_tree_is_run_in_a_clean_checkout_a
     assert_eq!(s.source, TestCommandSource::TestCommandFile);
     assert_eq!(s.command, "echo \"4 passed in 0.02s\"");
     assert_eq!(s.exit_code, Some(0));
-    assert_eq!(
-        s.counts,
-        Some(TestCounts {
-            passed: 4,
-            failed: 0,
-            skipped: 0
-        })
-    );
+    assert_eq!(s.counts, None);
     assert!(s.output_tail.contains("4 passed in 0.02s"));
     assert_eq!(
         r.summary, None,
         "the worker leaves the summary to run-session"
     );
-    assert_eq!(
-        r.summary().claim().as_deref(),
-        Some("repository tests pass in a clean checkout: 4 of 4")
-    );
+    assert_eq!(r.summary().claim().as_deref(), None);
 }
 
 /// `test-report.json` is written once (`If-None-Match: *`) like the bundle and `summary.json`: an object that was there before
@@ -308,7 +297,7 @@ async fn the_report_never_changes_the_label_the_head_or_the_turn_complete_reques
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_failing_command_is_reported_with_its_exit_code_and_counts() {
+async fn a_failing_command_is_reported_with_its_exit_code() {
     let d = Direct::start(Opts {
         scenario: "report_red",
         timeout_s: 3600,
@@ -320,14 +309,7 @@ async fn a_failing_command_is_reported_with_its_exit_code_and_counts() {
     assert_eq!(r.status, TestReportStatus::Ran);
     let s = &r.steps[0];
     assert_eq!(s.exit_code, Some(1));
-    assert_eq!(
-        s.counts,
-        Some(TestCounts {
-            passed: 3,
-            failed: 1,
-            skipped: 0
-        })
-    );
+    assert_eq!(s.counts, None);
     assert!(
         r.summary().sentence().contains("exited 1"),
         "{}",

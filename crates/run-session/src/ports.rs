@@ -316,8 +316,9 @@ pub trait Store: Send + Sync {
         mode: harness_protocol::goal::ResumeMode,
     ) -> impl Future<Output = Res<bool>> + Send;
     /// Issue 1515: moves the run to `blocked` with `events` (the reason and the status) in one write, so a run that ended otherwise meanwhile
-    /// gets no word of a blocked one. With `reason` the Run item also gets it, with the resume mode `none`, as [`Store::set_run_stop`] writes
-    /// them. `false` when the run is no longer in the status it was read in: nothing is written.
+    /// gets no word of a blocked one. The Run item gets the phase of `run` in the same write (issue 1504:
+    /// `planning` says that no engine started). With `reason` it also gets that, with the resume mode `none`, as [`Store::set_run_stop`]
+    /// writes them. `false` when the run is no longer in the status it was read in: nothing is written.
     fn block_run(
         &self,
         run: &RunItem,

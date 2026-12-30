@@ -253,6 +253,15 @@ async fn b823_a_blocked_run_gives_its_final_work_with_one_command() {
     let run = start(&fake, "Build a market terminal").await;
     save_copy(&fake, &run, FINAL, 9, true);
     set_status(&fake, &run, GoalStatus::Blocked);
+    // Issue 1504: the session that saved the copy moved the run out of the phase of its creation, as the service stores it.
+    fake.mem
+        .inner
+        .lock()
+        .unwrap()
+        .runs
+        .get_mut(&run)
+        .unwrap()
+        .phase = harness_protocol::goal::GoalPhase::Green;
     let h = home(&fake, "b823-blocked");
 
     let (code, out, err) = shell(&h, &["pull", &run, "--snapshot"]).await;

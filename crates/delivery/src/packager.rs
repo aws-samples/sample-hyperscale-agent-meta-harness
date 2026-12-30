@@ -28,6 +28,7 @@
 //! object goes up with bucket-default SSE-KMS and its SHA-256 in `x-amz-meta-sha256`; the
 //! `ART#<artifactId>` item records it; the return value is the `delivery.ready` payload.
 
+use crate::bundle::whole_bundle;
 use crate::checks::{check_head_sha, harness_ref};
 use crate::copy_differs::{CopyAnswer, CopyDiffers, HEADING};
 use crate::credential::civil;
@@ -1426,11 +1427,8 @@ impl<B: Blobs, T: Artifacts> Packager<B, T> {
             .archive_zip(repo, &r.head_sha, &format!("{top}/src/"), &src_zip)
             .await?;
         // repo.bundle: full history of the harness branch, cloning to the head.
-        self.git.symbolic_head(repo, hr.as_str()).await?;
         let bundle = work.path().join("repo.bundle");
-        self.git
-            .bundle_create(repo, &bundle, &["HEAD", hr.as_str()])
-            .await?;
+        whole_bundle(&self.git, repo, &bundle, hr.as_str(), &r.head_sha).await?;
 
         // Everything after src/, by path under the top directory.
         let mut rest: BTreeMap<String, Body> = BTreeMap::new();
@@ -1595,15 +1593,15 @@ impl<B: Blobs, T: Artifacts> Packager<B, T> {
         let key = s3::deliverable_key(&r.run_id, &r.repo, sha7);
         let (sha256, size_bytes) = sha256_file(&zip_path)?;
         let id = r.artifact_id(artifact_id(&sha256));
-        self.publish(
-            &r.run_id,
-            &id,
-            ArtifactKind::Zip,
-            &key,
-            &zip_path,
-            "application/zip",
-        )
-        .await?;
+        let zip = ArtifactItem {
+            run_id: r.run_id.clone(),
+            artifact_id: id.clone(),
+            kind: ArtifactKind::Zip,
+            s3_uri: format!("s3://{}/{key}", self.bucket),
+            sha256: sha256.clone(),
+            size_bytes,
+        };
+        self.publish(&zip, &key, &zip_path).await?;
 
         // The evidence tree alone: EVIDENCE.md, evidence/ and their manifest.
         let mut evidence = rest;
@@ -1614,16 +1612,17 @@ impl<B: Blobs, T: Artifacts> Packager<B, T> {
         let ev_top = format!("{top}-evidence");
         let ev_path = work.path().join(format!("{ev_top}.zip"));
         write_zip(&ev_path, None, &ev_top, &evidence, when)?;
-        let (ev_sha, _) = sha256_file(&ev_path)?;
-        self.publish(
-            &r.run_id,
-            &r.artifact_id(format!("evidence-{}", &ev_sha[..20])),
-            ArtifactKind::Evidence,
-            &s3::evidence_archive_key(&r.run_id, &r.repo, sha7),
-            &ev_path,
-            "application/zip",
-        )
-        .await?;
+        let (ev_sha, ev_size) = sha256_file(&ev_path)?;
+        let ev_key = s3::evidence_archive_key(&r.run_id, &r.repo, sha7);
+        let evidence_zip = ArtifactItem {
+            run_id: r.run_id.clone(),
+            artifact_id: r.artifact_id(format!("evidence-{}", &ev_sha[..20])),
+            kind: ArtifactKind::Evidence,
+            s3_uri: format!("s3://{}/{ev_key}", self.bucket),
+            sha256: ev_sha,
+            size_bytes: ev_size,
+        };
+        self.publish(&evidence_zip, &ev_key, &ev_path).await?;
 
         Ok(Packaged {
             ready: DeliveryReadyPayload {
@@ -1917,37 +1916,19 @@ impl<B: Blobs, T: Artifacts> Packager<B, T> {
         )
     }
 
-    /// Uploads `file` to `key` with its SHA-256 and records the `ART#<id>` item.
+    /// Uploads the zip `file` to `key` with its SHA-256 and records its `ART#<id>` item.
     async fn publish(
         &self,
-        run_id: &str,
-        id: &str,
-        kind: ArtifactKind,
+        item: &ArtifactItem,
         key: &str,
         file: &Path,
-        content_type: &'static str,
     ) -> Result<(), DeliveryError> {
-        let (sha256, size_bytes) = sha256_file(file)?;
-        self.blobs
-            .put_file(
-                key,
-                file,
-                &PutMeta {
-                    content_type,
-                    sha256_hex: sha256.clone(),
-                },
-            )
-            .await?;
-        self.artifacts
-            .put_artifact(&ArtifactItem {
-                run_id: run_id.to_string(),
-                artifact_id: id.to_string(),
-                kind,
-                s3_uri: format!("s3://{}/{key}", self.bucket),
-                sha256,
-                size_bytes,
-            })
-            .await
+        let meta = PutMeta {
+            content_type: "application/zip",
+            sha256_hex: item.sha256.clone(),
+        };
+        self.blobs.put_file(key, file, &meta).await?;
+        self.artifacts.put_artifact(item).await
     }
 }
 

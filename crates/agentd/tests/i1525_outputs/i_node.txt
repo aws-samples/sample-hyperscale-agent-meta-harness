@@ -1,0 +1,12 @@
+text
+✔ a (1.320299ms)
+✔ b (0.170196ms)
+﹣ c (0.110595ms) # SKIP
+ℹ tests 3
+ℹ suites 0
+ℹ pass 2
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 1
+ℹ todo 0
+ℹ duration_ms 53.06111

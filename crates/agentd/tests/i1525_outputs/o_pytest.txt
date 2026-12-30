@@ -1,0 +1,22 @@
+============================= test session starts ==============================
+platform linux -- Python 3.12.15, pytest-9.1.1, pluggy-1.6.0
+rootdir: /w/py
+collected 3 items
+
+test_o.py ..F                                                            [100%]
+
+=================================== FAILURES ===================================
+____________________________________ test_f ____________________________________
+
+    def test_f():
+        if os.environ.get("BAD"):
+>           print("text"); assert 0
+                           ^^^^^^^^
+E           assert 0
+
+test_o.py:10: AssertionError
+----------------------------- Captured stdout call -----------------------------
+text
+=========================== short test summary info ============================
+FAILED test_o.py::test_f - assert 0
+========================= 1 failed, 2 passed in 0.02s ==========================

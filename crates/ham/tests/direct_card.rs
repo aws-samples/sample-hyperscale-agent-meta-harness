@@ -149,7 +149,7 @@ async fn the_json_watch_carries_the_label_and_the_exit_code_and_no_evidence_obje
 }
 
 #[tokio::test]
-async fn every_stop_in_the_table_ends_complete_prints_its_own_label_and_exits_0() {
+async fn a_run_stored_complete_prints_the_label_of_its_stop_and_exits_0_whatever_the_label() {
     let fake = Fake::start().await;
     for outcome in DirectOutcome::ALL {
         let run = new_run(&fake, &format!("stop {}", outcome.as_str())).await;
@@ -166,6 +166,7 @@ async fn every_stop_in_the_table_ends_complete_prints_its_own_label_and_exits_0(
         .await
         .unwrap();
         let text = String::from_utf8(out).unwrap();
+        // Issue 1504: what the service stored decides, never the label.
         assert_eq!(exit_of(&done.view), 0, "{outcome:?}");
         assert!(
             text.lines()

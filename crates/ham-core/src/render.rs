@@ -137,10 +137,17 @@ fn status_str(s: Option<GoalStatus>) -> String {
         .unwrap_or_else(|| "unknown".into())
 }
 
-fn phase_str(p: Option<GoalPhase>) -> String {
-    p.and_then(|p| serde_json::to_value(p).ok())
-        .and_then(|v| v.as_str().map(str::to_string))
-        .unwrap_or_else(|| "-".into())
+/// Issue 1504: whether the service stored the run as one whose engine never started: `blocked` in the phase of its creation. The service
+/// alone decides it; no label and no reason is read.
+pub fn did_not_start(status: Option<GoalStatus>, phase: Option<GoalPhase>) -> bool {
+    (status, phase) == (Some(GoalStatus::Blocked), Some(GoalPhase::Planning))
+}
+
+fn phase_str(status: Option<GoalStatus>, phase: Option<GoalPhase>) -> &'static str {
+    if did_not_start(status, phase) {
+        return "did not start";
+    }
+    phase.map_or("-", phase_word)
 }
 
 /// The words of a phase as the service stores them.
@@ -159,16 +166,17 @@ fn phase_word(p: GoalPhase) -> &'static str {
 
 /// The phase of a run as the screens of the terminal app write it, or `None` when the run is over.
 ///
-/// The service sets a run's phase three times (planning, green, delivering) and moves the status to `complete` or `blocked` without
-/// touching it, so a run that finished keeps the last phase it reached: every finished run said `delivering`. The phase says something
+/// The service sets a run's phase three times (planning, green, delivering) and moves the status to `complete` without touching it, so a
+/// run that finished keeps the last phase it reached: every finished run said `delivering`. The phase says something
 /// while a run goes on, and for a blocked run or a run held by a limit it says where the run stopped. A `complete` or `cleared` run shows
-/// none. A phase that is not known reads `-`, and a status that is not known leaves the phase as it is. The record the service stored,
-/// `ham runs` and the JSON of the API keep the phase as stored; only the run screens ask this.
+/// none. A phase that is not known reads `-`, and a status that is not known leaves the phase as it is. A run
+/// whose engine never started reads `did not start` ([`did_not_start`]). The record the service stored and the JSON of the API keep the
+/// phase as stored.
 pub fn phase_shown(status: Option<GoalStatus>, phase: Option<GoalPhase>) -> Option<&'static str> {
     if matches!(status, Some(GoalStatus::Complete | GoalStatus::Cleared)) {
         return None;
     }
-    Some(phase.map_or("-", phase_word))
+    Some(phase_str(status, phase))
 }
 
 /// The phase of a run as the command-line surfaces write it (`ham runs`, `ham watch`, the card the command prints): the stored
@@ -176,15 +184,16 @@ pub fn phase_shown(status: Option<GoalStatus>, phase: Option<GoalPhase>) -> Opti
 /// `delivering` reads `delivered`. The service writes `delivering` once, before it
 /// packages the work, and moves the status to one of those three without writing a phase again, so the stored word kept saying a delivery
 /// was going on hours after the zip was in the bucket, and a stalled run whose pull request was open read as a run stuck in its delivery.
-/// Every other pair is written as stored (a `blocked` run still says where it stopped, an `active` run that delivers says `delivering`),
-/// and the JSON of the API keeps the stored value. The `--json` views of `ham watch` and of `ham runs` are built by the client and write the word their
+/// A run whose engine never started reads `did not start` ([`did_not_start`], issue 1504). Every other pair is written as stored (a `blocked`
+/// run still says where it stopped, an `active` run that delivers says `delivering`), and the JSON of the API keeps the stored value. The
+/// `--json` views of `ham watch` and of `ham runs` are built by the client and write the word their
 /// lines write.
 pub fn phase_listed(status: Option<GoalStatus>, phase: Option<GoalPhase>) -> String {
     match (status, phase) {
         (Some(status), Some(GoalPhase::Delivering)) if status.is_delivered() => {
             "delivered".to_string()
         }
-        _ => phase_str(phase),
+        _ => phase_str(status, phase).to_string(),
     }
 }
 
@@ -196,7 +205,7 @@ pub const PROVIDER_STOP_CODE: &str = "provider_error";
 pub const PROVIDER_STOP_LISTED: &str = "provider stopped it; work so far saved";
 
 /// Issue 1151: the words of the same run in the terminal app's phase column and on its run screen: `stalled (by provider)`. They fit the
-/// 12 columns of the Runs table's phase cell, which cuts a longer word.
+/// 13 columns of the Runs table's phase cell, which cuts a longer word.
 pub const PROVIDER_STOP_SHOWN: &str = "by provider";
 
 /// Issue 1151: whether a run is one the model provider stopped before its engine finished: `stalled`, with the reason code
@@ -215,7 +224,7 @@ pub const NO_END_RECORD_LISTED: &str =
     "no end record; work so far in the zip and ham pull --snapshot";
 
 /// Issue 1286: the word of the same run in the terminal app's phase column and on its run screen: `stalled (no record)`, within the
-/// 12 columns of the Runs table's phase cell.
+/// 13 columns of the Runs table's phase cell.
 pub const NO_END_RECORD_SHOWN: &str = "no record";
 
 /// Whether a run is `stalled` with the reason code `code` (`statusReason` is `code: sentence`, or the code alone).

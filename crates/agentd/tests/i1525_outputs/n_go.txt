@@ -1,0 +1,9 @@
+=== RUN   TestI1
+--- PASS: TestI1 (0.00s)
+=== RUN   TestI2
+--- PASS: TestI2 (0.00s)
+=== RUN   TestI3
+--- PASS: TestI3 (0.00s)
+PASS
+PASS
+ok  	example.com/own	0.003s

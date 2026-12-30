@@ -490,7 +490,7 @@ impl App {
         }
         for (shown, width, label) in [
             (plan.target, runs_table::TARGET, "TARGET"),
-            (plan.phase, runs_table::PHASE, "PHASE"),
+            (plan.phase, runs_table::PHASE_CELL, "PHASE"),
             (plan.created, runs_table::CREATED, "CREATED"),
         ] {
             if shown {
@@ -3001,13 +3001,10 @@ fn runs_note(
             note.push_str(&format!(" · session {n}"));
         }
     }
-    // Issue 1107: why the selected blocked run is blocked, when the service stored it (`blocked: <reason>`); a blocked run of an older
-    // stage has no reason and its note is what it was.
-    if let Some(r) = runs.get(selected)
-        && r.status == harness_protocol::goal::GoalStatus::Blocked
-        && let Some(reason) = r.status_reason.as_deref()
-    {
-        let sentence = reason.split_once(": ").map_or(reason, |(_, t)| t);
+    // Issue 1107: why the selected blocked run is blocked (`blocked: <reason>`); a blocked run of an older stage has no reason and its
+    // note is what it was.
+    if let Some(reason) = runs.get(selected).and_then(ham_core::held::blocked_reason) {
+        let sentence = reason.split_once(": ").map_or(&*reason, |(_, t)| t);
         note.push_str(&format!(" · blocked: {}", s(sentence)));
     }
     note

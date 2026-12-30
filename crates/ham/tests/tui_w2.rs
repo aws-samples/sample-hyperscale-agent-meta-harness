@@ -1082,6 +1082,15 @@ fn blocked_events() -> Vec<Envelope> {
             0,
             json!({"reason": "the session ended before any work was saved"}),
         ),
+        // The service writes both words in one write.
+        env(
+            4,
+            EventType::GoalStatus,
+            None,
+            None,
+            0,
+            json!({"status": "blocked", "phase": "delivering"}),
+        ),
     ]
 }
 

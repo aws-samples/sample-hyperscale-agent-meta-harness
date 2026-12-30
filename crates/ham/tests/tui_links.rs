@@ -458,13 +458,7 @@ fn the_answers_to_o_reach_the_notice_line_and_the_fresh_expiry_reaches_the_card(
 fn d_downloads_the_zip_again_through_the_pull_path_and_keeps_the_card() {
     let mut app = delivered(false, None);
     let effects = press(&mut app, 'd');
-    assert_eq!(
-        effects,
-        vec![Effect::Download {
-            run_id: RUN.into(),
-            artifact_id: ARTIFACT.into(),
-        }]
-    );
+    assert_eq!(effects, vec![Effect::Download { run_id: RUN.into() }]);
     let text = screen_text(&app, 100, 30);
     assert!(text.contains("Zip       downloading"), "{text}");
     assert!(
@@ -536,10 +530,7 @@ fn a_failed_download_after_d_keeps_the_earlier_zip_on_the_card_and_says_why() {
     assert!(text.contains("d try again"), "{text}");
     assert_eq!(
         press(&mut app, 'd'),
-        vec![Effect::Download {
-            run_id: RUN.into(),
-            artifact_id: ARTIFACT.into(),
-        }]
+        vec![Effect::Download { run_id: RUN.into() }]
     );
     assert!(screen_text(&app, 100, 30).contains("downloading the zip"));
 }
@@ -772,7 +763,6 @@ async fn d_downloads_with_the_pull_checks_and_replaces_a_lapsed_link() {
         &dir,
         Effect::Download {
             run_id: run.clone(),
-            artifact_id: artifact.clone(),
         },
     )
     .await;
@@ -797,7 +787,6 @@ async fn d_downloads_with_the_pull_checks_and_replaces_a_lapsed_link() {
         &dir,
         Effect::Download {
             run_id: run.clone(),
-            artifact_id: artifact.clone(),
         },
     )
     .await;

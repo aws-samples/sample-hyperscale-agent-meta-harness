@@ -648,6 +648,33 @@ impl Git {
         self.run(repo, None, &args).await.map(|_| ())
     }
 
+    /// Issue 1527: packs everything `head` holds into `<prefix>-<sum>.pack` with its index `<prefix>-<sum>.idx`; answers `<sum>`.
+    pub async fn pack(
+        &self,
+        repo: &Path,
+        head: &str,
+        prefix: &Path,
+    ) -> Result<String, DeliveryError> {
+        let prefix = prefix.display().to_string();
+        let args = [
+            "pack-objects",
+            "-q",
+            "--revs",
+            "--delta-base-offset",
+            &prefix,
+        ];
+        let out = self
+            .output_with_input(repo, &args, format!("{head}\n").into_bytes())
+            .await?;
+        if !out.status.success() {
+            return Err(DeliveryError::unavailable(format!(
+                "git pack-objects: {}",
+                tail(&out.stderr)
+            )));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    }
+
     /// `git bundle verify`; the error carries git's reason.
     pub async fn bundle_verify(&self, repo: &Path, bundle: &Path) -> Result<(), DeliveryError> {
         let b = bundle.display().to_string();
@@ -1075,7 +1102,8 @@ impl Git {
         Ok(())
     }
 
-    /// `git archive --format=zip --prefix=<prefix>` of `rev` into `out`.
+    /// `git archive --format=zip --prefix=<prefix>` of `rev` into `out`, at the fastest deflate level (issue 1527: half the seconds of the
+    /// default level; `src/` of this repository takes 39 MB in place of 33).
     pub async fn archive_zip(
         &self,
         repo: &Path,
@@ -1085,9 +1113,8 @@ impl Git {
     ) -> Result<(), DeliveryError> {
         let prefix = format!("--prefix={prefix}");
         let out = format!("--output={}", out.display());
-        self.run(repo, None, &["archive", "--format=zip", &prefix, &out, rev])
-            .await
-            .map(|_| ())
+        let args = ["archive", "--format=zip", "-1", &prefix, &out, rev];
+        self.run(repo, None, &args).await.map(|_| ())
     }
 
     /// Whether `sha` is a parentless commit of the empty tree with exactly this message.

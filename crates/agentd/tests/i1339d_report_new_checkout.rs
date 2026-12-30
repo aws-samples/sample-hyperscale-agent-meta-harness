@@ -69,7 +69,10 @@ async fn i1339d_a_command_the_end_of_a_session_stopped_runs_first_and_says_so() 
     assert_eq!(complete.report_owed, None, "{complete:?}");
     let r = report_t(&d, 2);
     not_run_with(&r.steps[0], "finished in session 1");
-    assert_eq!(r.steps[1].counts.unwrap().passed, 4, "{r:?}");
+    assert!(
+        r.steps[1].output_tail.contains(&format!("{} passed", 4)),
+        "{r:?}"
+    );
     let line = "RUN AGAIN: stopped after 70 s when session 1 ended; it ran again from its start in session 2, whose checkout is a new one";
     assert!(r.steps[1].output_tail.contains(line), "{r:?}");
     assert!(!r.steps[2].output_tail.contains("RUN AGAIN"), "{r:?}");

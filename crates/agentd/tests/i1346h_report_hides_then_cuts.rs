@@ -155,7 +155,7 @@ fn i1346h_a_value_that_reaches_over_the_words_leaves_the_words() {
     let frame = format!("-----BEGIN {} KEY-----", "PRIVATE");
     let value = named_value(40);
     scan.feed(format!("cp: {frame} {value} No space left on device\n").as_bytes());
-    let line = scan.finish("make test").out_of_disk.unwrap();
+    let line = scan.finish().out_of_disk.unwrap();
     holds_no_part(&line, &value);
     assert_eq!(line, "No space left on device");
 }
@@ -182,7 +182,7 @@ fn i1346h_no_part_of_a_value_stays_in_the_runtime_lines() {
             let mut scan = OutputScan::new(4096);
             let line = format!("docker daemon {} {hidden} said no\n", "-".repeat(pad));
             scan.feed(line.as_bytes());
-            let scanned = scan.finish_hiding("make test", &secrets);
+            let scanned = scan.finish_hiding(&secrets);
             assert_eq!(scanned.runtime_lines.len(), 1);
             assert!(scanned.runtime_lines[0].len() <= 300);
             // As `add_runtime_block` writes it.

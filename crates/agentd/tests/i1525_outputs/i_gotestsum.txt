@@ -1,0 +1,9 @@
+✓  . (cached)
+✓  in (cached)
+∅  p2
+
+=== Skipped
+=== SKIP: . TestC (0.00s)
+    o_test.go:5:
+
+DONE 5 tests, 1 skipped in 0.000s

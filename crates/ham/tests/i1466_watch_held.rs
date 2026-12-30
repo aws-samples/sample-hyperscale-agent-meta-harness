@@ -786,7 +786,7 @@ async fn i1466_not_held_is_unchanged() {
         (
             "blocked",
             json!({"startWhen": {"afterRun": BEFORE}}),
-            format!("blocked (planning) \u{b7} did not start (waited for run {BEFORE})"),
+            format!("blocked (did not start) \u{b7} did not start (waited for run {BEFORE})"),
         ),
     ] {
         let line = ham::cli::runs_line(&row(status, extra.clone()));
@@ -799,11 +799,13 @@ async fn i1466_not_held_is_unchanged() {
             None,
         ));
         let mut want = serde_json::to_value(row(status, extra)).unwrap();
-        want["phase"] = json!(if status == "active" {
-            "held"
-        } else {
-            "planning"
-        });
+        want["phase"] = json!("held");
+        // Issue 1504: a run that did not start says so, with what it waited for as its reason.
+        if status == "blocked" {
+            want["phase"] = json!("did not start");
+            want["statusReason"] =
+                json!(format!("blocked: did not start (waited for run {BEFORE})"));
+        }
         assert_eq!(v, want);
     }
 }
@@ -811,7 +813,7 @@ async fn i1466_not_held_is_unchanged() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn i1466_ended_runs_show_no_hold() {
     let fake = Fake::start().await;
-    for status in ["blocked", "cleared"] {
+    for (status, phase) in [("blocked", "did not start"), ("cleared", "planning")] {
         let run = held(&fake, &format!("Never start {status}"), after(BEFORE), None).await;
         {
             let mut g = fake.mem.inner.lock().unwrap();
@@ -825,11 +827,11 @@ async fn i1466_ended_runs_show_no_hold() {
         let lines = once_text(&fake, &run).await;
         assert_eq!(
             lines,
-            [format!("run {run} {status} (planning) agents 0")],
+            [format!("run {run} {status} ({phase}) agents 0")],
             "{lines:?}"
         );
         let v = once_json(&fake, &run).await;
-        assert_eq!(v["phase"], "planning", "{v}");
+        assert_eq!(v["phase"], phase, "{v}");
         assert_eq!(v["status"], status, "{v}");
         assert!(v.get("held").is_none(), "{v}");
         assert!(v.get("startWhen").is_none(), "{v}");

@@ -1,5 +1,5 @@
 //! The phase of a run on the screens of the terminal app. The service writes a run's `phase` three times (planning, green, delivering) and
-//! moves the status to `complete` or `blocked` without changing it, so a finished run keeps the last phase it reached: all 769 finished runs of
+//! moves the status to `complete` without changing it, so a finished run keeps the last phase it reached: all 769 finished runs of
 //! a live account said `delivering`. A phase means something while a run is going, and for a blocked run it says where it stopped; a run
 //! that is `complete` or `cleared` shows none. The Runs list draws a dash in the PHASE column, its note line under the table leaves the phase
 //! out, and the run screen's status block and delivery card name the status alone. The record the service stored, `ham runs` and the JSON of

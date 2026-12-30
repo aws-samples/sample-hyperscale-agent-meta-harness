@@ -407,7 +407,7 @@ async fn b834_the_owners_run_reads_six_of_six() {
     );
     assert_eq!(
         r.summary().sentence(),
-        "repository tests pass in a clean checkout: 6 of 6."
+        "All 3 test commands exited 0 in a clean checkout; the runner's test counts could not be read."
     );
 }
 
@@ -451,7 +451,7 @@ async fn b834_a_path_the_clean_checkout_lacks_is_said_in_plain_words_and_is_no_f
     assert_eq!(s.claim(), None);
     assert_eq!(
         s.sentence(),
-        "The test commands that ran exited 0 in a clean checkout; the runner reported 6 passed, 0 failed. `pytest -q tests/integration` could not run as written: the clean checkout has no file or directory `tests/integration`."
+        "The test commands that ran exited 0 in a clean checkout; the runner's test counts could not be read. `pytest -q tests/integration` could not run as written: the clean checkout has no file or directory `tests/integration`."
     );
 }
 

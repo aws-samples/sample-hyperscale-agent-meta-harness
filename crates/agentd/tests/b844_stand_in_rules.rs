@@ -228,15 +228,11 @@ async fn b844_pytest_settings_do_not_bring_a_python_step_to_a_tree_whose_package
             "{label}: {r:?}"
         );
         let s = r.summary();
-        assert_eq!(
-            s.claim().as_deref(),
-            Some("repository tests pass in a clean checkout: 3 of 3"),
-            "{label}"
-        );
+        assert_eq!((s.claim(), s.all_exit_zero), (None, true), "{label}");
         assert_eq!(
             s.details,
             [
-                "`node --test`: exit 0, 3 passed, 0 failed.".to_string(),
+                "`node --test`: exit 0, counts not read.".to_string(),
                 format!(
                     "`python3 -m pytest tests/test_api.py -q` of the lifecycle log was left out: it {ONE_PART}, and {named} names packages that the report does not install."
                 ),
@@ -329,16 +325,13 @@ async fn b844_a_test_file_in_a_folder_below_tests_still_gets_the_python_suite_a_
     )
     .await;
     let s = r.summary();
-    assert_eq!(
-        s.claim().as_deref(),
-        Some("repository tests pass in a clean checkout: 9 of 9")
-    );
+    assert_eq!((s.claim(), s.all_exit_zero), (None, true));
     assert_eq!(
         s.details,
         [
-            "`node --test`: exit 0, 3 passed, 0 failed.".to_string(),
+            "`node --test`: exit 0, counts not read.".to_string(),
             format!(
-                "`python3 -m pytest -q`: exit 0, 6 passed, 0 failed; it ran in place of `python3 -m pytest tests/unit/test_textstats.py -q` of the lifecycle log, which {ONE_PART}."
+                "`python3 -m pytest -q`: exit 0, counts not read; it ran in place of `python3 -m pytest tests/unit/test_textstats.py -q` of the lifecycle log, which {ONE_PART}."
             ),
         ]
     );
@@ -364,14 +357,11 @@ async fn b844_a_python_project_whose_test_file_sits_beside_the_code_gets_a_repor
     assert_eq!(lines(&root), ["test detected python3 -m pytest -q"]);
     let r = report_with(&root, &bin(&[("python3", PYTHON_SIX)])).await;
     let s = r.summary();
-    assert_eq!(
-        s.claim().as_deref(),
-        Some("repository tests pass in a clean checkout: 6 of 6")
-    );
+    assert_eq!((s.claim(), s.all_exit_zero), (None, true));
     assert_eq!(
         s.details,
         [format!(
-            "`python3 -m pytest -q`: exit 0, 6 passed, 0 failed; it ran in place of `python3 -m pytest src/textstats/test_textstats.py -q` of the lifecycle log, which {ONE_PART}."
+            "`python3 -m pytest -q`: exit 0, counts not read; it ran in place of `python3 -m pytest src/textstats/test_textstats.py -q` of the lifecycle log, which {ONE_PART}."
         )]
     );
 }
@@ -484,7 +474,7 @@ async fn b844_the_tests_line_says_what_the_plan_did_with_the_logged_commands() {
     );
     assert_eq!(
         report_with(&chosen, &programs).await.summary().sentence(),
-        "repository tests pass in a clean checkout: 9 of 9. The report chose a whole-suite command in place of 1 command of the lifecycle log that names part of a suite; details are in EVIDENCE.md."
+        "Both test commands exited 0 in a clean checkout; the runner's test counts could not be read. The report chose a whole-suite command in place of 1 command of the lifecycle log that names part of a suite; details are in EVIDENCE.md."
     );
     // The report left the logged command out: a file it does not install names the packages of the tree.
     let left_out = tree(
@@ -497,13 +487,10 @@ async fn b844_the_tests_line_says_what_the_plan_did_with_the_logged_commands() {
         ],
     );
     let s = report_with(&left_out, &programs).await.summary();
-    assert_eq!(
-        s.claim().as_deref(),
-        Some("repository tests pass in a clean checkout: 3 of 3")
-    );
+    assert_eq!((s.claim(), s.all_exit_zero), (None, true));
     assert_eq!(
         s.sentence(),
-        "repository tests pass in a clean checkout: 3 of 3. The report left out 1 command of the lifecycle log that names part of a suite; details are in EVIDENCE.md."
+        "`node --test` exited 0 in a clean checkout; the runner's test counts could not be read. The report left out 1 command of the lifecycle log that names part of a suite; details are in EVIDENCE.md."
     );
 }
 
@@ -540,14 +527,11 @@ async fn b844_a_discovery_that_does_not_reach_the_logged_file_is_not_added_in_it
     )
     .await
     .summary();
-    assert_eq!(
-        s.claim().as_deref(),
-        Some("repository tests pass in a clean checkout: 3 of 3")
-    );
+    assert_eq!((s.claim(), s.all_exit_zero), (None, true));
     assert_eq!(
         s.details,
         [
-            "`node --test`: exit 0, 3 passed, 0 failed.".to_string(),
+            "`node --test`: exit 0, counts not read.".to_string(),
             format!(
                 "`python3 -m unittest lib/test_new.py` of the lifecycle log was left out: it {ONE_PART}, and {NOT_REACHED}."
             ),
@@ -563,7 +547,7 @@ async fn b844_a_discovery_stands_in_place_of_the_logged_files_it_reaches_only() 
     ];
     let programs = bin(&[("node", NODE_THREE), ("python3", UNITTEST_TWO)]);
     let in_place = format!(
-        "`python3 -m unittest discover -s tests -v`: exit 0, 2 passed, 0 failed; it ran in place of `python3 -m unittest tests/test_old.py` of the lifecycle log, which {ONE_PART}."
+        "`python3 -m unittest discover -s tests -v`: exit 0, counts not read; it ran in place of `python3 -m unittest tests/test_old.py` of the lifecycle log, which {ONE_PART}."
     );
     let left_out = format!(
         "`python3 -m unittest lib/test_new.py` of the lifecycle log was left out: it {ONE_PART}, and {NOT_REACHED}."
@@ -591,7 +575,7 @@ async fn b844_a_discovery_stands_in_place_of_the_logged_files_it_reaches_only() 
     assert_eq!(
         report_with(&root, &programs).await.summary().details,
         [
-            "`node --test`: exit 0, 3 passed, 0 failed.".to_string(),
+            "`node --test`: exit 0, counts not read.".to_string(),
             left_out.clone(),
             in_place.clone(),
         ]
@@ -652,9 +636,9 @@ async fn b844_pytest_stands_in_place_of_the_logged_files_it_collects_only() {
             .summary()
             .details,
         [
-            "`go test -v ./...`: exit 0, 2 passed, 0 failed.",
+            "`go test -v ./...`: exit 0, counts not read.",
             "`pytest tests/test_gone.py` and 1 more of the lifecycle log were left out: they name test files, tests or filters, and the report found no command for the whole suite that runs the files they name.",
-            "`python3 -m pytest -q`: exit 0, 6 passed, 0 failed; it ran in place of `pytest tests/test_a.py` of the lifecycle log, which names a test file, a test or a filter.",
+            "`python3 -m pytest -q`: exit 0, counts not read; it ran in place of `pytest tests/test_a.py` of the lifecycle log, which names a test file, a test or a filter.",
         ]
     );
     // Without the setting pytest collects both files that are there, and a name filter is a part of whatever it collects.
@@ -681,8 +665,8 @@ async fn b844_pytest_stands_in_place_of_the_logged_files_it_collects_only() {
             .summary()
             .details,
         [
-            "`go test -v ./...`: exit 0, 2 passed, 0 failed.",
-            "`python3 -m pytest -q`: exit 0, 6 passed, 0 failed; it ran in place of `pytest -k parse` and 2 more of the lifecycle log, which name test files, tests or filters.",
+            "`go test -v ./...`: exit 0, counts not read.",
+            "`python3 -m pytest -q`: exit 0, counts not read; it ran in place of `pytest -k parse` and 2 more of the lifecycle log, which name test files, tests or filters.",
         ]
     );
 }
@@ -869,7 +853,7 @@ async fn b844_python_rows_in_more_than_one_project_folder_get_no_step_at_the_roo
     assert_eq!(
         s.details,
         [
-            "`node --test`: exit 0, 3 passed, 0 failed.",
+            "`node --test`: exit 0, counts not read.",
             "`cd worker && python3 -m pytest tests/test_models.py -q` and 1 more of the lifecycle log were left out: they name test files, tests or filters, and the log runs these tests in more than one project folder, so the report added no command at the root.",
         ]
     );
@@ -926,7 +910,7 @@ async fn b844_a_left_out_command_that_the_log_recorded_as_failed_says_so() {
     assert_eq!(
         r.summary().details,
         [
-            "`go test -v ./...`: exit 0, 2 passed, 0 failed.".to_string(),
+            "`go test -v ./...`: exit 0, counts not read.".to_string(),
             format!(
                 "`npx jest src/a.test.ts` of the lifecycle log was left out: it {ONE_PART}, and the report found no command for the whole suite; the log recorded exit 1, 2 failed for it."
             ),
@@ -1050,12 +1034,12 @@ async fn b844_a_step_the_report_added_that_is_stopped_at_its_limit_leaves_the_re
     assert_eq!(s.claim(), None);
     assert_eq!(
         s.sentence(),
-        "The test commands that ran exited 0 in a clean checkout; the runner reported 2 passed, 0 failed. `python3 -m pytest -q` was stopped at its time limit of 2 s. The report chose a whole-suite command in place of 1 command of the lifecycle log that names part of a suite; details are in EVIDENCE.md."
+        "The test commands that ran exited 0 in a clean checkout; the runner's test counts could not be read. `python3 -m pytest -q` was stopped at its time limit of 2 s. The report chose a whole-suite command in place of 1 command of the lifecycle log that names part of a suite; details are in EVIDENCE.md."
     );
     assert_eq!(
         s.details,
         [
-            "`go test -v ./...`: exit 0, 2 passed, 0 failed.".to_string(),
+            "`go test -v ./...`: exit 0, counts not read.".to_string(),
             format!(
                 "`python3 -m pytest -q`: not run (stopped at its time limit of 2 s); it stands in place of `python3 -m pytest tests/test_a.py -q` of the lifecycle log, which {ONE_PART}."
             ),
@@ -1164,9 +1148,9 @@ async fn b844_a_cargo_test_that_stands_in_place_of_a_logged_command_says_why_it_
     assert_eq!(
         s.details,
         [
-            "`node --test`: exit 0, 3 passed, 0 failed.".to_string(),
+            "`node --test`: exit 0, counts not read.".to_string(),
             format!(
-                "`cargo test`: exit 0, 3 passed, 0 failed; it ran in place of `cargo test --test smoke` of the lifecycle log, which {ONE_PART}."
+                "`cargo test`: exit 0, counts not read; it ran in place of `cargo test --test smoke` of the lifecycle log, which {ONE_PART}."
             ),
         ]
     );

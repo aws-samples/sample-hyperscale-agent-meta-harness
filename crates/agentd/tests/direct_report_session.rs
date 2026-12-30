@@ -19,7 +19,7 @@ use agentd::direct::{
 use agentd::packages::PackagesIndex;
 use direct_support::{Direct, Opts, RUN};
 use harness_protocol::direct::{
-    DirectOutcome, DirectPackages, TestCounts, TestReport, TestReportStatus, s3 as keys,
+    DirectOutcome, DirectPackages, TestReport, TestReportStatus, s3 as keys,
 };
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -146,17 +146,10 @@ async fn a_step_that_needs_the_maven_settings_of_the_session_finds_them() {
     assert_eq!(r.status, TestReportStatus::Ran, "{r:?}");
     let s = &r.steps[0];
     assert_eq!(s.exit_code, Some(0), "{}", s.output_tail);
+    assert_eq!(s.counts, None);
     assert_eq!(
-        s.counts,
-        Some(TestCounts {
-            passed: 3,
-            failed: 0,
-            skipped: 0
-        })
-    );
-    assert_eq!(
-        r.summary().claim().as_deref(),
-        Some("repository tests pass in a clean checkout: 3 of 3")
+        (r.summary().claim(), r.summary().all_exit_zero),
+        (None, true)
     );
 }
 
@@ -168,14 +161,7 @@ async fn a_step_that_needs_the_cargo_config_of_the_session_finds_the_proxys() {
     assert_eq!(r.status, TestReportStatus::Ran, "{r:?}");
     let s = &r.steps[0];
     assert_eq!(s.exit_code, Some(0), "{}", s.output_tail);
-    assert_eq!(
-        s.counts,
-        Some(TestCounts {
-            passed: 2,
-            failed: 0,
-            skipped: 0
-        })
-    );
+    assert_eq!(s.counts, None);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -185,14 +171,7 @@ async fn a_step_that_needs_the_container_variables_of_the_session_finds_them() {
     assert_eq!(r.status, TestReportStatus::Ran, "{r:?}");
     let s = &r.steps[0];
     assert_eq!(s.exit_code, Some(0), "{}", s.output_tail);
-    assert_eq!(
-        s.counts,
-        Some(TestCounts {
-            passed: 5,
-            failed: 0,
-            skipped: 0
-        })
-    );
+    assert_eq!(s.counts, None);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -201,7 +180,7 @@ async fn a_step_that_needs_neither_passes_with_or_without_a_runtime() {
         let d = run_session("report_green", up).await;
         let r = report_of(&d);
         assert_eq!(r.steps[0].exit_code, Some(0), "up={up}: {r:?}");
-        assert!(r.summary().claim().is_some(), "up={up}");
+        assert!(r.summary().all_exit_zero, "up={up}");
     }
 }
 

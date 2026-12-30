@@ -26,7 +26,12 @@ const KEEP_IMAGES = JSON.stringify({
 /** Lambda's maximum timeout and ephemeral storage: a bundle, its unpacked copy and the zip fit. */
 const TIMEOUT_S = DELIVERY_TIMEOUT_S;
 const EPHEMERAL_MB = 10_240;
-const MEMORY_MB: Record<DeliveryFunction, number> = { "repo-gateway": 1024, "bundle-validator": 2048, packager: 2048 };
+/**
+ * Issue 1527 (Lambda gives one processor per 1,769 MB). repo-gateway and bundle-validator wait for git's index of a whole history, which runs on every processor it
+ * gets: 3,008 MB is the most that an account with the reduced Lambda memory quota takes. The packager works in one thread, so more buys no second, and it holds each
+ * file of src/ in memory, so less could fail a run that passes.
+ */
+const MEMORY_MB: Record<DeliveryFunction, number> = { "repo-gateway": 3008, "bundle-validator": 3008, packager: 2048 };
 
 /** repo-gateway -> RepoGateway: the logical id stem of each function's resources. */
 const pascal = (n: string) => n.split("-").map((s) => s[0].toUpperCase() + s.slice(1)).join("");
@@ -134,7 +139,8 @@ export class DeliveryStack extends Stack {
       Resource: security.dataKeyArn, Condition: { StringEquals: { "kms:ViaService": via.map((s) => `${s}.${region}.amazonaws.com`) } },
     });
     const noCodeCommit: Statement = { Sid: "NoCodeCommit", Effect: "Deny", Action: "codecommit:*", Resource: "*" };
-    const verifiedBundle = `${bucket}/runs/*/deliverable/verified.bundle`;
+    // Issue 1527: and the index of its pack, verified.bundle.<SHA-256 of the bundle>.idx. Only bundle-validator writes the two.
+    const verifiedBundle = `${bucket}/runs/*/deliverable/verified.bundle*`;
 
     // Grants and item 3 denies; D2 item 6 main Deny.
     const gateway: Statement[] = [

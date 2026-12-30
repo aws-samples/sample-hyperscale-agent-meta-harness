@@ -7,20 +7,14 @@
 //! `pyproject.toml` has an extra named `test`, `tests` or `testing` gets the report's virtual environment with the packages of
 //! `[project] dependencies` and of that extra, and the logged commands run in it, the written command as the fallback.
 //!
-//! pytest's stop under `-x` (maxfail 1) on a module that cannot be imported prints no `Interrupted:` line: it prints the module's
-//! `ERROR <path>` line, a `stopping after 1 failures` border and a summary of errors only. Such an output gives no pytest counts now,
-//! like the stop without `-x`; the `ERROR` line of a test (`<path>::<test>`) keeps its counts.
-//!
-//! The plan tests start no process. The outputs are those of real runs of pytest 9.1.1 (the folder of the test module in the
-//! `ImportError` line is written `/w`).
+//! The tests start no process.
 #![allow(clippy::unwrap_used)]
 
 #[allow(unused_imports)]
 use crate::common;
 
-use agentd::direct::report::parse::{OutputScan, count_in};
 use agentd::direct::report::plan::{Install, Plan, PlannedStep, plan};
-use harness_protocol::direct::{TestCommandSource, TestCounts, TestStepRole};
+use harness_protocol::direct::{TestCommandSource, TestStepRole};
 use std::path::{Path, PathBuf};
 
 const VENV: &str =
@@ -97,17 +91,6 @@ const AS_WRITTEN: [&str; 2] = [
     "test log python3 -m pytest -q -x",
     "test log python3 -m pytest -q",
 ];
-
-fn pytest(passed: u32, failed: u32) -> Option<(&'static str, TestCounts)> {
-    Some((
-        "pytest",
-        TestCounts {
-            passed,
-            failed,
-            skipped: 0,
-        },
-    ))
-}
 
 // ---- the install of the test extra ---------------------------------------------------------------------------------------------------
 
@@ -270,137 +253,4 @@ fn i1250_a_tree_with_a_requirements_txt_keeps_the_install_of_that_file() {
             "test log .ham-venv/bin/python -m pytest -q".to_string(),
         ]
     );
-}
-
-// ---- a pytest stop during collection under -x ------------------------------------------------------------------------------------------
-
-/// The output of `python3 -m pytest -q -x` (pytest 9.1.1, exit 1) for two test modules that import a module the checkout does not have,
-/// as printed (the folder of the module in the `ImportError` line is written `/w`).
-const MAXFAIL_COLLECTION_STOP: &str = r#"
-==================================== ERRORS ====================================
-________________ ERROR collecting tests/exact/test_enclosure.py ________________
-ImportError while importing test module '/w/tests/exact/test_enclosure.py'.
-Hint: make sure your test modules/packages have valid Python names.
-Traceback:
-/usr/lib64/python3.12/importlib/__init__.py:90: in import_module
-    return _bootstrap._gcd_import(name[level:], package, level)
-           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-tests/exact/test_enclosure.py:1: in <module>
-    import mpmath
-E   ModuleNotFoundError: No module named 'mpmath'
-=========================== short test summary info ============================
-ERROR tests/exact/test_enclosure.py
-!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!
-1 error in 0.02s
-"#;
-
-/// The output of `python3 -m pytest -q -x` (pytest 9.1.1, exit 1) for a test whose fixture failed: an error of a test that ran.
-const MAXFAIL_SETUP_ERROR: &str = r#"E
-==================================== ERRORS ====================================
-___________________________ ERROR at setup of test_a ___________________________
-
-    @pytest.fixture
-    def db():
->       raise RuntimeError("no database")
-E       RuntimeError: no database
-
-tests/test_setup.py:5: RuntimeError
-=========================== short test summary info ============================
-ERROR tests/test_setup.py::test_a - RuntimeError: no database
-!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!
-1 error in 0.01s
-"#;
-
-#[test]
-fn i1250_a_stop_during_collection_under_maxfail_gives_no_pytest_counts() {
-    let command = "python3 -m pytest -q -x";
-    assert_eq!(count_in(command, MAXFAIL_COLLECTION_STOP), None);
-    let mut scan = OutputScan::new(4096);
-    for chunk in MAXFAIL_COLLECTION_STOP.as_bytes().chunks(7) {
-        scan.feed(chunk);
-    }
-    let out = scan.finish(command);
-    assert_eq!(out.counts, None);
-    assert!(
-        out.tail.contains("ERROR tests/exact/test_enclosure.py\n"),
-        "{}",
-        out.tail
-    );
-    // The ERROR line with the module's error after it, as pytest writes it on a wider terminal.
-    let with_message = MAXFAIL_COLLECTION_STOP.replace(
-        "ERROR tests/exact/test_enclosure.py\n",
-        "ERROR tests/exact/test_enclosure.py - ModuleNotFoundError: No module named 'mpmath'\n",
-    );
-    assert_eq!(count_in(command, &with_message), None);
-    // The same with the colours a terminal gets.
-    let coloured = MAXFAIL_COLLECTION_STOP.replace("1 error in", "\u{1b}[31m1 error\u{1b}[0m in");
-    assert_eq!(count_in(command, &coloured), None);
-}
-
-#[test]
-fn i1250_an_error_of_a_test_and_other_outputs_keep_their_counts() {
-    let command = "python3 -m pytest -q -x";
-    // The error of a test that ran: its ERROR line names the test (`::`).
-    assert_eq!(count_in(command, MAXFAIL_SETUP_ERROR), pytest(0, 1));
-    // The same output with the ERROR line of a test in place of the module's.
-    let test_error = MAXFAIL_COLLECTION_STOP.replace(
-        "ERROR tests/exact/test_enclosure.py\n",
-        "ERROR tests/exact/test_enclosure.py::test_enclosure - ModuleNotFoundError: No module named 'mpmath'\n",
-    );
-    assert_eq!(count_in(command, &test_error), pytest(0, 1));
-    // A summary of errors with no ERROR line, or fewer ERROR lines than errors, counts as before.
-    assert_eq!(
-        count_in(
-            command,
-            "E   ModuleNotFoundError: No module named 'fastapi'\n1 error in 0.05s\n"
-        ),
-        pytest(0, 1)
-    );
-    let fewer = MAXFAIL_COLLECTION_STOP.replace("1 error in 0.02s", "2 errors in 0.02s");
-    assert_eq!(count_in(command, &fewer), pytest(0, 2));
-    // Tests that ran beside the error are counted.
-    let ran = MAXFAIL_COLLECTION_STOP.replace("1 error in 0.02s", "3 passed, 1 error in 0.02s");
-    assert_eq!(count_in(command, &ran), pytest(3, 1));
-    // A later run in the same output that collected its tests gives its counts.
-    let twice = format!("{MAXFAIL_COLLECTION_STOP}===== 3 passed in 0.50s =====\n");
-    assert_eq!(count_in("sh run.sh", &twice), pytest(3, 0));
-}
-
-/// The output of `python3 -m pytest -q -x -rN` (pytest 9.1.1, exit 1): a test whose fixture printed `ERROR db` and failed, with no short
-/// test summary. The printed line is no line of the short summary, so it names no module (review of issue 1250).
-const CAPTURED_ERROR_LINE: &str = r#"E
-==================================== ERRORS ====================================
-___________________________ ERROR at setup of test_a ___________________________
-
-    @pytest.fixture
-    def db():
-        print("ERROR db")
->       raise RuntimeError("no database")
-E       RuntimeError: no database
-
-tests/test_setup.py:6: RuntimeError
----------------------------- Captured stdout setup -----------------------------
-ERROR db
-!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!
-1 error in 0.01s
-"#;
-
-#[test]
-fn i1250_an_error_line_outside_the_short_test_summary_names_no_module() {
-    let command = "python3 -m pytest -q -x -rN";
-    assert_eq!(count_in(command, CAPTURED_ERROR_LINE), pytest(0, 1));
-    let mut scan = OutputScan::new(4096);
-    scan.feed(CAPTURED_ERROR_LINE.as_bytes());
-    assert_eq!(scan.finish(command).counts, pytest(0, 1));
-    // The short test summary of an earlier run in the same output ends at its summary line: it does not reach the printed line of a later run.
-    let twice = format!(
-        "=========================== short test summary info ============================\nFAILED tests/test_a.py::test_a - assert 1 == 2\n1 failed, 2 passed in 0.03s\n{CAPTURED_ERROR_LINE}"
-    );
-    assert_eq!(count_in("sh run.sh", &twice), pytest(0, 1));
-    // A line that starts with `ERROR` above the short test summary of a stop during collection is no line of that summary.
-    let printed = MAXFAIL_COLLECTION_STOP.replace(
-        "E   ModuleNotFoundError: No module named 'mpmath'\n",
-        "E   ModuleNotFoundError: No module named 'mpmath'\nERROR db\n",
-    );
-    assert_eq!(count_in("python3 -m pytest -q -x", &printed), None);
 }

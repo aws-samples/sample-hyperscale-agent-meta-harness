@@ -15,7 +15,7 @@ use delivery::packager::PackageRequest;
 use delivery::validator::ValidateRequest;
 use harness_protocol::direct::{DirectOutcome, banned_claim_word};
 use harness_protocol::direct_input::SESSION_LOST_KIND;
-use harness_protocol::goal::GoalStatus;
+use harness_protocol::goal::{GoalPhase, GoalStatus};
 use run_session::compute::ComputePolicy;
 use run_session::ops::{Op, handle};
 use serde_json::{Value, json};
@@ -191,6 +191,8 @@ async fn i1206_an_instances_start_the_container_check_refuses_ends_at_once_as_a_
     assert_eq!(out.trace.last().map(String::as_str), Some("Blocked"));
     assert_eq!(w.called("packager"), 0, "nothing is delivered");
     assert_eq!(mem.run().status, GoalStatus::Blocked);
+    // Issue 1504: with this phase `ham` says that the run did not start.
+    assert_eq!(mem.run().phase, GoalPhase::Planning);
 
     // The plan: the outcome of a start that failed before the prompt, with the refusal's words.
     let plan: Value = serde_json::from_slice(

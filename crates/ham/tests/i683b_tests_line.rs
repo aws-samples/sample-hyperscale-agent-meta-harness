@@ -121,7 +121,7 @@ fn i683b_the_zip_of_the_terminal_app_and_ham_watch_gives_the_same_words() {
     w.write_all(&serde_json::to_vec(&guess(60)).unwrap())
         .unwrap();
     w.finish().unwrap();
-    let text = ham::report::tests_of_zip(&path).unwrap();
+    let text = ham::report::tests_text(&ham::report::summary_of_zip(&path).unwrap());
     assert_eq!(text, expected(60, 10));
     assert_eq!(text.matches("ham config set").count(), 1, "{text}");
 }

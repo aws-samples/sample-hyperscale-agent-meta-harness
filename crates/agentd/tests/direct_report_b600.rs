@@ -2,7 +2,7 @@
 //!
 //! The six delivered trees of the release gate of 2026-11-01 (web, events and enterprise, two each) are replayed offline: their Compose file, the
 //! names of their files and the commands of their lifecycle log are in `b600_trees/`. Their test scripts are stand-ins made here: a unit script
-//! that exits 0 and prints counts, and an integration or end-to-end script that prints the refusal a database or broker that is not there gives
+//! that exits 0, and an integration or end-to-end script that prints the refusal a database or broker that is not there gives
 //! and exits 1. The services are a fake `ham-services` in a folder of the test. Nothing here starts a real server.
 #![allow(clippy::unwrap_used)]
 
@@ -15,7 +15,7 @@ use agentd::direct::report::plan::{Plan, PlannedStep, plan};
 use agentd::direct::report::run::{RunEnv, run_step_scanned};
 use agentd::direct::report::services::{self, Kind, Live};
 use harness_protocol::direct::{
-    BANNED_CLAIM_WORDS, TestCounts, TestReport, TestReportStatus, TestStep, TestStepRole,
+    BANNED_CLAIM_WORDS, TestReport, TestReportStatus, TestStep, TestStepRole,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -489,7 +489,7 @@ async fn b600_the_servers_are_stopped_after_the_steps() {
 }
 
 #[tokio::test]
-async fn b600_the_six_recorded_runs_with_the_services_unavailable_keep_their_exit_codes_and_counts_and_name_the_need()
+async fn b600_the_six_recorded_runs_with_the_services_unavailable_keep_their_exit_codes_and_name_the_need()
  {
     for (name, src) in TREES {
         let root = tree_of(name, src, &[REFUSED_PG, REFUSED_MQ]);
@@ -521,18 +521,9 @@ async fn b600_the_six_recorded_runs_with_the_services_unavailable_keep_their_exi
             .collect();
         assert!(!failing.is_empty(), "{name}: the stand-in scripts fail");
         for f in &failing {
-            // The raw exit code and the raw counts stay on the step.
+            // The raw exit code stays on the step; a printed line gives no counts (issue 1543).
             assert_eq!(f.exit_code, Some(1), "{name}");
-            assert_eq!(
-                f.counts,
-                Some(TestCounts {
-                    passed: 0,
-                    failed: 6,
-                    skipped: 0
-                }),
-                "{name}: {}",
-                f.output_tail
-            );
+            assert_eq!(f.counts, None, "{name}: {}", f.output_tail);
             assert!(!f.is_not_run(), "{name}: it ran");
             if !declared.is_empty() {
                 assert!(!f.needs().is_empty(), "{name}: {}", f.output_tail);

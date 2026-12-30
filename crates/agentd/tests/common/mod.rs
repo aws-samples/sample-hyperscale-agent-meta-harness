@@ -158,6 +158,11 @@ pub fn scratch(label: &str) -> PathBuf {
     }
 }
 
+/// Where it is given, a pytest that does not run is a failure and no `NOT RUN`.
+pub fn given_pytest() -> Option<PathBuf> {
+    std::env::var_os("HAMH_TEST_PYTEST_BIN").map(PathBuf::from)
+}
+
 /// Issue 1228: the line a test prints when the machine it runs on lacks what it needs: `NOT RUN: <test>: <the missing precondition>`.
 pub fn not_run_line(test: &str, missing: &str) -> String {
     format!("NOT RUN: {test}: {missing}")
@@ -558,4 +563,33 @@ pub async fn on_a_disk_filled_by<F: std::future::Future>(filled: &Path, work: F)
     agentd::direct::report::volumes::DISK_RULE
         .scope(rule, work)
         .await
+}
+
+/// Issue 1543: what a stand-in for `cargo nextest run` does to give the report counts: it puts `file` of its folder where the settings it was
+/// given say.
+pub const WRITES_RESULTS: &str = "for a; do case $a in hamh:*) f=$(sed -n 's/^path = \"\\(.*\\)\"$/\\1/p' \"${a#hamh:}\");; esac; done\ntest -z \"$f\" || test ! -e file || cp -P file \"$f\"\n";
+
+/// Issue 1543: a stand-in for cargo in `dir` that is a program and no script, as cargo is: a shell of the name, which runs the file of the
+/// checkout that its first word names (`nextest`), with the words after it.
+pub fn cargo_stand_in(dir: &Path) {
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::copy("/bin/bash", dir.join("cargo")).unwrap();
+}
+
+/// Issue 1543: makes `./cargo nextest run` in `dir` write `results` and then do what the shell lines `then` say.
+pub fn nextest_stand_in(dir: &Path, results: &str, then: &str) {
+    cargo_stand_in(dir);
+    std::fs::write(dir.join("file"), results).unwrap();
+    std::fs::write(dir.join("nextest"), format!("{WRITES_RESULTS}{then}")).unwrap();
+}
+
+/// Issue 1543: a result file of nextest with one suite for each `[tests, skipped, errors, failures]`.
+pub fn nextest_results(suites: &[[u64; 4]]) -> String {
+    let suite = |[tests, skipped, errors, failures]: &[u64; 4]| {
+        format!(
+            "<testsuite name=\"a\" tests=\"{tests}\" skipped=\"{skipped}\" errors=\"{errors}\" failures=\"{failures}\"/>\n"
+        )
+    };
+    let suites: String = suites.iter().map(suite).collect();
+    format!("<?xml version=\"1.0\"?>\n<testsuites>\n{suites}</testsuites>\n")
 }

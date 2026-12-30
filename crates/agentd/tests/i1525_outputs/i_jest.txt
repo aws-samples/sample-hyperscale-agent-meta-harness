@@ -1,0 +1,15 @@
+  console.log
+    text
+
+      at Object.log (a.test.js:1:23)
+
+PASS ./a.test.js
+  ✓ a (22 ms)
+  ✓ b
+  ○ skipped c
+
+Test Suites: 1 passed, 1 total
+Tests:       1 skipped, 2 passed, 3 total
+Snapshots:   0 total
+Time:        0.234 s, estimated 1 s
+Ran all test suites.

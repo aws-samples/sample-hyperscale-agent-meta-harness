@@ -1,0 +1,95 @@
+[INFO] Scanning for projects...
+[INFO] ------------------------------------------------------------------------
+[INFO] Reactor Build Order:
+[INFO]
+[INFO] p                                                                  [pom]
+[INFO] a                                                                  [jar]
+[INFO] b                                                                  [jar]
+[INFO]
+[INFO] --------------------------------< g:p >---------------------------------
+[INFO] Building p 1                                                       [1/3]
+[INFO]   from pom.xml
+[INFO] --------------------------------[ pom ]---------------------------------
+[INFO]
+[INFO] --------------------------------< g:a >---------------------------------
+[INFO] Building a 1                                                       [2/3]
+[INFO]   from a/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO]
+[INFO]
+[INFO]
+[INFO]
+[INFO]
+[INFO] --- surefire:3.5.4:test (default-test) @ a ---
+[INFO] Using auto detected provider org.apache.maven.surefire.junit4.JUnit4Provider
+[INFO]
+[INFO] -------------------------------------------------------
+[INFO]  T E S T S
+[INFO] -------------------------------------------------------
+[INFO] Running ITest
+[ERROR] Tests run: 2, Failures: 1, Errors: 0, Skipped: 0, Time elapsed: 0.043 s <<< FAILURE! -- in ITest
+[ERROR] ITest.b -- Time elapsed: 0.003 s <<< FAILURE!
+java.lang.AssertionError: no
+	at ITest.b(ITest.java:11)
+
+[INFO]
+[INFO] Results:
+[INFO]
+[ERROR] Failures:
+[ERROR]   ITest.b:11 no
+[INFO]
+[ERROR] Tests run: 2, Failures: 1, Errors: 0, Skipped: 0
+[INFO]
+[INFO]
+[INFO] --------------------------------< g:b >---------------------------------
+[INFO] Building b 1                                                       [3/3]
+[INFO]   from b/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO]
+[INFO]
+[INFO]
+[INFO]
+[INFO]
+[INFO] --- surefire:3.5.4:test (default-test) @ b ---
+[INFO] Using auto detected provider org.apache.maven.surefire.junit4.JUnit4Provider
+[INFO]
+[INFO] -------------------------------------------------------
+[INFO]  T E S T S
+[INFO] -------------------------------------------------------
+[INFO] Running ITest
+[ERROR] Tests run: 2, Failures: 1, Errors: 0, Skipped: 0, Time elapsed: 0.042 s <<< FAILURE! -- in ITest
+[ERROR] ITest.b -- Time elapsed: 0.004 s <<< FAILURE!
+java.lang.AssertionError: no
+	at ITest.b(ITest.java:11)
+
+[INFO]
+[INFO] Results:
+[INFO]
+[ERROR] Failures:
+[ERROR]   ITest.b:11 no
+[INFO]
+[ERROR] Tests run: 2, Failures: 1, Errors: 0, Skipped: 0
+[INFO]
+[INFO] ------------------------------------------------------------------------
+[INFO] Reactor Summary for p 1:
+[INFO]
+[INFO] p .................................................. SUCCESS [  0.001 s]
+[INFO] a .................................................. FAILURE [  0.787 s]
+[INFO] b .................................................. FAILURE [  0.225 s]
+[INFO] ------------------------------------------------------------------------
+[INFO] BUILD FAILURE
+[INFO] ------------------------------------------------------------------------
+[INFO] Total time:  1.0 s
+[INFO] Finished at: 2026-12-28T18:45:03Z
+[INFO] ------------------------------------------------------------------------
+[ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.5.4:test (default-test) on project a: There are test failures.
+[ERROR]
+[ERROR] See /w/mm/a/target/surefire-reports for the individual test results.
+[ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.5.4:test (default-test) on project b: There are test failures.
+[ERROR]
+[ERROR] See /w/mm/b/target/surefire-reports for the individual test results.
+[ERROR]
+[ERROR]
+[ERROR]
+[ERROR] After correcting the problems, you can resume the build with the command
+[ERROR]   mvn <args> -rf :a

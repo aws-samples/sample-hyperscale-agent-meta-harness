@@ -1,0 +1,4 @@
+=== RUN   TestI
+--- PASS: TestI (0.00s)
+PASS
+ok  	x/in	(cached)

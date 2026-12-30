@@ -983,7 +983,11 @@ pub async fn best_head<B: Blobs>(
 }
 
 /// The summary slice n wrote, when it is this run's and well formed.
-async fn summary_of<B: Blobs>(blobs: &B, run_id: &str, n: u32) -> Res<Option<DirectSummary>> {
+pub(crate) async fn summary_of<B: Blobs>(
+    blobs: &B,
+    run_id: &str,
+    n: u32,
+) -> Res<Option<DirectSummary>> {
     let Some(bytes) = blobs.get(&s3::summary_key_t(run_id, n)).await? else {
         return Ok(None);
     };

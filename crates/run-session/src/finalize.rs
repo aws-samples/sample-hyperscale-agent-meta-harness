@@ -26,7 +26,7 @@ use harness_protocol::direct::{
     HARNESS_STOP_PREFIX, HeadSource, MAX_DIRECT_DETAIL_CHARS, head_chars, shown_path,
 };
 use harness_protocol::envelope::Envelope;
-use harness_protocol::goal::{GoalStatus, ResumeMode};
+use harness_protocol::goal::{GoalPhase, GoalStatus, ResumeMode};
 use harness_protocol::orchestration::{DeliveryReadyPayload, RunCompletedPayload};
 use harness_protocol::store::RunItem;
 use harness_protocol::target::RunTarget;
@@ -1969,6 +1969,35 @@ where
     mark_blocked_as(deps, run_id, state, false).await
 }
 
+/// The outcome, the detail and the phase of a blocked run: the delivery plan's. Issue 1504: `blocked` in the phase `planning` says that the
+/// run did not start, and no other blocked run is stored so. A run that ends with no plan and that no session was started for (its base was
+/// refused, `prepare` or the stage failed) is one too, with `reason` as its detail.
+fn blocked_outcome(
+    run: &RunItem,
+    state: &Value,
+    reason: &str,
+) -> (Option<DirectOutcome>, Option<String>, GoalPhase) {
+    let cut = |d: &str| head_chars(d, MAX_DIRECT_DETAIL_CHARS).to_string();
+    match state.get("plan").and_then(|p| p.get("result")) {
+        None if run.slice.is_none() => (
+            Some(DirectOutcome::StoppedSetupFailed),
+            Some(cut(reason)),
+            GoalPhase::Planning,
+        ),
+        plan => (
+            plan.and_then(|p| p.get("outcome"))
+                .and_then(|o| serde_json::from_value(o.clone()).ok()),
+            plan.and_then(|p| p.get("detail"))
+                .and_then(Value::as_str)
+                .map(cut),
+            match plan.and_then(|p| p.get("neverStarted")) {
+                Some(Value::Bool(true)) => GoalPhase::Planning,
+                _ => GoalPhase::Delivering,
+            },
+        ),
+    }
+}
+
 /// [`mark_blocked`]; with `keep_held_reason` a held run that never started keeps its reason on its item too (issue 1213: the run it
 /// waited for delivered without reporting done, which its condition alone does not say).
 ///
@@ -1999,6 +2028,10 @@ where
     // when the history had no room; no step failed, so the reason comes from the wait the state carries.
     let mut reason = crate::planning_wait::machine_end_reason(state, deps.cfg.now_ms())
         .unwrap_or_else(|| blocked_reason(state));
+    let (outcome, detail, phase) = blocked_outcome(&run, state, &reason);
+    if [phase, run.phase].contains(&GoalPhase::Planning) {
+        run.phase = phase;
+    }
     // A delivery refused for a protected path or a secret names the ways to get the work back that exist for this run. The
     // sentence about the snapshot is advice: a bucket that cannot answer does not keep the run from being recorded as blocked, and
     // the reason then says that the snapshot could not be read.
@@ -2034,7 +2067,8 @@ where
             refused,
             read_back,
         );
-        if !note.is_empty() {
+        // Issue 1504: that a run which did not start changed no file goes without saying.
+        if !note.is_empty() && (phase, note.as_str()) != (GoalPhase::Planning, NO_CHANGE_NOTE) {
             if !reason.ends_with(['.', '!', '?']) {
                 reason.push('.');
             }
@@ -2046,17 +2080,10 @@ where
     // The engine of the run: the Run item's, Cline when the request named none.
     let engine = Engine::or_default(run.engine);
     let plan = state.get("plan").and_then(|p| p.get("result"));
-    let outcome: Option<DirectOutcome> = plan
-        .and_then(|p| p.get("outcome"))
-        .and_then(|o| serde_json::from_value(o.clone()).ok());
-    let detail = plan
-        .and_then(|p| p.get("detail"))
-        .and_then(Value::as_str)
-        .map(|d| head_chars(d, MAX_DIRECT_DETAIL_CHARS).to_string());
     if run.status != GoalStatus::Blocked {
         let words = [
             events::goal_blocked(run_id, ms, &reason),
-            events::goal_blocked_status(run_id, ms),
+            events::goal_blocked_status(run_id, ms, phase),
         ];
         // Issue 1107: the Run item keeps why the run is blocked, in the same write as the status, so the run listings can say it: the
         // reason of the event behind the code `blocked`, cut as the answer of this step is, and the resume mode `none` (the service

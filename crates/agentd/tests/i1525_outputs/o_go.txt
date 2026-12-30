@@ -1,0 +1,14 @@
+=== RUN   TestA
+text
+=== RUN   TestA/s
+--- PASS: TestA (0.00s)
+    --- PASS: TestA/s (0.00s)
+=== RUN   TestB
+    o_test.go:4: no
+--- FAIL: TestB (0.00s)
+=== RUN   TestC
+    o_test.go:5:
+--- SKIP: TestC (0.00s)
+FAIL
+FAIL	x	0.002s
+FAIL

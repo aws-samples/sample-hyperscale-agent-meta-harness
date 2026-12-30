@@ -15,6 +15,7 @@
 //! replaced with `REDACTED` ([`crate::rewrite`], [`ExportKind::Rewritten`]); when a condition of that path fails, it builds this export
 //! and its record names the reason word (`historyNotKept`).
 
+use crate::bundle::Packed;
 use crate::checks::harness_ref;
 use crate::error::DeliveryError;
 use crate::files::sha256_file;
@@ -196,11 +197,8 @@ pub(crate) async fn flatten<B: Blobs, S: SecretScanner>(
     if !out.pass {
         return Ok(out);
     }
-    let hr = harness_ref(&r.run_id)?;
-    v.git.update_ref(repo, hr.as_str(), &head).await?;
-    let bundle = work.join("export.bundle");
-    v.git.bundle_create(repo, &bundle, &[hr.as_str()]).await?;
-    let (sha256_hex, size) = sha256_file(&bundle)?;
+    let packed = Packed::new(&v.git, repo, work, &r.run_id, &head).await?;
+    let (sha256_hex, size) = (packed.sha256_hex.clone(), packed.size_bytes);
     if size > r.limits.max_bundle_bytes {
         out.pass = false;
         out.violations.push(Violation {
@@ -213,16 +211,7 @@ pub(crate) async fn flatten<B: Blobs, S: SecretScanner>(
         });
         return Ok(out);
     }
-    v.blobs
-        .put_file(
-            &verified_bundle_key(&r.run_id),
-            &bundle,
-            &PutMeta {
-                content_type: "application/octet-stream",
-                sha256_hex: sha256_hex.clone(),
-            },
-        )
-        .await?;
+    packed.publish(&v.blobs, &v.bucket, &r.run_id).await?;
     v.publish_changes(work, r, &head, r.base_sha.as_deref(), &judged.changes)
         .await;
     v.publish_risk(repo, work, r, &head, r.base_sha.as_deref())
@@ -312,13 +301,7 @@ pub async fn delivered_head(
     let Some(tip) = tip.filter(|t| t != head) else {
         return Ok((head.to_string(), None));
     };
-    let refspec = format!("+{}:{}", branch.as_str(), branch.as_str());
-    git.fetch(
-        &repo,
-        &crate::git::Remote::local(bundle),
-        &[refspec.as_str()],
-    )
-    .await?;
+    downloaded.unpack(git, &repo, branch.as_str(), &tip).await?;
     let (message, parent) = git.message_and_parent(&repo, &tip).await?;
     let names = |trailer: &str| {
         message

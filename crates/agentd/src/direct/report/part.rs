@@ -28,6 +28,7 @@
 
 use super::TimeEnd;
 use super::plan::PlannedStep;
+use super::results::SAID;
 use crate::direct::hooks::HookEnv;
 use crate::direct::messages::earlier::says_absent;
 use crate::s3::S3Objects;
@@ -349,6 +350,8 @@ pub struct GoesOn {
     pub(super) ran_earlier: Vec<bool>,
     /// What the first step that runs says of the sessions before it: what they stored is not used, or a session left no result.
     pub(super) before: Option<String>,
+    /// The place of the settled step whose output says what the harness adds for the counts ([`SAID`], issue 1543): no later step says it again.
+    pub(super) said: Option<usize>,
 }
 
 impl GoesOn {
@@ -458,6 +461,8 @@ impl GoesOn {
         self.settled = (0..steps.len())
             .map(|i| first[i].filter(|_| !needed(i)))
             .collect();
+        self.said = (0..steps.len())
+            .find(|i| self.settled[*i].is_some() && stored[*i].output_tail.contains(SAID));
         true
     }
 
@@ -468,7 +473,12 @@ impl GoesOn {
 
     /// The step of the settled step `i`, `planned`, which session `session` settled.
     pub fn settled_step(&self, i: usize, planned: &PlannedStep, session: u32) -> TestStep {
-        finished_step(planned, session, self.ended.get(i) == Some(&true))
+        let mut step = finished_step(planned, session, self.ended.get(i) == Some(&true));
+        if self.said == Some(i) {
+            // For the session after this one, which reads this part; the one report takes the step of session `session`.
+            step.output_tail.push_str(&format!("\n{SAID}"));
+        }
+        step
     }
 
     /// The line for step `i` when it runs again here, or when it is the first to run and the sessions before left something to say.

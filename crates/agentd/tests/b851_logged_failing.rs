@@ -777,15 +777,15 @@ async fn b851_the_run_reads_as_passing_and_its_report_names_the_command_it_did_n
     // The Tests line of the card gives the passing count, and says that a failed command of the log was not run again.
     assert_eq!(
         s.sentence(),
-        "repository tests pass in a clean checkout: 7 of 7. The report did not run again 1 failed command of the lifecycle log, because a later run of the same suite passed; details are in EVIDENCE.md."
+        "Both test commands exited 0 in a clean checkout; the runner's test counts could not be read. The report did not run again 1 failed command of the lifecycle log, because a later run of the same suite passed; details are in EVIDENCE.md."
     );
     // Issue 876: EVIDENCE.md names that command, what the log recorded and the later command that passed.
     assert_eq!(
         s.details,
         [
-            "`python3 -m pytest -q`: exit 0, 7 passed, 0 failed.",
+            "`python3 -m pytest -q`: exit 0, counts not read.",
             "`pytest -q` of the lifecycle log was not run again: the log recorded exit 2 for it, and a later run of the same suite passed as `python3 -m pytest -q -p no:cacheprovider`.",
-            "`python3 -m pytest -q -p no:cacheprovider`: exit 0, 7 passed, 0 failed.",
+            "`python3 -m pytest -q -p no:cacheprovider`: exit 0, counts not read.",
         ]
     );
 }
@@ -808,7 +808,7 @@ async fn b851_a_suite_that_fails_in_the_clean_checkout_still_reads_as_failed() {
     assert_eq!(s.claim(), None);
     assert_eq!(
         s.sentence(),
-        "2 of 2 test commands failed in a clean checkout. The first, `python3 -m pytest -q`, exited 1; the runner reported 6 passed, 1 failed for it. The report did not run again 1 failed command of the lifecycle log, because a later run of the same suite passed; details are in EVIDENCE.md."
+        "2 of 2 test commands failed in a clean checkout. The first, `python3 -m pytest -q`, exited 1; its test counts could not be read. The report did not run again 1 failed command of the lifecycle log, because a later run of the same suite passed; details are in EVIDENCE.md."
     );
 }
 
@@ -839,12 +839,12 @@ async fn b851_a_failed_row_with_no_later_passing_row_runs_and_reads_as_it_ran() 
         "{r:?}"
     );
     assert_eq!(r.steps[0].output_tail, format!("{SEVEN_PASSED}\n"));
-    // The plain `pytest -q` stopped while collecting the tests: its error is no failed test, and no test of that command ran.
+    // The plain `pytest -q` stopped while collecting the tests: the number it prints is of a text and is not said (issue 1543).
     let s = r.summary();
-    assert_eq!(s.collection_errors, Some(1));
+    assert_eq!(s.collection_errors, None);
     assert_eq!(
         s.sentence(),
-        "1 of 2 test commands failed in a clean checkout. `pytest -q` exited 2; pytest stopped while collecting its tests, with 1 error during collection, so none of its tests ran."
+        "1 of 2 test commands failed in a clean checkout. `pytest -q` exited 2; its test counts could not be read."
     );
 }
 
@@ -1123,6 +1123,6 @@ async fn b851_a_report_names_eight_such_commands_and_counts_the_others() {
     // Issue 876: the card counts every command that was not run again, the eight named and the two counted.
     assert_eq!(
         r.summary().sentence(),
-        "repository tests pass in a clean checkout: 7 of 7. The report did not run again 10 failed commands of the lifecycle log, because later runs of the same suites passed; details are in EVIDENCE.md."
+        "`python3 -m pytest -q` exited 0 in a clean checkout; the runner's test counts could not be read. The report did not run again 10 failed commands of the lifecycle log, because later runs of the same suites passed; details are in EVIDENCE.md."
     );
 }

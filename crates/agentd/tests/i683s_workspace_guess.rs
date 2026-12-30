@@ -33,7 +33,7 @@ use std::time::Instant;
 /// The reason of a guessed whole-workspace `cargo test` that was not started, as the report writes it.
 const REASON: &str = "no test command is named and this guess builds every member; name one in .ham/test-command or with --test-command";
 
-/// A stand-in `cargo` that records its start in `marker`, then prints the counts of three passing tests.
+/// A stand-in `cargo` that records its start in `marker`, then prints that three tests passed.
 fn cargo_script(marker: &Path) -> String {
     format!(
         "#!/bin/sh\necho started >> '{}'\necho 'running 3 tests'\necho 'test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s'\nexit 0\n",
@@ -41,7 +41,7 @@ fn cargo_script(marker: &Path) -> String {
     )
 }
 
-/// A stand-in `mvn` that prints the counts of four passing tests.
+/// A stand-in `mvn` that prints that four tests passed.
 const MVN: &str = "#!/bin/sh\necho '[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0'\necho '[INFO] BUILD SUCCESS'\nexit 0\n";
 
 /// A folder of stand-in programs, and the marker the stand-in `cargo` writes when it starts.
@@ -524,7 +524,7 @@ async fn i683s_the_stage_switch_runs_the_workspace_guess_as_before() {
         let step = &r.steps[0];
         assert!(!step.is_not_run(), "{on:?}: {r:?}");
         assert_eq!(step.exit_code, Some(0), "{r:?}");
-        assert_eq!(step.counts.map(|c| c.passed), Some(3), "{r:?}");
+        assert_eq!(step.counts, None, "{r:?}");
         assert!(step.limit_s.is_some(), "{r:?}");
         assert_eq!(step.plan_note_members(), Some(2), "{r:?}");
     }
@@ -550,11 +550,7 @@ async fn i683s_a_maven_build_behind_the_left_out_cargo_guess_still_runs() {
     assert_eq!(mvn.source, TestCommandSource::Detected, "{r:?}");
     assert!(!mvn.is_not_run(), "{r:?}");
     assert_eq!(mvn.exit_code, Some(0), "{r:?}");
-    assert_eq!(
-        mvn.counts.map(|c| (c.passed, c.failed)),
-        Some((4, 0)),
-        "{r:?}"
-    );
+    assert_eq!(mvn.counts, None, "{r:?}");
     assert!(mvn.limit_s.is_some(), "{r:?}");
     // The one command that ran is said to run, as command 2 of 2.
     assert_eq!(running.len(), 1, "{running:?}");
@@ -569,7 +565,7 @@ async fn i683s_a_maven_build_behind_the_left_out_cargo_guess_still_runs() {
         "{running:?}"
     );
     let s = r.summary();
-    assert_eq!(s.counts.map(|c| c.passed), Some(4), "{s:?}");
+    assert_eq!(s.counts, None, "{s:?}");
 }
 
 #[test]
@@ -623,7 +619,7 @@ async fn i683s_a_single_package_guess_and_a_named_cargo_test_still_run_by_defaul
         assert_eq!(r.steps[0].source, source, "{r:?}");
         assert_eq!(r.steps[0].command, "cargo test", "{r:?}");
         assert_eq!(r.steps[0].exit_code, Some(0), "{r:?}");
-        assert_eq!(r.steps[0].counts.map(|c| c.passed), Some(3), "{r:?}");
+        assert_eq!(r.steps[0].counts, None, "{r:?}");
     }
 }
 
@@ -669,7 +665,7 @@ async fn i683s_a_cargo_test_added_behind_the_models_commands_still_runs_by_defau
         .find(|s| s.command == "cargo test")
         .unwrap_or_else(|| panic!("no cargo test step: {r:?}"));
     assert!(!cargo.is_not_run(), "{r:?}");
-    assert_eq!(cargo.counts.map(|c| c.passed), Some(3), "{r:?}");
+    assert_eq!(cargo.counts, None, "{r:?}");
     assert!(cargo.in_place_of().is_some(), "{}", cargo.output_tail);
 }
 
@@ -767,7 +763,7 @@ async fn i683s_a_detected_cargo_test_that_stands_in_for_logged_rows_still_runs_b
     assert!(marker.exists(), "the stand-in was not started: {r:?}");
     assert_eq!(running.len(), 1, "{running:?}");
     assert!(!r.steps[0].is_not_run(), "{r:?}");
-    assert_eq!(r.steps[0].counts.map(|c| c.passed), Some(3), "{r:?}");
+    assert_eq!(r.steps[0].counts, None, "{r:?}");
     assert!(
         r.steps[0].in_place_of().is_some(),
         "{}",
@@ -806,7 +802,7 @@ async fn i683s_a_cargo_test_from_the_place_of_the_reports_additions_is_never_lef
     );
     assert_eq!(running.len(), 1, "{running:?}");
     assert!(!r.steps[0].is_not_run(), "{r:?}");
-    assert_eq!(r.steps[0].counts.map(|c| c.passed), Some(3), "{r:?}");
+    assert_eq!(r.steps[0].counts, None, "{r:?}");
 }
 
 /// A `cargo test` named in the file sent with `ham run --test-command <file>` runs in a workspace of two members: a named command is never
@@ -835,5 +831,5 @@ async fn i683s_a_cargo_test_sent_with_the_run_still_runs_by_default() {
     .await;
     assert!(marker.exists(), "the sent command was not started: {r:?}");
     assert_eq!(running.len(), 1, "{running:?}");
-    assert_eq!(r.steps[0].counts.map(|c| c.passed), Some(3), "{r:?}");
+    assert_eq!(r.steps[0].counts, None, "{r:?}");
 }

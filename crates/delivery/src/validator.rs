@@ -46,7 +46,7 @@
 //! opens its detail with the exact count of the rest, so the answer stays small in the run machine's state. A head without the folder adds
 //! nothing.
 
-use crate::bundle::load_verified;
+use crate::bundle::{Downloaded, Packed, download_verified, load_downloaded};
 use crate::checks::{check_head_sha, harness_ref, run_object_key};
 use crate::error::DeliveryError;
 use crate::files::{scratch, sha256_file};
@@ -899,7 +899,7 @@ impl<B: Blobs, S: SecretScanner> Validator<B, S> {
         work: &Path,
         r: &ValidateRequest,
         uri: &str,
-    ) -> Result<Result<(), String>, DeliveryError> {
+    ) -> Result<Result<Downloaded, String>, DeliveryError> {
         let key = run_object_key(uri, &self.bucket, &r.run_id)?;
         let dir = work.join("source");
         let repo = dir.join("repo.git");
@@ -965,22 +965,11 @@ impl<B: Blobs, S: SecretScanner> Validator<B, S> {
                 r.head_sha
             )));
         }
-        let hr = harness_ref(&r.run_id)?;
-        self.git.update_ref(&repo, hr.as_str(), &r.head_sha).await?;
-        let out = dir.join("verified.bundle");
-        self.git.bundle_create(&repo, &out, &[hr.as_str()]).await?;
-        let (sha256_hex, _) = sha256_file(&out)?;
-        self.blobs
-            .put_file(
-                &verified_bundle_key(&r.run_id),
-                &out,
-                &PutMeta {
-                    content_type: "application/octet-stream",
-                    sha256_hex,
-                },
-            )
-            .await?;
-        Ok(Ok(()))
+        // The source can hold more than the head does, which no check below reads: only what the head holds is packed.
+        let packed = Packed::new(&self.git, &repo, &dir, &r.run_id, &r.head_sha).await?;
+        Ok(Ok(packed
+            .publish(&self.blobs, &self.bucket, &r.run_id)
+            .await?))
     }
 
     pub async fn validate(&self, r: &ValidateRequest) -> Result<ValidateOutput, DeliveryError> {
@@ -1015,42 +1004,36 @@ impl<B: Blobs, S: SecretScanner> Validator<B, S> {
                 .then(|| format!("s3://{}/{}", self.bucket, verified_bundle_key(&r.run_id))),
         };
         let work = scratch(&self.work_root, "validate-")?;
-        if let Some(uri) = &r.source_bundle_uri
-            && let Err(detail) = self.build_verified(work.path(), r, uri).await?
-        {
-            return Ok(done(
-                0,
-                vec![violation(Rule::Bundle, None, detail)],
-                Vec::new(),
-                false,
-            ));
-        }
-        let loaded = match load_verified(
-            &self.git,
-            &self.blobs,
-            &self.bucket,
-            work.path(),
-            &r.run_id,
-            &r.head_sha,
-        )
-        .await?
-        {
-            Ok(l) => l,
-            Err(p) => {
-                use crate::bundle::BundleProblem::{Missing, Verify};
-                let rule = if matches!(p, Missing { .. } | Verify { .. }) {
-                    Rule::Bundle
-                } else {
-                    Rule::Branch
-                };
-                return Ok(done(
-                    0,
-                    vec![violation(rule, None, p.to_string())],
-                    Vec::new(),
-                    false,
-                ));
+        let built = match &r.source_bundle_uri {
+            Some(uri) => self.build_verified(work.path(), r, uri).await?,
+            None => Ok(download_verified(&self.blobs, &self.bucket, work.path(), &r.run_id).await?),
+        };
+        let bundle = match built {
+            Ok(b) => b,
+            Err(detail) => {
+                let why = vec![violation(Rule::Bundle, None, detail)];
+                return Ok(done(0, why, Vec::new(), false));
             }
         };
+        // A repository of its own, not the source's: it holds what the bundle holds, so a base the bundle lacks is missed below.
+        let loaded =
+            match load_downloaded(&self.git, &bundle, work.path(), &r.run_id, &r.head_sha).await? {
+                Ok(l) => l,
+                Err(p) => {
+                    use crate::bundle::BundleProblem::{Missing, Verify};
+                    let rule = if matches!(p, Missing { .. } | Verify { .. }) {
+                        Rule::Bundle
+                    } else {
+                        Rule::Branch
+                    };
+                    return Ok(done(
+                        0,
+                        vec![violation(rule, None, p.to_string())],
+                        Vec::new(),
+                        false,
+                    ));
+                }
+            };
         let repo = loaded.repo.as_path();
         let mut violations = Vec::new();
         if loaded.size_bytes > r.limits.max_bundle_bytes {

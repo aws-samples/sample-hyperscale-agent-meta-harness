@@ -2,7 +2,7 @@
 //! in process against the fake AWS and the fake ACP engine; the scenario `report_compose_redis` writes a `compose.yaml` that declares a
 //! `redis:7` service and a `.ham/test-command` that prints a refused connection to 127.0.0.1:6379, a failing pytest summary line and exits 1.
 //! The worker image has no local server for redis, so the report starts nothing for it, and it says so: a head line on its first step, a
-//! detail line of the summary and a sentence beside the result. The step keeps its raw exit code and counts, and nothing reads as passed.
+//! detail line of the summary and a sentence beside the result. The step keeps its raw exit code, and nothing reads as passed.
 #![allow(clippy::unwrap_used)]
 
 #[allow(unused_imports)]
@@ -15,7 +15,7 @@ use agentd::direct::hooks::{DirectHook, Hooks};
 use agentd::direct::report::{ReportHook, Settings};
 use direct_support::{Direct, Opts, RUN};
 use harness_protocol::direct::{
-    TestCounts, TestReport, TestReportStatus, TestStepRole, banned_claim_word, s3 as keys,
+    TestReport, TestReportStatus, TestStepRole, banned_claim_word, s3 as keys,
 };
 use std::sync::Arc;
 use std::time::Duration;
@@ -62,17 +62,9 @@ async fn i775_a_declared_redis_service_with_no_stand_in_is_listed_and_the_failed
     assert_eq!(r.steps.len(), 1, "{r:?}");
     let step = &r.steps[0];
     assert_eq!(step.role, TestStepRole::Test);
-    // The raw exit code and counts stay as the command gave them; the step ran and is not marked as not run.
+    // The raw exit code stays as the command gave it, and a printed line gives no counts (issue 1543); the step ran and is not marked as not run.
     assert_eq!(step.exit_code, Some(1), "{step:?}");
-    assert_eq!(
-        step.counts,
-        Some(TestCounts {
-            passed: 2,
-            failed: 1,
-            skipped: 0
-        }),
-        "{step:?}"
-    );
+    assert_eq!(step.counts, None, "{step:?}");
     assert!(!step.is_not_run(), "{step:?}");
     assert!(
         step.output_tail

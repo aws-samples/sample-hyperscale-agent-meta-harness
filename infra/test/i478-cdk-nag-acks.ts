@@ -358,9 +358,9 @@ export const I478_ACKNOWLEDGEMENTS: readonly I478Ack[] = [
     reason: "Statement WriteRiskRecord allows s3:PutObject on the one key deliverable/risk.json of a run. The run segment is a wildcard because this one function serves every run of the stage; the rest of the key is one fixed shape.",
   },
   {
-    id: "AwsSolutions-IAM5[Resource::arn:aws:s3:::hamh-direct-harness-<account>/runs/*/deliverable/verified.bundle]",
+    id: "AwsSolutions-IAM5[Resource::arn:aws:s3:::hamh-direct-harness-<account>/runs/*/deliverable/verified.bundle*]",
     path: "hamh-direct-delivery/BundleValidatorRole",
-    reason: "Statements ReadBundles and WriteVerifiedBundle allow the read and the write of the one key deliverable/verified.bundle of a run, the bundle bundle-validator accepts for delivery. The run segment is a wildcard because this one function serves every run of the stage; the rest of the key is one fixed shape.",
+    reason: "Statements ReadBundles and WriteVerifiedBundle allow the read and the write of the key deliverable/verified.bundle of a run and of the index of its pack beside it (issue 1527), the bundle bundle-validator accepts for delivery. The run segment is a wildcard because this one function serves every run of the stage; the last wildcard covers the index beside the bundle, `.<SHA-256 of the bundle>.idx`.",
   },
   {
     id: "AwsSolutions-IAM5[Resource::arn:aws:s3:::hamh-direct-harness-<account>/runs/*/input/repo.bundle]",
@@ -408,9 +408,9 @@ export const I478_ACKNOWLEDGEMENTS: readonly I478Ack[] = [
     reason: "Statement WriteDeliverableZips allows s3:PutObject on the zip files and the bundles/ folder under a run's deliverable/ only, the files `ham pull` downloads. The run segment is a wildcard because this one function serves every run of the stage; the rest of the key is one fixed shape.",
   },
   {
-    id: "AwsSolutions-IAM5[Resource::arn:aws:s3:::hamh-direct-harness-<account>/runs/*/deliverable/verified.bundle]",
+    id: "AwsSolutions-IAM5[Resource::arn:aws:s3:::hamh-direct-harness-<account>/runs/*/deliverable/verified.bundle*]",
     path: "hamh-direct-delivery/PackagerRole",
-    reason: "Statement ReadBundleAndEvidence allows s3:GetObject on the verified bundle, the evidence and the per-turn records the packager puts into the delivered zip; the agent and turn segments are wildcards because a run has several sessions. The run segment is a wildcard because this one function serves every run of the stage; the rest of the key is one fixed shape.",
+    reason: "Statement ReadBundleAndEvidence allows s3:GetObject on the verified bundle and the index of its pack (issue 1527), the evidence and the per-turn records the packager puts into the delivered zip; the agent and turn segments are wildcards because a run has several sessions. The run segment is a wildcard because this one function serves every run of the stage; the last wildcard covers the index beside the bundle, `.<SHA-256 of the bundle>.idx`.",
   },
   {
     id: "AwsSolutions-IAM5[Resource::arn:aws:s3:::hamh-direct-harness-<account>/runs/*/evidence/*]",
@@ -483,9 +483,9 @@ export const I478_ACKNOWLEDGEMENTS: readonly I478Ack[] = [
     reason: "Statements CreateNewRepositories, NewRepositoryMain and NewRepositoryDefaultBranch cover the repositories `--new-repo` makes, whose names end in a date; the create needs the four project tags (aws:RequestTag, aws:TagKeys) and the branch create is bound to refs/heads/main by codecommit:References.",
   },
   {
-    id: "AwsSolutions-IAM5[Resource::arn:aws:s3:::hamh-direct-harness-<account>/runs/*/deliverable/verified.bundle]",
+    id: "AwsSolutions-IAM5[Resource::arn:aws:s3:::hamh-direct-harness-<account>/runs/*/deliverable/verified.bundle*]",
     path: "hamh-direct-delivery/RepoGatewayRole",
-    reason: "Statement ReadVerifiedBundle allows s3:GetObject on the one key deliverable/verified.bundle of a run, the bundle repo-gateway pushes. The run segment is a wildcard because this one function serves every run of the stage; the rest of the key is one fixed shape.",
+    reason: "Statement ReadVerifiedBundle allows s3:GetObject on the key deliverable/verified.bundle of a run, the bundle repo-gateway pushes, and on the index of its pack beside it (issue 1527), whose name ends in the SHA-256 of the bundle and .idx. The run segment is a wildcard because this one function serves every run of the stage; the last wildcard covers the index beside the bundle, `.<SHA-256 of the bundle>.idx`.",
   },
   {
     id: "AwsSolutions-IAM5[Resource::arn:aws:s3:::hamh-direct-harness-<account>/runs/*/input/fetch-branches.json]",

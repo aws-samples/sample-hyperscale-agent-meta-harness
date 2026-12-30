@@ -183,6 +183,9 @@ pub struct PlannedDelivery {
     /// again takes the same branch, and the machine reads it for the states behind `finalize`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub report_follows: bool,
+    /// Issue 1504: nothing is delivered because no engine of the run started. `mark-blocked` stores it as the phase of the end.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub never_started: bool,
 }
 
 /// Issue 1362: the model a run that switched ended on, and its switch count (at least 1).
@@ -298,6 +301,7 @@ impl EvidenceFile {
             no_end_record: false,
             ended_on: ended_on_of(self.summary.as_ref()),
             report_follows: false,
+            never_started: false,
         }
     }
 }
@@ -459,17 +463,65 @@ where
     B: Blobs,
 {
     for k in 1..=upto {
-        if invoked(&deps.store, run_id, k).await? {
-            return Ok(true);
-        }
-        if slices::read_end(&deps.blobs, run_id, k)
-            .await?
-            .is_some_and(|e| e.last_heartbeat_at.is_some() || e.ended_at.is_some())
-        {
+        if session_ran(deps, run_id, k).await? {
             return Ok(true);
         }
     }
     Ok(false)
+}
+
+/// [`any_session_invoked`] of session `k` alone.
+async fn session_ran<S, T, M, R, B, P>(
+    deps: &Deps<S, T, M, R, B, P>,
+    run_id: &str,
+    k: u32,
+) -> Res<bool>
+where
+    S: Store,
+    B: Blobs,
+{
+    Ok(invoked(&deps.store, run_id, k).await?
+        || slices::read_end(&deps.blobs, run_id, k)
+            .await?
+            .is_some_and(|e| e.last_heartbeat_at.is_some() || e.ended_at.is_some()))
+}
+
+/// Issue 1504: no engine of the run ever started, so there is nothing to deliver. `last` is the summary of session `slice`. It and every
+/// session before it ended before the prompt with no changed file, or never ran; a session that ran and left no summary may have worked.
+/// A count of 0 can be one that could not be made, so `head`, the commit that was saved (else the one `last` names), must also be the base
+/// of the run or the commit the harness made on it.
+async fn never_prompted<S, T, M, R, B, P>(
+    deps: &Deps<S, T, M, R, B, P>,
+    asked: &Asked<'_>,
+    slice: u32,
+    last: Option<&DirectSummary>,
+    head: Option<&str>,
+) -> Res<bool>
+where
+    S: Store,
+    B: Blobs,
+{
+    let idle = |s: &DirectSummary| {
+        s.outcome == DirectOutcome::StoppedSetupFailed && s.git.files_changed == 0
+    };
+    let Some(last) = last.filter(|s| idle(s)) else {
+        return Ok(false);
+    };
+    let head = head.or(last.git.head_sha.as_deref());
+    let is_base = |s: &DirectSummary| {
+        head == s.git.base_sha.as_deref() || head == s.git.run_base_sha.as_deref()
+    };
+    let mut at_base = head.is_none() || head == asked.base_sha() || is_base(last);
+    for k in 1..slice {
+        let summary = slices::summary_of(&deps.blobs, asked.run_id, k).await?;
+        at_base |= summary.as_ref().is_some_and(is_base);
+        if !summary.as_ref().is_some_and(idle)
+            && (summary.is_some() || session_ran(deps, asked.run_id, k).await?)
+        {
+            return Ok(false);
+        }
+    }
+    Ok(at_base)
 }
 
 /// The run's last invoked session, of `slice` or of the slice before it, and whether it was invoked after the cancel was recorded
@@ -1345,7 +1397,7 @@ fn end_reason(loop_state: &LoopState, decision: &EvidenceFile) -> Option<EndReas
 }
 
 /// Why nothing is delivered.
-fn no_head_reason(decision: &EvidenceFile, start: &FailedStart) -> String {
+fn no_head_reason(decision: &EvidenceFile, start: &FailedStart, never_prompted: bool) -> String {
     let setup_failed = decision.outcome == DirectOutcome::StoppedSetupFailed;
     let cancel_at = decision.cancel_requested_at.as_deref();
     match &decision.integrity_refusal {
@@ -1360,6 +1412,8 @@ fn no_head_reason(decision: &EvidenceFile, start: &FailedStart) -> String {
         None if setup_failed && start.refused.is_some() => REFUSED_START_REASON.into(),
         // Issue 1464: no session started, so none ended before its work was saved.
         None if setup_failed && let Some(n) = &start.never_started => n.reason(),
+        // Issue 1504: the blocked reason adds the detail, which says why.
+        None if never_prompted => decision.label.clone(),
         None => "the session ended before any work was saved".into(),
     }
 }
@@ -1550,9 +1604,11 @@ where
 
     let Some(head) = Delivered::of(run_id, &decision, &work) else {
         // No head is delivered, so no count describes what the user receives; the summary still says which model the session ended on (issue 1362).
-        plan.deliver = false;
-        (plan.head_sha, plan.head_source) = (None, None);
-        plan.reason = Some(no_head_reason(&decision, &start));
+        (plan.deliver, plan.head_sha, plan.head_source) = (false, None, None);
+        let idle = never_prompted(deps, &asked, *slice, summary, None).await?;
+        plan.reason = Some(no_head_reason(&decision, &start, idle));
+        plan.never_started = decision.outcome == DirectOutcome::StoppedSetupFailed
+            && (idle || start.refused.is_some() || start.never_started.is_some());
         return Ok(plan);
     };
 

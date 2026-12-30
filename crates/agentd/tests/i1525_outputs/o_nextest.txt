@@ -1,0 +1,28 @@
+    Finished `test` profile [unoptimized] target(s) in 0.00s
+────────────
+    Starting 2 tests across 1 binary (1 test skipped)
+        PASS [   0.004s] (1/2) o a
+        FAIL [   0.004s] (2/2) o b
+  Cancelling due to test failure:
+────────────
+     Summary [   0.005s] 2 tests run: 1 passed, 1 failed, 1 skipped
+        FAIL [   0.004s] (2/2) o b
+  stdout ───
+
+    running 1 test
+    text
+    test b ... FAILED
+
+    failures:
+
+    failures:
+        b
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s
+
+  stderr ───
+
+    thread 'b' (682020) panicked at src/lib.rs:5:70:
+    no
+
+error: test run failed

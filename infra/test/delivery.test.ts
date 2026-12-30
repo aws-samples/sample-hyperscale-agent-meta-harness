@@ -111,7 +111,9 @@ describe("delivery stack, phase 2 (a digest-pinned delivery image)", () => {
       expect(f.Runtime).toBeUndefined();
       expect(f.Timeout).toBe(900);
       expect(f.EphemeralStorage).toEqual({ Size: 10240 });
-      expect(f.MemorySize).toBeGreaterThanOrEqual(1024);
+      // Issue 1527: git indexes a history on every processor it gets, and 3,008 MB (1.7 processors) is the most an account with the reduced Lambda
+      // memory quota takes. The packager works in one thread and holds each file of src/ in memory.
+      expect(f.MemorySize).toBe(name === "packager" ? 2048 : 3008);
       expect(f.TracingConfig).toEqual({ Mode: "Active" });
       expect(f.LoggingConfig.LogFormat).toBe("JSON");
       expect(f.Environment.Variables).toEqual({
@@ -315,7 +317,7 @@ describe("repo-gateway role", () => {
     expect(puts("runs/01K6A0000000000000000000S7/input/request.json")).toBe(false);
     const get = sid(st, "ReadVerifiedBundle");
     expect(get.Action).toBe("s3:GetObject");
-    expect(get.Resource).toBe(`${BUCKET}/runs/*/deliverable/verified.bundle`);
+    expect(get.Resource).toBe(`${BUCKET}/runs/*/deliverable/verified.bundle*`);
     // Issue 1479: and the run's fetch-branch list object, which run-session writes (ReadFetchBranchList, the role's managed policy).
     const list479 = sid(st, "ReadFetchBranchList");
     expect(list479.Action).toBe("s3:GetObject");
@@ -417,11 +419,15 @@ describe("bundle-validator and packager roles (no secrets, no CodeCommit)", () =
     expect(list(get.Resource).sort()).toEqual([
       `${BUCKET}/runs/*/agents/*/turns/*/bundle`, `${BUCKET}/runs/*/agents/direct/turns/*/snapshot.bundle`,
       `${BUCKET}/runs/*/agents/recovery/turns/*/recovery.bundle`,
-      `${BUCKET}/runs/*/deliverable/verified.bundle`, `${BUCKET}/runs/*/input/repo.bundle`,
+      `${BUCKET}/runs/*/deliverable/verified.bundle*`, `${BUCKET}/runs/*/input/repo.bundle`,
     ]);
     const put = sid(st, "WriteVerifiedBundle");
     expect(put.Action).toBe("s3:PutObject");
-    expect(put.Resource).toBe(`${BUCKET}/runs/*/deliverable/verified.bundle`);
+    // Issue 1527: and the index of its pack, whose name holds the SHA-256 of the bundle. No other delivery role may write one: whoever wrote an
+    // index would decide which objects git finds in the bundle.
+    expect(put.Resource).toBe(`${BUCKET}/runs/*/deliverable/verified.bundle*`);
+    const index = `${BUCKET}/runs/01M4HA6ZFWNP2PFSF6CBJ2MYC9/deliverable/verified.bundle.${"a".repeat(64)}.idx`;
+    for (const f of FUNCTIONS) expect(iamAllows(statements(t, `hamh-direct-${f}`), "s3:PutObject", index), f).toBe(f === "bundle-validator");
     // s3:ListBucket is the third-party copy rule's listing of the run's stored research items, limited by prefix below.
     expect([...new Set(allowed(st).filter((a) => a.startsWith("s3:") || a.startsWith("dynamodb:")))].sort()).toEqual([
       "s3:GetObject", "s3:GetObjectVersion", "s3:ListBucket", "s3:PutObject"]);
@@ -494,7 +500,7 @@ describe("bundle-validator and packager roles (no secrets, no CodeCommit)", () =
       `${BUCKET}/runs/*/agents/*/turns/*/bundle`,
       `${BUCKET}/runs/*/agents/*/turns/*/gates-red-check.json`, `${BUCKET}/runs/*/agents/*/turns/*/gates-session.json`,
       `${BUCKET}/runs/*/agents/*/turns/*/gates-verify-r*.json`,
-      `${BUCKET}/runs/*/agents/*/turns/*/gates-verify.json`, `${BUCKET}/runs/*/deliverable/verified.bundle`, `${BUCKET}/runs/*/evidence/*`,
+      `${BUCKET}/runs/*/agents/*/turns/*/gates-verify.json`, `${BUCKET}/runs/*/deliverable/verified.bundle*`, `${BUCKET}/runs/*/evidence/*`,
     ]);
     const ls = sid(st, "ListEvidence");
     expect(ls.Action).toBe("s3:ListBucket");

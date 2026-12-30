@@ -49,8 +49,9 @@ pub use app::{HELP_FAILED_LINE, HELP_OLD_STAGE_LINE, HeldStart, HelpAnswer, Help
 
 use crate::api::Api;
 use crate::http::ControlPlane;
-use crate::pull::download;
+use crate::pull::{download, select};
 use crossterm::event::Event;
+use ham_core::command::PullArtifact;
 use ratatui::Terminal;
 use ratatui::backend::{Backend, ClearType, CrosstermBackend};
 use std::path::{Path, PathBuf};
@@ -251,19 +252,13 @@ pub async fn perform_with_env<P: ControlPlane>(
                 None => Ok(pages),
             })
         }
-        Effect::Download {
-            run_id,
-            artifact_id,
-        } => {
+        Effect::Download { run_id } => {
             let result = async {
                 let list = api
                     .list_artifacts(&run_id)
                     .await
                     .map_err(|e| e.to_string())?;
-                let a = list
-                    .into_iter()
-                    .find(|a| a.artifact_id == artifact_id)
-                    .ok_or_else(|| format!("artifact {artifact_id} is not listed"))?;
+                let a = select(&list, &PullArtifact::Zip).map_err(|e| e.to_string())?;
                 download(api, &run_id, &a, dir)
                     .await
                     .map_err(|e| e.to_string())

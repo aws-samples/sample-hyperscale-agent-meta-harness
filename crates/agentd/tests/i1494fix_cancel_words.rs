@@ -194,7 +194,7 @@ async fn i1494fix_a_command_at_its_own_limit_then_a_pass_then_the_cancel_keeps_t
     println!("summary of A at its limit, B passed, the cancel in C: {sentence}");
     assert_eq!(
         sentence,
-        "`sleep 30` timed out after 2 s; the commands that finished are listed in the report. ham cancel stopped the report after 2 of 3 test commands had ended. Commands that finished: `echo \"1 passed in 0.01s\"` ended with exit 0 and 1 of 1 passed."
+        "`sleep 30` timed out after 2 s; the commands that finished are listed in the report. ham cancel stopped the report after 2 of 3 test commands had ended. Commands that finished: `echo \"1 passed in 0.01s\"` exited 0; counts not read."
     );
     let (status, text) = ended_event(&d);
     assert_eq!(status, "timed_out");
@@ -326,7 +326,7 @@ async fn i1494fix_one_of_three_finished_failed_names_the_failure_and_keeps_the_c
     assert_eq!(s.claim(), None, "{s:?}");
     assert_eq!(
         s.sentence(),
-        "1 of 5 test commands failed in a clean checkout. `sh -c 'echo \"1 failed in 0.01s\"; exit 1'` exited 1; the runner reported 0 passed, 1 failed for it. ham cancel stopped the report after 3 of 5 test commands had ended."
+        "1 of 5 test commands failed in a clean checkout. `sh -c 'echo \"1 failed in 0.01s\"; exit 1'` exited 1; its test counts could not be read. ham cancel stopped the report after 3 of 5 test commands had ended."
     );
     assert_eq!(
         s.reason.as_deref().and_then(|r| r.lines().next()),

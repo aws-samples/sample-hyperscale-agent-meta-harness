@@ -1936,11 +1936,15 @@ impl DynamoStore {
     ) -> Res<bool> {
         // Each item's version moves too, so a control-api write from an older read conflicts.
         let update = |sk: String, condition: &str, with_from: bool, meta: bool| {
-            let expression = if meta && stop.is_some() {
-                "SET #status = :to, #v = #v + :one, statusReason = :reason, resumeMode = :mode"
-            } else {
-                "SET #status = :to, #v = #v + :one"
-            };
+            let mut expression = "SET #status = :to, #v = #v + :one".to_string();
+            if meta && stop.is_some() {
+                expression.push_str(", statusReason = :reason, resumeMode = :mode");
+            }
+            // Issue 1504: the phase a run is blocked in says whether its engine started.
+            let phase = meta && to == GoalStatus::Blocked;
+            if phase {
+                expression.push_str(", #phase = :phase");
+            }
             let mut u = Update::builder()
                 .table_name(&self.table)
                 .key("PK", s(keys::run_pk(&run.run_id)))
@@ -1951,6 +1955,11 @@ impl DynamoStore {
                 .expression_attribute_names("#v", "version")
                 .expression_attribute_values(":to", status_word(to))
                 .expression_attribute_values(":one", AttributeValue::N("1".into()));
+            if phase {
+                u = u
+                    .expression_attribute_names("#phase", "phase")
+                    .expression_attribute_values(":phase", phase_word(run.phase));
+            }
             if with_from {
                 u = u.expression_attribute_values(":from", status_word(run.status));
             }

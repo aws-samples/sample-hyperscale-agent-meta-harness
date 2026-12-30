@@ -2875,8 +2875,14 @@ fn clone_text(run_id: &str, c: &crate::clone::Cloned) -> String {
 /// What a command that needs a zip says for a run that has none: the sentence for the run's status (asked once, here) with the
 /// command that downloads the latest saved copy of its work. A status that cannot be read is not guessed.
 async fn no_zip_text<P: ControlPlane>(api: &Api<P>, run_id: &str) -> String {
-    let status = api.get_run(run_id).await.ok().map(|d| d.summary.status);
-    ham_core::saved_copy::no_zip(run_id, status)
+    let run = api.get_run(run_id).await.ok().map(|d| d.summary);
+    if let Some(r) = &run
+        && ham_core::render::did_not_start(Some(r.status), Some(r.phase))
+    {
+        let why = ham_core::held::blocked_reason(r).unwrap_or_default();
+        return sanitize_line(&format!("run {run_id} did not start and has no zip. {why}"));
+    }
+    ham_core::saved_copy::no_zip(run_id, run.map(|r| r.status))
 }
 
 /// The local time of a link's expiry for the panel (`06:12 MDT`); the stage's own text when it is no time.
@@ -3656,12 +3662,8 @@ fn line_with_backend(line: &str, alias: Option<String>) -> String {
 /// `needsInput` (issue 1477) is the run's open question as the service sent it, with `title` and `reason` cleaned and `askedAt` added, the
 /// time the question was asked, read from its ULID request id ([`question_json`]); a row without a question has no member.
 pub fn run_json(r: &ham_core::run_index::RunRow) -> serde_json::Value {
-    let mut v = serde_json::to_value(&r.summary).unwrap_or_default();
+    let mut v = summary_json(&r.summary);
     if let Some(obj) = v.as_object_mut() {
-        let phase = listed_phase(&r.summary, |s| {
-            ham_core::render::phase_listed(Some(s.status), Some(s.phase))
-        });
-        obj.insert("phase".into(), json!(phase));
         for (key, value) in [
             ("title", &r.title),
             ("model", &r.model),
@@ -3755,6 +3757,17 @@ pub fn run_json(r: &ham_core::run_index::RunRow) -> serde_json::Value {
         && let Some(from) = final_message_from(&r.summary.run_id, obj.get("phase"))
     {
         obj.insert("finalMessageFrom".into(), json!(from));
+    }
+    v
+}
+
+/// The summary of a row with the `phase` of its line and, for a blocked run, why it is blocked ([`ham_core::held::blocked_reason`]).
+fn summary_json(s: &RunSummary) -> serde_json::Value {
+    let mut v = serde_json::to_value(s).unwrap_or_default();
+    let stored = |s: &RunSummary| ham_core::render::phase_listed(Some(s.status), Some(s.phase));
+    v["phase"] = json!(listed_phase(s, stored));
+    if let Some(reason) = ham_core::held::blocked_reason(s) {
+        v["statusReason"] = json!(reason);
     }
     v
 }

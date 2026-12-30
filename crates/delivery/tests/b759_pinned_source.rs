@@ -152,8 +152,7 @@ async fn b759_the_validator_reads_the_recorded_version_and_not_the_newer_one() {
     let out = w.v.validate(&req).await.unwrap();
     assert!(out.pass, "{:?}", out.violations);
     assert_eq!(out.head_sha, my_head);
-    // Only agentd's version of the source was downloaded; the key itself was never read without a version. (The validator then reads the verified
-    // copy it just wrote, which is another key.)
+    // Only agentd's version of the source was downloaded; the key itself was never read without a version.
     let reads = w.v.blobs.reads.lock().unwrap().clone();
     assert!(reads.contains(&format!("{}@v-agentd", key())), "{reads:?}");
     assert!(!reads.contains(&key()), "{reads:?}");

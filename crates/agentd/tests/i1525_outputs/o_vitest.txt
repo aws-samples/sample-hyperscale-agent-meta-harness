@@ -1,0 +1,26 @@
+
+ RUN  v5.1.2 /w/vv
+
+stdout | a.test.mjs > a
+text
+
+ ❯ a.test.mjs (3 tests | 1 failed | 1 todo) 6ms
+   ✓ a 2ms
+   × b 2ms
+   □ c
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  a.test.mjs > b
+Error: no
+ ❯ a.test.mjs:1:196
+
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 1 passed | 1 todo (3)
+   Start at  19:31:59
+   Duration  133ms (import 40%, tests 23%, transform 19%, worker 17%, environment 1%)
+

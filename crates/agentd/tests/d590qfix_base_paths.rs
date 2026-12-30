@@ -18,7 +18,7 @@ use std::time::Duration;
 
 /// Behaviour that existed: a command that exits 1 and names its failure, one that passes, one stopped at its limit (with a child of its
 /// own, which the leg's look finds) and one the plan never started (a failed `setup:` line stops the steps behind it). report.md shows each
-/// with its exit code, counts, limit and log, and says `unknown` with the reason for the stopped one and the one not run.
+/// with its exit code, limit and log, and says `unknown` with the reason for the stopped one and the one not run.
 #[tokio::test(flavor = "multi_thread")]
 async fn d590qfix_state_lines_of_failing_passing_timed_out_and_skipped_commands() {
     let r = repo_with(
@@ -43,14 +43,7 @@ async fn d590qfix_state_lines_of_failing_passing_timed_out_and_skipped_commands(
         named(&text),
         ["  - sh check.sh :: tests/test_calc.py::test_old"]
     );
-    assert!(
-        text.contains("counts: 1 passed, 1 failed, 0 skipped"),
-        "{text}"
-    );
-    assert!(
-        text.contains("counts: 3 passed, 0 failed, 0 skipped"),
-        "{text}"
-    );
+    assert!(!text.contains("counts: "), "{text}");
     assert!(text.contains("limit: 2 s"), "{text}");
     assert!(
         text.contains("failing: unknown: timed out at the limit of 2 s"),

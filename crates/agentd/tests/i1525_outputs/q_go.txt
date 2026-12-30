@@ -1,0 +1,6 @@
+text
+--- FAIL: TestB (0.00s)
+    o_test.go:4: no
+FAIL
+FAIL	x	0.002s
+FAIL

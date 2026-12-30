@@ -5,7 +5,7 @@
 //! `NODE_ENV=production NPM_CONFIG_OMIT=dev bash scripts/test-ui-unit.sh` while the script still lacked `--include=dev` (`vitest: command not found`).
 //! The report picked those rows because (1) a later green run typed as `timeout 240 bash scripts/test-unit.sh` was not read as a test command, and
 //! (2) a script the model ran in two spellings took the spelling whose last run came first. The rows below are the relevant lines of those logs.
-//! Nothing here starts a process except the one contract test at the end, which runs two stand-in scripts.
+//! Nothing here starts a process.
 #![allow(clippy::unwrap_used)]
 
 #[allow(unused_imports)]
@@ -13,14 +13,8 @@ use crate::common;
 
 use agentd::direct::report::command::strip_timeout;
 use agentd::direct::report::plan::{Plan, PlannedStep, is_focused, is_test_command, plan};
-use agentd::direct::report::run::{RunEnv, run_step_scanned};
-use harness_protocol::direct::{
-    LoggedRun, TestCommandSource, TestCounts, TestReport, TestReportStatus, TestStepRole,
-};
-use std::collections::BTreeMap;
-use std::os::unix::fs::PermissionsExt;
+use harness_protocol::direct::{LoggedRun, TestCommandSource, TestStepRole};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 fn write(path: &Path, text: &str) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -340,135 +334,4 @@ fn b767_gotestsum_commands_are_test_commands_and_other_go_run_commands_are_not()
     }
     assert!(is_focused("gotestsum -- -run TestA ./..."));
     assert!(!is_focused("gotestsum -- -count=1 ./..."));
-}
-
-// ---- the contract: what a delivered events report states ---------------------------------------------------------------------
-
-fn executable(path: &Path, text: &str) {
-    write(path, text);
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
-}
-
-fn env_for(work: &Path) -> RunEnv {
-    RunEnv {
-        sandbox: None,
-        work: work.to_path_buf(),
-        run_as: None,
-        path: vec![PathBuf::from("/usr/bin"), PathBuf::from("/bin")],
-        engine_env: BTreeMap::new(),
-        engine_home: None,
-        cargo_config: None,
-        tmp: None,
-    }
-}
-
-/// The three steps of an events report, as the report makes them: the planner reads the log of the delivered tree, the runner runs the scripts
-/// (here stand-ins that print the end of the real output of the gate's scripts) and the protocol makes the summary a reader sees.
-#[tokio::test]
-async fn b767_an_events_report_states_go_counts_like_the_web_and_java_reports_do() {
-    let outputs = [
-        (
-            "scripts/test-unit.sh",
-            include_str!("b767_fixtures/events_a_unit.txt"),
-        ),
-        (
-            "scripts/test-integration.sh",
-            include_str!("b767_fixtures/events_a_integration.txt"),
-        ),
-        (
-            "scripts/test-e2e.sh",
-            include_str!("b767_fixtures/events_a_e2e.txt"),
-        ),
-    ];
-    let root = tree("b767-contract", &[], EVENTS_LOG, None);
-    for (script, out) in outputs {
-        let data = format!("{script}.out");
-        write(&root.join(&data), out);
-        executable(
-            &root.join(script),
-            &format!(
-                "#!/bin/sh\ncat \"$(dirname \"$0\")/{}\"\n",
-                data.trim_start_matches("scripts/")
-            ),
-        );
-    }
-    let steps = tests_of(&root);
-    assert_eq!(steps.len(), 3);
-    let env = env_for(&root);
-    let mut ran = Vec::new();
-    for p in &steps {
-        let (s, _) = run_step_scanned(&env, p, &root, Duration::from_secs(30), 4096).await;
-        ran.push(s);
-    }
-    for s in &ran {
-        assert_eq!(s.exit_code, Some(0), "{}", s.command);
-        assert_eq!(s.counts_from.as_deref(), Some("gotestsum"), "{}", s.command);
-        assert_eq!(
-            s.logged,
-            logged(0, None, None),
-            "{}: the row beside the step is the last green run, not exit 127",
-            s.command
-        );
-    }
-    assert_eq!(
-        ran[0].counts,
-        Some(TestCounts {
-            passed: 80,
-            failed: 0,
-            skipped: 0
-        })
-    );
-    assert_eq!(
-        ran[1].counts,
-        Some(TestCounts {
-            passed: 8,
-            failed: 0,
-            skipped: 0
-        })
-    );
-    assert_eq!(
-        ran[2].counts,
-        Some(TestCounts {
-            passed: 1,
-            failed: 0,
-            skipped: 0
-        })
-    );
-    let report = TestReport {
-        schema_version: 1,
-        run_id: "R1".into(),
-        head_sha: "a".repeat(40),
-        status: TestReportStatus::Ran,
-        reason: None,
-        started_at: None,
-        duration_ms: 1,
-        steps: ran,
-        summary: None,
-    };
-    let summary = report.summary();
-    assert!(summary.all_exit_zero);
-    assert!(
-        summary.counts.is_some(),
-        "counts are read for every test step"
-    );
-    assert!(
-        summary
-            .details
-            .iter()
-            .all(|d| !d.contains("counts not read")),
-        "{:?}",
-        summary.details
-    );
-    assert!(
-        summary
-            .details
-            .contains(&"`bash scripts/test-unit.sh`: exit 0, 80 passed, 0 failed.".to_string()),
-        "{:?}",
-        summary.details
-    );
-    // The same rule as for the other runners: the largest step of one runner stands for its group.
-    assert_eq!(
-        summary.claim().as_deref(),
-        Some("repository tests pass in a clean checkout: 80 of 80")
-    );
 }

@@ -957,3 +957,6 @@ mod i1509_unseen_questions;
 mod i1516_tests_line;
 
 mod i1527_report_after;
+
+mod i1504_not_started;
+mod i1527_report_shown;

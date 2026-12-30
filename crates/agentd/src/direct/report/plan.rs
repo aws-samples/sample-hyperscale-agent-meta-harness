@@ -196,7 +196,7 @@ pub(crate) fn first_words(command: &str) -> Vec<Vec<&str>> {
         .collect()
 }
 
-fn base(word: &str) -> &str {
+pub(super) fn base(word: &str) -> &str {
     word.rsplit('/').next().unwrap_or(word)
 }
 

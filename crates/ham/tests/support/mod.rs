@@ -1624,7 +1624,7 @@ impl Mem {
         self.object_as(run_id, &id, key, kind, bytes)
     }
 
-    fn object_as(
+    pub fn object_as(
         &self,
         run_id: &str,
         id: &str,

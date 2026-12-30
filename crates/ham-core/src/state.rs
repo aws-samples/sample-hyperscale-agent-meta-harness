@@ -1268,6 +1268,9 @@ impl RunView {
     }
 }
 
+/// Issue 1527: the `kind` of the run's last word about a test report that followed the delivery.
+pub const REPORT_ADDED_KIND: &str = "report-added";
+
 #[derive(Clone, Debug)]
 pub struct RunState {
     run_id: String,
@@ -1363,6 +1366,16 @@ impl RunState {
                 self.cursors.insert(shard, next);
             }
         }
+    }
+
+    /// Issue 1527: the harness's word that the test report which followed the delivery has ended, and whether the stage made the zip with it.
+    pub fn report_added(&self) -> Option<bool> {
+        let mut words = self.events.values().rev();
+        let word = words.find(|e| {
+            e.event_type == EventType::RunWaiting
+                && str_field(e, "kind").as_deref() == Some(REPORT_ADDED_KIND)
+        })?;
+        Some(typed(word, "packaged") == Some(true))
     }
 
     /// How many events the state holds (cheap: no view is built).

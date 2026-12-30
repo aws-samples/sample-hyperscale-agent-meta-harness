@@ -140,7 +140,7 @@
 //! is its one reader).
 //!
 //! The row `run.report_after_delivery` (issue 1527, after `run.keep_uploads`) has a run delivered before its clean-checkout test report runs. It is
-//! off by default and rides in no request: `config::report_after_delivery` gives `ham` the switch of the query word `reportAfter=1` of a start.
+//! on by default and rides in no request: `config::report_after_delivery` gives `ham` the switch of the query word `reportAfter=1` of a start.
 //!
 //! The row `ui.failed_output_lines` (issue 1475, before `ui.decisions_days`) is the count of the last lines of each failed step that `ham pull`
 //! and `ham watch` print under the Tests line; it rides in no request (`config::failed_output_lines` is its one reader).
@@ -2153,8 +2153,8 @@ pub static ROWS: [Row; 88] = [
     },
     Row {
         // Issue 1527: a query word of the start, no member of the request; the client reads the key when it connects.
-        default: DefaultValue::Bool(false),
-        default_text: "off",
+        default: DefaultValue::Bool(crate::config::REPORT_AFTER_DELIVERY_DEFAULT),
+        default_text: "on",
         applies: Applies::Restart,
         since: 1,
         group: Group::Run,
@@ -2164,7 +2164,7 @@ pub static ROWS: [Row; 88] = [
             "run.report_after_delivery",
             Kind::Bool,
             "Report after",
-            "On, a run is delivered as soon as its work is stored, before the clean-checkout test report runs. The first zip and the pull request then say that no report had been added. When the report has ended, the stage makes a second zip with it and adds its result to the pull request as a comment, and `ham pull` takes that zip. Off, a run is delivered after its report. A stage or a worker that cannot do it keeps the order of off.",
+            "On, a run is delivered as soon as its work is stored, before the clean-checkout test report runs. The first zip and the pull request then say that no report had been added. When the report has ended, the stage makes a second zip with it and adds its result to the pull request as a comment. The terminal app takes that zip and shows the result; `ham pull` takes it too. Off, a run is delivered after its report. A stage or a worker that cannot do it keeps the order of off.",
         )
     },
     Row {
@@ -2531,7 +2531,7 @@ pub static ROWS: [Row; 88] = [
                 unit: "lines",
             },
             "Failed output",
-            "How many of the last lines of each failed command's output ham pull and ham watch print under the Tests line, one block per command of the clean-checkout test report that exited with a code other than 0 or timed out. The text is the report's own, redacted by the harness before it was kept. 0 prints no block. The terminal app keeps its one Tests line.",
+            "How many of the last lines of each failed command's output ham pull and ham watch print under the Tests line, one block per command of the clean-checkout test report that exited with a code other than 0 or timed out. The text is the report's own, redacted by the harness before it was kept. 0 prints no block. ham watch in a script prints them only when the report came before the delivery. The terminal app keeps its one Tests line.",
         )
     },
     Row {

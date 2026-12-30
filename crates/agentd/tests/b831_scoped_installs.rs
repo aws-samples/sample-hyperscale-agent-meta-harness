@@ -352,7 +352,7 @@ async fn b831_a_failed_npm_install_leaves_the_go_suite_running() {
     assert_eq!(s.claim(), None);
     assert_eq!(
         s.sentence(),
-        "Setup `npm ci` exited 1 in a clean checkout, so `npm test` did not run; for the test commands that ran, the runner reported 2 passed, 0 failed."
+        "Setup `npm ci` exited 1 in a clean checkout, so `npm test` did not run; for the test commands that ran, the runner's test counts could not be read."
     );
 }
 
@@ -381,7 +381,7 @@ async fn b831_a_logged_python_command_runs_as_written_when_its_environment_canno
     assert_eq!(
         s.sentence(),
         format!(
-            "Setup `{VENV_INSTALL}` exited 1 in a clean checkout, so the test commands ran without it; the runner reported 5 passed, 0 failed."
+            "Setup `{VENV_INSTALL}` exited 1 in a clean checkout, so the test commands ran without it; the runner's test counts could not be read."
         )
     );
 }

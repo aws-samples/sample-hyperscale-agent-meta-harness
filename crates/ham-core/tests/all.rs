@@ -785,3 +785,5 @@ mod i1507_interrupts_per_session;
 mod i1510_closed_words;
 
 mod i1527_report_after_key;
+
+mod i1504_not_started;

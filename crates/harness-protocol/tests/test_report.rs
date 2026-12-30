@@ -1298,9 +1298,9 @@ fn i1473_a_stored_report_of_the_left_out_step_reads_the_new_note() {
     assert_eq!(back.plan_note(), Some(I1473_NOTE));
 }
 
-// ---- pytest stopped while collecting the tests --------------------------------------------------------------------
+// ---- the output of a command gives no number (issue 1543) -----------------------------------------------------------------------------------
 
-/// The end of the pilot's output: pytest stopped while it collected the tests and ran none.
+/// The end of an output in which a pytest run stopped while it collected the tests: the step's own, or one that a test of the step printed.
 const COLLECTION_STOP_TAIL: &str = "E   ModuleNotFoundError: No module named 'flask'\nHint: make sure your test modules/packages have valid Python names.\n=========================== short test summary info ============================\nERROR tests/test_a.py\n!!!!!!!!!!!!!!!!!!! Interrupted: 381 errors during collection !!!!!!!!!!!!!!!!!!!\n381 errors in 21.45s\n";
 
 fn stopped_in_collection(tail: &str) -> TestStep {
@@ -1310,79 +1310,36 @@ fn stopped_in_collection(tail: &str) -> TestStep {
 }
 
 #[test]
-fn i1076_a_pytest_stop_during_collection_is_said_as_errors_and_never_as_failed_tests() {
+fn i1543_a_number_of_errors_in_the_output_is_not_said() {
     let s = report(vec![stopped_in_collection(COLLECTION_STOP_TAIL)]).summary();
-    assert_eq!(s.collection_errors, Some(381));
-    assert_eq!(s.counts, None);
-    assert_eq!(s.claim(), None);
-    let sentence = s.sentence();
     assert_eq!(
-        sentence,
-        "`python3 -m pytest -q` exited 2 in a clean checkout; pytest stopped while collecting the tests, with 381 errors during collection, so that command ran no test."
+        (s.collection_errors, s.counts, s.claim()),
+        (None, None, None)
     );
-    assert_eq!(banned_claim_word(&sentence), None);
-    assert_eq!(
-        s.details,
-        [
-            "`python3 -m pytest -q`: exit 2, stopped while collecting the tests (381 errors during collection)."
-        ]
-    );
-    let one = report(vec![stopped_in_collection(
-        "!!!!!!!! Interrupted: 1 error during collection !!!!!!!!\n1 error in 0.20s\n",
-    )])
-    .summary();
-    assert_eq!(one.collection_errors, Some(1));
-    assert!(
-        one.sentence()
-            .ends_with("with 1 error during collection, so that command ran no test."),
-        "{}",
-        one.sentence()
-    );
-}
-
-#[test]
-fn i1076_errors_of_tests_that_ran_and_other_outputs_are_no_collection_stop() {
-    // A summary with errors of tests that ran has no stop line: the step keeps its counts and the wording of before.
-    let mut ran = step(
-        TestStepRole::Test,
-        "python3 -m pytest -q",
-        Some(1),
-        Some((5, 2, 0)),
-    );
-    ran.output_tail = "===== 5 passed, 2 errors in 1.20s =====\n".into();
-    let s = report(vec![ran]).summary();
-    assert_eq!(s.collection_errors, None);
     assert_eq!(
         s.sentence(),
-        "`python3 -m pytest -q` exited 1 in a clean checkout; the runner reported 5 passed, 2 failed."
+        "`python3 -m pytest -q` exited 2 in a clean checkout; the runner's test counts could not be read."
     );
-    // A step with counts keeps them even when an earlier run in its output stopped during collection.
-    let mut later = stopped_in_collection(COLLECTION_STOP_TAIL);
-    later.counts = Some(TestCounts {
-        passed: 3,
-        failed: 1,
-        skipped: 0,
-    });
-    assert_eq!(report(vec![later]).summary().collection_errors, None);
-    // A line that only looks like it, and a step that passed, are no stop.
-    for tail in [
-        "Interrupted: 3 errors during setup\n",
-        "Interrupted: many errors during collection\n",
-        "note: Interrupted: 3 errors during collection\n",
-    ] {
-        assert_eq!(
-            report(vec![stopped_in_collection(tail)])
-                .summary()
-                .collection_errors,
-            None,
-            "{tail}"
-        );
-    }
+    assert_eq!(
+        s.details,
+        ["`python3 -m pytest -q`: exit 2, counts not read."]
+    );
+    let s = report(vec![
+        runner_step("python3 -m pytest -q tests/test_a.py", "pytest", (7, 0, 0)),
+        stopped_in_collection(COLLECTION_STOP_TAIL),
+    ])
+    .summary();
+    assert_eq!(
+        s.sentence(),
+        "1 of 2 test commands failed in a clean checkout. `python3 -m pytest -q` exited 2; its test counts could not be read."
+    );
 }
 
 #[test]
 fn i1076_the_collection_errors_member_is_left_out_when_unset_and_round_trips_when_set() {
-    let s = report(vec![stopped_in_collection(COLLECTION_STOP_TAIL)]).summary();
+    // No build sets it now; a summary that an older build stored is still read.
+    let mut s = report(vec![stopped_in_collection(COLLECTION_STOP_TAIL)]).summary();
+    s.collection_errors = Some(381);
     let v = serde_json::to_value(&s).unwrap();
     assert_eq!(v["collectionErrors"], json!(381));
     let back: TestReportSummary = serde_json::from_value(v).unwrap();
@@ -2047,29 +2004,4 @@ fn i1078_the_value_of_a_known_option_is_no_file_and_the_steps_still_add_up() {
         .summary();
         assert_eq!(s.counts, counts(40, 0, 0), "{a} | {b}");
     }
-}
-
-#[test]
-fn i1076_the_sentence_of_a_collection_stop_speaks_of_its_own_command() {
-    let s = report(vec![
-        runner_step("python3 -m pytest -q tests/test_a.py", "pytest", (7, 0, 0)),
-        stopped_in_collection(COLLECTION_STOP_TAIL),
-    ])
-    .summary();
-    assert_eq!(s.collection_errors, Some(381));
-    assert_eq!(
-        s.sentence(),
-        "1 of 2 test commands failed in a clean checkout. `python3 -m pytest -q` exited 2; pytest stopped while collecting its tests, with 381 errors during collection, so none of its tests ran."
-    );
-    assert_eq!(banned_claim_word(&s.sentence()), None);
-}
-
-#[test]
-fn i1076_a_command_stopped_at_its_time_limit_is_no_collection_stop() {
-    let mut stopped = step(TestStepRole::Test, "python3 -m pytest -q", None, None);
-    stopped.output_tail = COLLECTION_STOP_TAIL.to_string();
-    assert!(stopped.timed_out);
-    let s = report(vec![stopped]).summary();
-    assert_eq!(s.collection_errors, None);
-    assert!(!s.sentence().contains("collecting"), "{}", s.sentence());
 }

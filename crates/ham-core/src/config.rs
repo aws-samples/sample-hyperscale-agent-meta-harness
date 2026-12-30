@@ -473,8 +473,8 @@ pub struct RunTable {
     /// the member `--keep-uploads` sends for one run. Unset and `false` leave the stage to delete them when the run ends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_uploads: Option<bool>,
-    /// Issue 1527: `true` has a run delivered before its clean-checkout test report runs; the report is added after. The start says it with the
-    /// query word `reportAfter=1`. Unset and `false` keep the delivery behind the report.
+    /// Issue 1527: a run is delivered before its clean-checkout test report runs, and the report is added after. The start says it with the
+    /// query word `reportAfter=1`. `false` keeps the delivery behind the report.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report_after_delivery: Option<bool>,
     /// Issue 578: which DOX starter `ham rules init` installs in the skill `lifecycle-delivery`: `off`, `on` (the default) or `hard`. Read by
@@ -854,13 +854,16 @@ pub fn wait_for_stage_update(cfg: &Config) -> bool {
         .unwrap_or(true)
 }
 
-/// Issue 1527: whether a start asks for the delivery before the clean-checkout test report: `run.report_after_delivery`, off unless the file
-/// says `true`.
+/// Issue 1527: whether a start asks for the delivery before the clean-checkout test report: `run.report_after_delivery`.
 pub fn report_after_delivery(cfg: &Config) -> bool {
     cfg.run
         .as_ref()
-        .is_some_and(|r| r.report_after_delivery == Some(true))
+        .and_then(|r| r.report_after_delivery)
+        .unwrap_or(REPORT_AFTER_DELIVERY_DEFAULT)
 }
+
+/// What `run.report_after_delivery` is when the file does not set it.
+pub const REPORT_AFTER_DELIVERY_DEFAULT: bool = true;
 
 /// The default of `api_endpoint_lookup_wait_seconds` (issue 1459): a command keeps trying a call for 120 s while the stage address does not
 /// resolve. The miss of issue 1459 lasted at least about 37 s and at most about 85 s.

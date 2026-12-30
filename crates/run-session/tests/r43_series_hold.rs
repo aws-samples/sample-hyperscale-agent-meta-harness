@@ -14,7 +14,7 @@ use control_api::handler::DeployLock;
 use harness_protocol::api::v1::{Schedule, StartWhen};
 use harness_protocol::common::{parse_utc_unix, rfc3339_of_unix};
 use harness_protocol::envelope::{Authority, EventType, Payload};
-use harness_protocol::goal::GoalStatus;
+use harness_protocol::goal::{GoalPhase, GoalStatus};
 use harness_protocol::store::{RunItem, s3};
 use harness_protocol::target::RunTarget;
 use run_session::error::RunSessionError;
@@ -326,6 +326,8 @@ async fn r43_a_hold_that_cannot_start_blocks_the_next_run_and_keeps_the_start() 
     assert_eq!(next.len(), 1);
     // Nothing would start it: it is blocked with the reason, never listed as waiting.
     assert_eq!(next[0].status, GoalStatus::Blocked, "{next:?}");
+    // Issue 1504: it is stored as a run that did not start.
+    assert_eq!(next[0].phase, GoalPhase::Planning, "{next:?}");
     let stopped = waiting(&mem, RUN, "series-stopped");
     assert_eq!(stopped.len(), 1, "{stopped:?}");
     let reason = stopped[0]["reason"].as_str().unwrap();

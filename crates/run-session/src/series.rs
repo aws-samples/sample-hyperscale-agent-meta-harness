@@ -171,10 +171,7 @@ where
             // Nothing would start the next run: it is blocked with the reason, never listed as waiting.
             let reason =
                 format!("did not start: the stage could not hold this run of the series ({e})");
-            let state = json!({
-                "failure": {"Error": "HeldRunNotStarted", "Cause": reason},
-                "plan": {"result": {"outcome": "stopped_setup_failed", "detail": reason}},
-            });
+            let state = crate::hold::never_started(&reason);
             // Issue 1515: tried twice, since no hold looks at this run; a try goes on where the one before stopped.
             let block = || crate::finalize::mark_blocked_as(deps, &next, &state, true);
             let (min, max) = (Duration::from_millis(200), Duration::from_millis(400));

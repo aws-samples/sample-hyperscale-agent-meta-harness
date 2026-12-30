@@ -1,6 +1,6 @@
 //! Issue 1346: a command of the clean-checkout report that failed while the disk was full is told apart by measurement. The free bytes and the
 //! free inodes of the volumes a command writes to are read before it, while it runs, when it fails and after it; the words "No space left on
-//! device" count as a full disk only together with a volume below its mark, and as "may have" without one. The exit code and the counts stay
+//! device" count as a full disk only together with a volume below its mark, and as "may have" without one. The exit code stays
 //! as the runner gave them.
 //!
 //! No test fills a disk: the figures come from a stand-in ([`Figures`]) that reads them from a file the test's own command writes, so a command
@@ -22,7 +22,7 @@ use agentd::direct::report::{ReportHook, Settings, run_steps};
 use agentd::events::EventRecorder;
 use direct_support::{Direct, Opts, RUN};
 use harness_protocol::direct::{
-    TestCounts, TestReport, TestReportStatus, TestReportSummary, TestStep, s3 as keys,
+    TestReport, TestReportStatus, TestReportSummary, TestStep, s3 as keys,
 };
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -143,18 +143,10 @@ fn summary_of(steps: Vec<TestStep>) -> TestReportSummary {
     report.summary()
 }
 
-fn counts(passed: u32, failed: u32) -> Option<TestCounts> {
-    Some(TestCounts {
-        passed,
-        failed,
-        skipped: 0,
-    })
-}
-
 // ---- a runner that reports failed tests on a full disk ------------------------------------------------------------------------------------
 
-/// The ruling's case: the runner reports failed tests, the output names the full disk and the volume is below its mark. The exit code and the
-/// counts stay, and the sentence and the details say that the disk was full, with the volume, the bytes and the inodes.
+/// The ruling's case: the runner reports failed tests, the output names the full disk and the volume is below its mark. The exit code
+/// stays, and the sentence and the details say that the disk was full, with the volume, the bytes and the inodes.
 #[tokio::test(flavor = "multi_thread")]
 async fn i1346d_failed_tests_on_a_full_disk_say_that_the_disk_was_full() {
     let rig = Rig::new(
@@ -164,14 +156,14 @@ async fn i1346d_failed_tests_on_a_full_disk_say_that_the_disk_was_full() {
     );
     let done = rig.steps().await;
     assert_eq!(done[0].exit_code, Some(1));
-    assert_eq!(done[0].counts, counts(1, 2), "{:?}", done[0]);
+    assert_eq!(done[0].counts, None, "{:?}", done[0]);
     let s = summary_of(done);
     assert_eq!(s.claim(), None);
     let sentence = s.sentence();
     let full = "room on the disk (it was full when the command failed, with 0 of 8000 MiB and 400000 of 500000 inodes free on the report's volume)";
     assert!(sentence.contains(full), "{sentence}");
     assert!(
-        sentence.contains("exited 1") && sentence.contains("1 passed, 2 failed"),
+        sentence.contains("exited 1") && sentence.contains("test counts could not be read"),
         "{sentence}"
     );
     assert!(s.details[0].contains(full), "{:?}", s.details);
@@ -238,7 +230,7 @@ async fn i1346d_the_words_with_room_on_every_volume_say_may_have() {
         "echo 'No space left on device'; echo '1 passed, 2 failed in 0.01s'; exit 1\n",
     );
     let done = rig.steps().await;
-    assert_eq!(done[0].counts, counts(1, 2));
+    assert_eq!(done[0].counts, None);
     let sentence = summary_of(done).sentence();
     assert!(
         sentence.contains("it may have been full, by the command's words alone, with 5000 of 8000 MiB and 400000 of 500000 inodes free on the report's volume"),
@@ -285,10 +277,7 @@ async fn i1346d_a_failure_with_room_and_a_pass_read_as_before() {
         "echo 'handled: No space left on device'; echo '2 passed in 0.01s'\n",
     );
     let s = summary_of(rig.steps().await);
-    assert_eq!(
-        s.claim().as_deref(),
-        Some("repository tests pass in a clean checkout: 2 of 2")
-    );
+    assert_eq!((s.claim(), s.all_exit_zero), (None, true));
 }
 
 // ---- the commands behind it, and a setup line ---------------------------------------------------------------------------------------------
@@ -313,7 +302,7 @@ async fn i1346d_the_commands_behind_it_run_only_when_the_disk_has_room_again() {
         ROOM,
         &format!("{again}\necho '3 passed in 0.01s'\n"),
     );
-    assert_eq!(room.steps().await[1].counts, counts(3, 0));
+    assert_eq!(room.steps().await[1].counts, None);
 }
 
 /// An ordinary failure in front of it does not hide it: the sentence speaks of the first failed command, and says that a later one had no room.
@@ -329,7 +318,7 @@ async fn i1346d_an_earlier_failure_does_not_hide_the_full_disk_of_a_later_comman
         let commands =
             format!("echo '4 passed, 1 failed in 0.01s'; exit 1\necho '0 400000' > $F; {end}\n");
         let done = Rig::new(label, ROOM, &commands).steps().await;
-        assert_eq!((done[0].exit_code, done[0].counts), (Some(1), counts(4, 1)));
+        assert_eq!((done[0].exit_code, done[0].counts), (Some(1), None));
         let sentence = summary_of(done).sentence();
         assert!(
             sentence.contains("room on the disk for the later command `echo '0 400000'")
@@ -452,7 +441,7 @@ async fn i1346d_little_room_before_the_first_command_is_said_first_and_the_comma
         workspace: VolumeKind::Disk,
     };
     let (d, r) = run_on(low, 960, "setup: true\necho '3 passed in 0.01s'\n").await;
-    assert_eq!(r.steps[1].counts, counts(3, 0), "it tries anyway: {r:?}");
+    assert_eq!(r.steps[1].counts, None, "it tries anyway: {r:?}");
     let events = d.aws.events();
     let said: Vec<(usize, String)> = events
         .iter()
@@ -632,7 +621,7 @@ async fn i1346d_a_checkout_that_fails_without_room_names_the_figures() {
     );
 }
 
-/// An install that failed in front of it for a reason of its own leads the sentence, which then gives the counts of the commands that ran:
+/// An install that failed in front of it for a reason of its own leads the sentence, which then speaks of the commands that ran:
 /// a command whose tests failed on a full disk is one of them, and the sentence and its line in the details name the disk.
 #[tokio::test(flavor = "multi_thread")]
 async fn i1346d_a_failed_install_in_front_does_not_turn_it_into_plain_failed_tests() {
@@ -646,19 +635,19 @@ async fn i1346d_a_failed_install_in_front_does_not_turn_it_into_plain_failed_tes
     install.output_tail = "npm error 404\n".into();
     steps.insert(0, install);
     tell_full_disks(&mut steps, 4096);
-    assert_eq!(
-        (steps[1].exit_code, steps[1].counts),
-        (Some(1), counts(1, 2))
-    );
+    assert_eq!((steps[1].exit_code, steps[1].counts), (Some(1), None));
     let s = summary_of(steps);
     let sentence = s.sentence();
     assert!(
-        sentence.contains("1 passed, 2 failed") && sentence.contains(" The disk was full when `"),
+        sentence.contains("test counts could not be read")
+            && sentence.contains(" The disk was full when `"),
         "{sentence}"
     );
     assert!(
-        s.details.iter().any(|d| d
-            .contains("exit 1, 1 passed, 2 failed; it ran without room on the disk (it was full")),
+        s.details
+            .iter()
+            .any(|d| d
+                .contains("exit 1, counts not read; it ran without room on the disk (it was full")),
         "{:?}",
         s.details
     );
@@ -690,7 +679,7 @@ fn behind_a_failed_install(step: TestStep) -> Vec<TestStep> {
     vec![install, step]
 }
 
-/// The words alone hide no failed test: behind a failed install the command stays one that ran, and its counts are read.
+/// The words alone hide no failed test: behind a failed install the command stays one that ran.
 #[tokio::test(flavor = "multi_thread")]
 async fn i1346d_the_words_alone_turn_no_failed_tests_into_not_run() {
     use agentd::direct::report::run::tell_full_disks;
@@ -701,18 +690,40 @@ async fn i1346d_the_words_alone_turn_no_failed_tests_into_not_run() {
     let mut steps = behind_a_failed_install(done[0].clone());
     tell_full_disks(&mut steps, 4096);
     assert!(!steps[1].is_not_run(), "{}", steps[1].output_tail);
-    assert_eq!(steps[1].counts, counts(1, 2));
+    assert_eq!(steps[1].counts, None);
 }
 
-/// A command whose tests failed on a full disk keeps its exit code and the runner's counts in the line EVIDENCE.md prints, beside the figures.
+/// A command whose tests failed on a full disk keeps its exit code in the line EVIDENCE.md prints, beside the figures.
 #[tokio::test(flavor = "multi_thread")]
-async fn i1346d_the_details_keep_the_exit_code_and_the_counts_of_a_command_on_a_full_disk() {
+async fn i1346d_the_details_keep_the_exit_code_of_a_command_on_a_full_disk() {
     use agentd::direct::report::run::tell_full_disks;
     let done = Rig::new("i1346d-kept-counts", ROOM, FAILS_FULL)
         .steps()
         .await;
     let mut steps = behind_a_failed_install(done[0].clone());
     tell_full_disks(&mut steps, 4096);
+    let details = summary_of(steps).details;
+    assert!(
+        details
+            .iter()
+            .any(|d| d.contains("exit 1, counts not read;") && d.contains("with 0 of 8000 MiB")),
+        "{details:?}"
+    );
+}
+
+/// Failed tests that only the runner's file tells, and no line of the output, keep the command one that ran, with its exit code and its counts.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1346d_the_details_keep_the_exit_code_and_the_counts_of_a_command_on_a_full_disk() {
+    use agentd::direct::report::run::tell_full_disks;
+    let rig = Rig::new("i1346d-kept-file", ROOM, "./cargo nextest run\n");
+    common::nextest_stand_in(
+        &rig.root,
+        &common::nextest_results(&[[3, 0, 0, 2]]),
+        "echo '0 400000' > ../figures; echo 'No space left on device'; exit 1\n",
+    );
+    let mut steps = behind_a_failed_install(rig.steps().await.remove(0));
+    tell_full_disks(&mut steps, 4096);
+    assert!(!steps[1].is_not_run(), "{:?}", steps[1]);
     let details = summary_of(steps).details;
     assert!(
         details

@@ -24,7 +24,7 @@
 //!   without the rewrite.
 //! - The flagged values live only in the validator's memory: never in a log line, a command argument, an error text or a file.
 
-use crate::checks::harness_ref;
+use crate::bundle::Packed;
 use crate::error::DeliveryError;
 use crate::export::{CommitMap, EXPORT_TRAILER, ExportKind, ExportRecord, export_key};
 use crate::files::sha256_file;
@@ -1052,24 +1052,12 @@ async fn publish<B: Blobs, S: SecretScanner>(
             verified_bundle_key(&r.run_id)
         )),
     };
-    let hr = harness_ref(&r.run_id)?;
-    v.git.update_ref(repo, hr.as_str(), &rewritten.tip).await?;
-    let bundle = work.join("rewritten.bundle");
-    v.git.bundle_create(repo, &bundle, &[hr.as_str()]).await?;
-    let (sha256_hex, size) = sha256_file(&bundle)?;
-    if size > r.limits.max_bundle_bytes {
+    let packed = Packed::new(&v.git, repo, work, &r.run_id, &rewritten.tip).await?;
+    let sha256_hex = packed.sha256_hex.clone();
+    if packed.size_bytes > r.limits.max_bundle_bytes {
         return Ok(Err(NotKept::BundleSize));
     }
-    v.blobs
-        .put_file(
-            &verified_bundle_key(&r.run_id),
-            &bundle,
-            &PutMeta {
-                content_type: "application/octet-stream",
-                sha256_hex: sha256_hex.clone(),
-            },
-        )
-        .await?;
+    packed.publish(&v.blobs, &v.bucket, &r.run_id).await?;
     let base = r.base_sha.as_deref();
     v.publish_changes(work, r, &rewritten.tip, base, &judged.changes)
         .await;

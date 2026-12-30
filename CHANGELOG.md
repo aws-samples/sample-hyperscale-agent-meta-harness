@@ -6,6 +6,22 @@ The root `VERSION` file supplies the version shown on every terminal screen as `
 
 ## [Unreleased]
 
+## [5.84] - 2026-12-29
+
+### Changed
+
+- Runs deliver before the test report is ready, so runs waiting with `--after` start sooner. The terminal app shows results later, and pull requests get a comment. In scripts, `ham watch` ends before results are ready. Use `ham pull <runId>` later for the report. Update the stage and `ham`. Restore report-first delivery with `ham config set run.report_after_delivery off` and restart the terminal app.
+
+- After a stage update, test counts appear only for pytest, run as `python3 -m pytest` or `pytest`, and for `cargo nextest run` (0.9.143 or later). Put the pytest or nextest command on its own line in `.ham/test-command` to see counts. Other commands show no counts, but their exit codes still decide pass or fail.
+
+- Update the stage to spend less time fetching large repositories, checking changes, opening pull requests and packing ZIP files. The delivered ZIP can be larger.
+
+### Fixed
+
+- Update the stage and `ham` so that `ham runs`, `ham watch`, `ham pull` and the terminal app show `did not start` and the reason for runs whose coding agent never started. `ham watch --json` shows `completed: false`, and `ham watch` exits with code 12. Runs already stored as complete still show as complete.
+
+- With reports set to follow delivery, a pull request that merges between attempts gets one test report comment instead of two.
+
 ## [5.83] - 2026-12-29
 
 ### Added

@@ -47,6 +47,13 @@ pub fn held_words(r: &RunSummary) -> Option<String> {
     }
 }
 
+/// Issue 1504: why a run is blocked, as `code: sentence`: the stored reason, else what a run waited for that never started.
+pub fn blocked_reason(r: &RunSummary) -> Option<String> {
+    let waited = || held_words(r).map(|w| format!("blocked: {w}"));
+    let blocked = r.status == GoalStatus::Blocked;
+    r.status_reason.clone().or_else(waited).filter(|_| blocked)
+}
+
 /// Issue 1466: what happens next to a run the stage holds, in the order of [`held_words`] (the stage's update first): it starts by itself
 /// when the named run delivers (and `ham watch <run>` follows that run), at its time, or after the stage's update. `None` for a run that
 /// is not held ([`is_held`]) and for a held run whose members name nothing.

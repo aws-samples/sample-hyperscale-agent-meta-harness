@@ -105,7 +105,10 @@ async fn i1208_a_setup_line_reads_a_file_of_the_attachments_folder_and_the_tests
         assert_eq!(s.role, TestStepRole::Test);
         assert!(!s.is_not_run(), "{s:?}");
         assert_eq!(s.exit_code, Some(0), "{s:?}");
-        assert_eq!(s.counts.unwrap().passed, i as u32 + 1, "{s:?}");
+        assert!(
+            s.output_tail.contains(&format!("{} passed", i as u32 + 1)),
+            "{s:?}"
+        );
     }
     assert_eq!(status, TestReportStatus::Ran);
 }

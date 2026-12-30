@@ -55,7 +55,16 @@ struct Left {
 }
 
 /// Reads what the session `work` left: the summary, then the final bundle, then the saved copies ([`saved_head`]).
-async fn left_by<B: Blobs>(blobs: &B, bucket: &str, asked: &Asked<'_>, work: &Ended) -> Res<Left> {
+async fn left_by<S, T, M, R, B, P>(
+    deps: &Deps<S, T, M, R, B, P>,
+    asked: &Asked<'_>,
+    work: &Ended,
+) -> Res<Left>
+where
+    S: Store,
+    B: Blobs,
+{
+    let (blobs, bucket) = (&deps.blobs, &deps.cfg.bucket);
     let (run_id, slice, trust) = (asked.run_id, work.slice, &work.trust);
     // An end-of-run object that is not the one agentd recorded is not used, and the run's final files are not delivered.
     let mut refusal = None;
@@ -80,6 +89,12 @@ async fn left_by<B: Blobs>(blobs: &B, bucket: &str, asked: &Asked<'_>, work: &En
     let mut written_over = None;
     if refusal.is_none() && head.is_none() {
         head = saved_head(blobs, asked, slice, &mut written_over).await?;
+    }
+    // Issue 1504: the base is no work of a run whose engine never started.
+    if let Some(h) = &head
+        && never_prompted(deps, asked, slice, summary.as_ref(), Some(&h.sha)).await?
+    {
+        head = None;
     }
     Ok(Left {
         summary,
@@ -328,7 +343,7 @@ where
     B: Blobs,
 {
     let (run_id, slice) = (asked.run_id, work.slice);
-    let left = left_by(&deps.blobs, &deps.cfg.bucket, asked, work).await?;
+    let left = left_by(deps, asked, work).await?;
     let ms = deps.cfg.now_ms();
     // The outcome and label: agentd's, else from how the state ended. The age of the session is read only when the name of
     // the failure needs it.

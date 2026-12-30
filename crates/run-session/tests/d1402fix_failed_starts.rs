@@ -50,6 +50,8 @@ enum Ends {
     Lost(String),
     /// The new session could not restore the work: a minute of the run's time.
     SetupFailed,
+    /// Issue 1504: the session checked out the base and ended before the prompt (the scan of the attached files found a line).
+    StoppedBeforeThePrompt,
 }
 
 struct World {
@@ -182,6 +184,14 @@ impl Lambdas for World {
                 self.mem.set_now_ms(now + (engine_s + 600) * 1000);
                 self.mem.put_snapshot_t(n, &head);
                 Wait::HeartbeatTimeout
+            }
+            Ends::StoppedBeforeThePrompt => {
+                self.mem.set_now_ms(now + 60_000);
+                self.mem.put_bundle_t(n);
+                let mut s = summary_n(n, DirectOutcome::StoppedSetupFailed, BASE);
+                s.git.files_changed = 0;
+                self.mem.put_summary_t(n, &s);
+                Wait::Success(turn_complete(n, "stopped_setup_failed", BASE, false))
             }
             Ends::SetupFailed => {
                 self.mem.set_now_ms(now + 60_000);
@@ -903,6 +913,21 @@ fn assert_outcome(mem: &Mem, outcome: &str, label: &str) {
     assert_eq!(completed["label"], json!(label), "{completed}");
 }
 
+/// Issue 1504: `blocked` in the phase `planning` is how the service stores a run whose engine never started, and `ham` reads nothing else.
+fn assert_stored_as_not_started(mem: &Mem) {
+    let run = mem.run();
+    let stored = (run.status, run.phase);
+    assert_eq!(
+        stored,
+        (
+            GoalStatus::Blocked,
+            harness_protocol::goal::GoalPhase::Planning
+        ),
+        "TRIGGER PRESENT: {:?}",
+        run.status_reason
+    );
+}
+
 /// The detail of the plan of a run whose starts never ran: no session started, and why the start of the last session did not run.
 fn assert_never_started_detail(mem: &Mem, session: u32, cause: &str) {
     let want = format!(
@@ -936,6 +961,7 @@ async fn i1464_starts_that_never_ran_until_the_time_ended_say_cline_did_not_star
     assert_trigger(&mem, ham_core::lost_session::END_TIME);
     assert_outcome(&mem, "stopped_setup_failed", "Cline did not start");
     assert_eq!(mem.run().status, GoalStatus::Blocked);
+    assert_stored_as_not_started(&mem);
     let reason = goal_blocked_reason(&mem);
     eprintln!("BLOCKED-REASON {reason}");
     assert!(reason.starts_with(NEVER_STARTED_TIME), "{reason}");
@@ -963,6 +989,7 @@ async fn i1464_an_opencode_run_whose_starts_never_ran_says_opencode_did_not_star
     assert_trigger(&mem, ham_core::lost_session::END_TIME);
     assert_outcome(&mem, "stopped_setup_failed", "OpenCode did not start");
     assert_eq!(mem.run().status, GoalStatus::Blocked);
+    assert_stored_as_not_started(&mem);
     let reason = goal_blocked_reason(&mem);
     eprintln!("BLOCKED-REASON {reason}");
     assert!(reason.starts_with(NEVER_STARTED_TIME), "{reason}");
@@ -982,6 +1009,7 @@ async fn i1464_starts_that_never_ran_until_the_session_cap_say_cline_did_not_sta
     assert_trigger(&mem, ham_core::lost_session::END_SESSION_CAP);
     assert_outcome(&mem, "stopped_setup_failed", "Cline did not start");
     assert_eq!(mem.run().status, GoalStatus::Blocked);
+    assert_stored_as_not_started(&mem);
     let reason = goal_blocked_reason(&mem);
     eprintln!("BLOCKED-REASON {reason}");
     let head = format!("no session of the run started in its {MAX_SLICES} sessions");
@@ -1020,6 +1048,7 @@ async fn i1464_an_instances_run_without_ec2_capacity_until_its_time_ended_keeps_
     assert_trigger(&mem, ham_core::lost_session::END_TIME);
     assert_outcome(&mem, "stopped_setup_failed", "Cline did not start");
     assert_eq!(mem.run().status, GoalStatus::Blocked);
+    assert_stored_as_not_started(&mem);
     let reason = goal_blocked_reason(&mem);
     eprintln!("BLOCKED-REASON {reason}");
     assert!(
@@ -1519,4 +1548,57 @@ fn i1464_the_label_table_and_the_crate_contract_name_the_rule() {
         );
     }
     assert!(line.contains("`tests/d1402fix_failed_starts.rs`"), "{line}");
+}
+
+/// Issue 1504: the first start was throttled and never ran, and every session after it ended before the prompt. No engine of the run ever
+/// started, whatever the number of the last session: nothing is delivered.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1504_a_run_whose_later_sessions_never_reached_the_prompt_did_not_start() {
+    let mem = seeded(3_600);
+    fail_invokes(&mem, 7, &throttle());
+    let script = std::iter::repeat_n(Ends::StoppedBeforeThePrompt, 40).collect();
+    let mut w = World::new(&mem, script);
+    let out = walk(&direct_definition(), json!({"runId": RUN}), &mut w);
+    assert!(out.failed.is_none(), "{:?}", out.failed);
+    assert!(mem.run().slice > Some(2), "{:?}", mem.run().slice);
+    let run = mem.run();
+    assert_eq!(
+        run.status,
+        GoalStatus::Blocked,
+        "TRIGGER PRESENT: {:?}",
+        run.status_reason
+    );
+    let reason = run.status_reason.unwrap();
+    assert!(
+        reason.starts_with("blocked: Cline did not start ("),
+        "{reason}"
+    );
+    assert_outcome(&mem, "stopped_setup_failed", "Cline did not start");
+    assert_stored_as_not_started(&mem);
+}
+
+/// Pins what stays: a session worked and handed over, so the engine did start and its work is delivered.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1504_work_of_an_earlier_session_is_delivered_when_later_ones_never_reach_the_prompt() {
+    let mem = seeded(3_600);
+    let mut script = vec![Ends::Handoff(sha('a'))];
+    script.extend(std::iter::repeat_n(Ends::StoppedBeforeThePrompt, 40));
+    let mut w = World::new(&mem, script);
+    let out = walk(&direct_definition(), json!({"runId": RUN}), &mut w);
+    assert!(out.failed.is_none(), "{:?}", out.failed);
+    assert_eq!(mem.run().status, GoalStatus::Stalled);
+    assert_eq!(out.trace.last().map(String::as_str), Some("Delivered"));
+}
+
+/// Pins what stays: a session that ran and left no summary may have worked, so its saved copy is delivered.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1504_a_lost_session_before_sessions_that_never_reached_the_prompt_is_delivered() {
+    let mem = seeded(3_600);
+    let mut script = vec![Ends::Lost(sha('a'))];
+    script.extend(std::iter::repeat_n(Ends::StoppedBeforeThePrompt, 40));
+    let mut w = World::new(&mem, script);
+    let out = walk(&direct_definition(), json!({"runId": RUN}), &mut w);
+    assert!(out.failed.is_none(), "{:?}", out.failed);
+    assert_eq!(mem.run().status, GoalStatus::Stalled);
+    assert_eq!(out.trace.last().map(String::as_str), Some("Delivered"));
 }

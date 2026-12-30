@@ -545,6 +545,15 @@ async fn creds<S: Store, M: Minter, C: Callbacks>(
         Ok(g) => g,
         Err(e) => return store_failure(&e),
     };
+    // Issue 1541: a session whose report has ended is done, also while the run machine could not be told. The machine revokes later.
+    let reporting = agent.filter(|a| a.report_open);
+    if let Some(n) = reporting.and_then(|a| a.session_generation) {
+        match deps.store.get_turn(&req.run_id, &req.agent_id, n).await {
+            Ok(Some(t)) if t.report_ended_at.is_some() => return deny(Denial::Revoked),
+            Ok(_) => {}
+            Err(e) => return store_failure(&e),
+        }
+    }
     let plan = match decide(caller, &req, agent, goal) {
         Ok(p) => p,
         Err(d) => return deny(d),

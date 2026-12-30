@@ -28,7 +28,7 @@ fn kept(text: &str, piece: usize) -> String {
     for part in text.as_bytes().chunks(piece) {
         scan.feed(part);
     }
-    let scanned = scan.finish("make test");
+    let scanned = scan.finish();
     assert_eq!(scanned.truncated, text.len() > CAP);
     redact(&scanned.tail)
 }
@@ -110,7 +110,7 @@ fn i1339e_any_output_is_kept_within_its_bound() {
             for _ in 0..20_000 {
                 scan.feed(text);
             }
-            assert!(scan.finish("make test").tail.len() <= cap);
+            assert!(scan.finish().tail.len() <= cap);
         }
     }
 }

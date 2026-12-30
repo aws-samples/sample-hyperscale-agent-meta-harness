@@ -16,7 +16,8 @@
 //!
 //! Hooks it uses: `on_startup` (keeps what the steps need: the test user, the package-source variables, the engine's home) and
 //! `on_report` (does the work: the driver calls it once the head is committed, bundled and uploaded and `summary.json` is in the bucket,
-//! while the package proxy, the container runtime and the heartbeat still run, before `turn.ended` and `turn-complete`; the driver bounds
+//! while the package proxy, the container runtime and the heartbeat still run: after `turn.ended` and `turn-complete` in a run that is delivered
+//! first (issue 1527, the default of `ham`), before them otherwise; the driver bounds
 //! it by `Limits::report`, 480 s, unless the module asks for more ([`DirectHook::report_time`]), which it always does: the report has no overall time
 //! of its own, so it asks for all the session has left and is bounded by the session's deadline ([`report_budget`], issue 1296). Issue 1339: a
 //! session with too little of that time left and time for a report session after it (`slice.reportSessionOk`) stores no report and owes
@@ -43,6 +44,7 @@ pub mod parse;
 pub mod part;
 pub mod plan;
 pub mod progress;
+mod results;
 pub mod room;
 pub mod run;
 pub mod services;
@@ -1764,6 +1766,9 @@ pub async fn run_planned_until(
 ) -> (Vec<TestStep>, TestReportStatus, Option<String>) {
     let chosen_from = notes.chosen_from.unwrap_or(steps.len());
     let skip = workspace_guess_to_leave_out(steps, notes, chosen_from, cwd, settings, cancel).await;
+    if goes_on.said.is_some() {
+        results::said_before(&env.work);
+    }
     let (mut done, status, reason) = run_steps_from(
         env,
         steps,

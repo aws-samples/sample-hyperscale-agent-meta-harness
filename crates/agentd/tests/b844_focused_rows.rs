@@ -592,13 +592,13 @@ async fn b844_the_run_reports_the_python_tests_and_names_the_node_command_its_in
     assert_eq!(s.claim(), None);
     assert_eq!(
         s.sentence(),
-        "Setup `npm install` exited 1 in a clean checkout, so `node --test` did not run; for the test commands that ran, the runner reported 6 passed, 0 failed. The report chose a whole-suite command in place of 1 command of the lifecycle log that names part of a suite; details are in EVIDENCE.md."
+        "Setup `npm install` exited 1 in a clean checkout, so `node --test` did not run; for the test commands that ran, the runner's test counts could not be read. The report chose a whole-suite command in place of 1 command of the lifecycle log that names part of a suite; details are in EVIDENCE.md."
     );
     assert_eq!(
         s.details,
         [
             "`node --test`: not run (skipped: the setup step `npm install` failed).",
-            "`python3 -m pytest -q`: exit 0, 6 passed, 0 failed; it ran in place of `python3 -m pytest tests/test_textstats.py -q` of the lifecycle log, which names a test file, a test or a filter.",
+            "`python3 -m pytest -q`: exit 0, counts not read; it ran in place of `python3 -m pytest tests/test_textstats.py -q` of the lifecycle log, which names a test file, a test or a filter.",
         ]
     );
 }
@@ -655,18 +655,15 @@ async fn b844_a_command_left_out_with_nothing_in_its_place_is_said_under_the_sen
     );
     let s = r.summary();
     // The claim is about the commands that ran, as before; a second sentence says that a logged command was left out.
-    assert_eq!(
-        s.claim().as_deref(),
-        Some("repository tests pass in a clean checkout: 2 of 2")
-    );
+    assert_eq!((s.claim(), s.all_exit_zero), (None, true));
     assert_eq!(
         s.sentence(),
-        "repository tests pass in a clean checkout: 2 of 2. The report left out 1 command of the lifecycle log that names part of a suite; details are in EVIDENCE.md."
+        "`go test -v ./...` exited 0 in a clean checkout; the runner's test counts could not be read. The report left out 1 command of the lifecycle log that names part of a suite; details are in EVIDENCE.md."
     );
     assert_eq!(
         s.details,
         [
-            "`go test -v ./...`: exit 0, 2 passed, 0 failed.",
+            "`go test -v ./...`: exit 0, counts not read.",
             "`npx jest src/a.test.ts` of the lifecycle log was left out: it names a test file, a test or a filter, and the report found no command for the whole suite.",
         ]
     );
@@ -699,8 +696,8 @@ async fn b844_a_line_of_that_form_that_the_repository_prints_is_not_read() {
     assert_eq!(
         r.summary().details,
         [
-            "`python3 -m pytest -q`: exit 0, 6 passed, 0 failed.",
-            "`go test -v ./...`: exit 0, 2 passed, 0 failed.",
+            "`python3 -m pytest -q`: exit 0, counts not read.",
+            "`go test -v ./...`: exit 0, counts not read.",
         ]
     );
     // With a note of the plan, the line agentd wrote is the one read.

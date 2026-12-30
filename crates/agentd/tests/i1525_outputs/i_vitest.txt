@@ -1,0 +1,13 @@
+
+ RUN  v5.1.2 /w/vv
+
+stdout | a.test.mjs > a
+text
+
+ ✓ a.test.mjs (3 tests | 1 todo) 3ms
+
+ Test Files  1 passed (1)
+      Tests  2 passed | 1 todo (3)
+   Start at  19:32:00
+   Duration  131ms (import 45%, transform 20%, worker 19%, tests 15%, environment 1%)
+

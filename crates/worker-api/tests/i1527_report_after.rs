@@ -312,6 +312,20 @@ async fn i1527_a_repeated_end_changes_nothing_and_a_failed_wake_up_is_asked_agai
 }
 
 #[tokio::test]
+async fn i1527_a_delivered_run_gets_no_credentials_after_its_report_ended_though_the_wake_up_failed()
+ {
+    let w = World::new("complete");
+    assert_eq!(w.turn_complete().await.status, 200);
+    w.waits();
+    *w.deps.callbacks.fail.lock().unwrap() = Some(CallbackError::Unavailable("down".into()));
+    assert_eq!(w.report_complete(true, 1, pin()).await.status, 503);
+    let r = w.creds().await;
+    assert_eq!(r.status, 403, "{}", r.body);
+    // The wake-up is still asked again.
+    assert_eq!(w.report_complete(true, 1, pin()).await.status, 200);
+}
+
+#[tokio::test]
 async fn i1527_a_report_complete_without_the_key_of_another_session_or_with_a_bad_record_writes_nothing()
  {
     let w = World::new("complete");

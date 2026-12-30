@@ -1,8 +1,8 @@
 //! The clean-checkout test report of a direct run.
 //!
 //! After Cline has ended and agentd has bundled the delivered head, agentd clones that bundle into a fresh directory inside the same
-//! microVM, runs the repository's own test commands there and writes a [`TestReport`]: each command, its exit code, the counts the
-//! runner printed and the end of its output. The report is an observation about commands the repository names. It never changes the
+//! microVM, runs the repository's own test commands there and writes a [`TestReport`]: each command, its exit code, the counts of the
+//! file its tool wrote (issue 1543) and the end of its output. The report is an observation about commands the repository names. It never changes the
 //! outcome label of a run and never blocks delivery, and it does not say the tests are meaningful.
 //!
 //! Who writes and reads what:
@@ -16,7 +16,7 @@
 //!   [`TestReportSummary::claim`] and [`TestReportSummary::sentence`], so the one allowed wording lives in this file.
 //!
 //! Wording rule: "repository tests pass in a clean checkout: N of N" appears only when every setup and test
-//! step exited 0, every test step printed counts the runner's parser recognised, nothing failed and at least one test passed; N is the
+//! step exited 0, every test step has the counts of its tool's file, nothing failed and at least one test passed; N is the
 //! number of tests that passed (skipped tests are counted apart and never in N). No sentence here contains a word of
 //! [`crate::direct::BANNED_CLAIM_WORDS`].
 //!
@@ -1291,6 +1291,8 @@ pub struct TestReportSummary {
     /// collection`), for the first failing test step that has no counts and whose output says so ([`collection_stop`]). pytest ran no test
     /// then, so the errors are said as errors and never as failed tests. Absent for every other report.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    // No build sets it since issue 1543: the number was read from the output, which can be of a run inside the run. The comment above and those of
+    // `counts` are the text of the published schema.
     pub collection_errors: Option<u32>,
     /// Protocol 1.69.0: how many test commands ran and how many of them failed, present only when more than one test command ran. The
     /// sentence then counts the commands that failed and gives the counts of the first of them alone.
@@ -1407,9 +1409,6 @@ impl TestReport {
             .or_else(|| tests.last().and_then(|s| s.exit_code));
         let all_tests_counted = !tests.is_empty() && tests.iter().all(|s| s.counts.is_some());
         let counts = all_tests_counted.then(|| combine_counts(&tests));
-        let collection_errors = first_failing
-            .filter(|s| s.role == TestStepRole::Test && s.counts.is_none() && !s.timed_out)
-            .and_then(|s| collection_stop(&s.output_tail));
         // A command stopped while the end of its output showed build work gives the report its reason: the worker's "a command was
         // stopped" says less. That no test began is said only for a command whose runners announce their tests, and only when the report
         // kept the whole output: a line of a test that began may have been in a start that was cut off. A command that had been given what
@@ -1597,7 +1596,7 @@ impl TestReport {
             failed_command: first_failing.map(|s| cut_chars(&s.command, MAX_REPORT_COMMAND_CHARS)),
             timed_out,
             counts,
-            collection_errors,
+            collection_errors: None,
             test_command_outcomes,
             failed_command_counts,
             partial_counts,
@@ -2277,13 +2276,7 @@ impl TestReport {
                             c.passed, c.failed, c.skipped
                         ),
                         Some(c) => format!("{code}, {} passed, {} failed", c.passed, c.failed),
-                        None => match collection_stop(&s.output_tail) {
-                            Some(n) => format!(
-                                "{code}, stopped while collecting the tests ({})",
-                                collection_words(n)
-                            ),
-                            None => format!("{code}, counts not read"),
-                        },
+                        None => format!("{code}, counts not read"),
                     }
                 };
                 let mut tail = format!(": {result}");
@@ -3061,139 +3054,6 @@ fn dirs_apart(steps: &[&TestStep]) -> bool {
         seen.push(dir);
     }
     true
-}
-
-/// The errors of a pytest stop while it collected the tests, from one line of output: `Interrupted: 381 errors during collection`, with
-/// pytest's border of `!` around it (it prints the line right before its last summary line and runs no test). `None` for any other line.
-/// pytest prints no such line when `-x` (`--maxfail`) stopped the collection (issue 1250): that stop is the second form of
-/// [`collection_stop`], read over several lines, a summary of errors only with as many `ERROR <path>` lines of modules
-/// ([`pytest_error_line`], [`errors_only_summary`]).
-pub fn collection_stop_line(line: &str) -> Option<u32> {
-    let rest = line
-        .trim()
-        .trim_matches('!')
-        .trim()
-        .strip_prefix("Interrupted: ")?;
-    let (n, words) = rest.split_once(' ')?;
-    let n: u32 = n.parse().ok()?;
-    matches!(
-        words,
-        "error during collection" | "errors during collection"
-    )
-    .then_some(n)
-}
-
-/// The errors of the last pytest stop during collection in the output `tail` of a step, in one of two forms:
-///
-/// 1. the line `Interrupted: N errors during collection` ([`collection_stop_line`]), which pytest prints when it stopped after collecting;
-/// 2. the stop of `-x` (`--maxfail`, issue 1250): a test module that cannot be imported stops the collection with exit 1, a
-///    `stopping after 1 failures` border and no `Interrupted:` line. The last pytest summary line of the tail counts only errors (one or
-///    more; warnings and deselected aside: [`errors_only_summary`]), and the lines of the short test summary in front of it (after its
-///    border `short test summary info`, and after the summary line before it) hold exactly that many lines `ERROR <path>` or
-///    `ERROR <path> - <message>` whose path has no `::` (a module, [`pytest_error_line`]) and no `ERROR` line of a test (`<path>::<test>`,
-///    an error of a test that ran).
-///
-/// Every other tail is no stop: an error of a test, fewer `ERROR` lines than errors (a tail that lost the start of the short summary), a
-/// tail with no short test summary (`-rN`), tests that ran beside the errors, a later summary of another run.
-pub fn collection_stop(tail: &str) -> Option<u32> {
-    tail.lines()
-        .rev()
-        .find_map(collection_stop_line)
-        .or_else(|| maxfail_collection_stop(tail))
-}
-
-/// The second form of [`collection_stop`]. Only the lines of pytest's short test summary are read: those after its border
-/// (`===== short test summary info =====`, [`is_short_summary_border`]), so a line a test printed that starts with `ERROR` names no module.
-fn maxfail_collection_stop(tail: &str) -> Option<u32> {
-    let lines: Vec<&str> = tail.lines().map(str::trim).collect();
-    let last = lines.iter().rposition(|l| is_pytest_summary(l))?;
-    let errors = errors_only_summary(lines[last])?;
-    let start = lines[..last]
-        .iter()
-        .rposition(|l| is_pytest_summary(l))
-        .map_or(0, |i| i + 1);
-    let border = start
-        + lines[start..last]
-            .iter()
-            .rposition(|l| is_short_summary_border(l))?;
-    let mut modules = 0u32;
-    for line in &lines[border + 1..last] {
-        match pytest_error_line(line) {
-            Some(true) => modules = modules.saturating_add(1),
-            Some(false) => return None,
-            None => {}
-        }
-    }
-    (modules == errors).then_some(errors)
-}
-
-/// The `<n> <word>` parts of a pytest summary line (`1 error in 0.02s`, `===== 5 passed, 2 errors in 1.20s =====`): comma-separated parts,
-/// then `in <time>s`, with pytest's border of `=` and `-` around it; no part for `no tests ran in <time>s`. `None` for a line of another shape.
-fn pytest_summary_parts(line: &str) -> Option<Vec<(u32, &str)>> {
-    let s = line.trim_matches(|c| c == '=' || c == '-' || c == ' ');
-    let idx = s.rfind(" in ")?;
-    let (head, rest) = (&s[..idx], &s[idx + 4..]);
-    let secs = rest.split_whitespace().next()?.strip_suffix('s')?;
-    if secs.is_empty() || !secs.chars().all(|c| c.is_ascii_digit() || c == '.') {
-        return None;
-    }
-    if head == "no tests ran" {
-        return Some(Vec::new());
-    }
-    head.split(", ")
-        .map(|part| {
-            let mut words = part.split_whitespace();
-            let n = words.next()?.parse().ok()?;
-            Some((n, words.next()?))
-        })
-        .collect()
-}
-
-/// Whether `line` is the border pytest prints above its short test summary: `short test summary info` between runs of `=`.
-pub fn is_short_summary_border(line: &str) -> bool {
-    let line = line.trim();
-    line.starts_with('=')
-        && line.trim_matches(|c| c == '=' || c == ' ') == "short test summary info"
-}
-
-/// Whether `line` has the shape of a pytest summary line: comma-separated `<n> <word>` parts, or `no tests ran`, then `in <time>s`.
-pub fn is_pytest_summary(line: &str) -> bool {
-    pytest_summary_parts(line).is_some()
-}
-
-/// The errors of a pytest summary line that counts only errors, one or more (`1 error in 0.02s`, `2 errors, 1 warning in 0.09s`): warnings
-/// and deselected tests aside, no other word. `None` for any other line.
-pub fn errors_only_summary(line: &str) -> Option<u32> {
-    let mut errors = 0u32;
-    for (n, word) in pytest_summary_parts(line)? {
-        match word {
-            "error" | "errors" => errors = errors.saturating_add(n),
-            "warning" | "warnings" | "deselected" => {}
-            _ => return None,
-        }
-    }
-    (errors > 0).then_some(errors)
-}
-
-/// A line of pytest's short test summary that names an error: `ERROR <path>` or `ERROR <path> - <message>`. `Some(true)` when the path is a
-/// module (one word with no `::`: the module could not be collected), `Some(false)` for any other path (a test, `<path>::<test>`, whose
-/// setup or teardown failed), `None` for a line that is no such line.
-pub fn pytest_error_line(line: &str) -> Option<bool> {
-    let rest = line.strip_prefix("ERROR ")?;
-    let path = rest.split_once(" - ").map_or(rest, |(path, _)| path);
-    if path.is_empty() || path.starts_with(char::is_whitespace) {
-        return None;
-    }
-    Some(!path.contains("::") && !path.contains(char::is_whitespace))
-}
-
-/// `1 error during collection` or `N errors during collection`.
-fn collection_words(n: u32) -> String {
-    if n == 1 {
-        "1 error during collection".to_string()
-    } else {
-        format!("{n} errors during collection")
-    }
 }
 
 /// The counts of test steps that all have counts, as [`TestReport::summary`] states: the largest of each count among the steps of one runner, the groups
@@ -5100,18 +4960,14 @@ impl TestReportSummary {
                 Some(_) => self.failed_command_counts,
                 None => self.counts,
             };
-            let own = match (self.collection_errors, its_counts) {
-                (Some(n), _) => format!(
-                    "; pytest stopped while collecting its tests, with {}, so none of its tests ran",
-                    collection_words(n)
-                ),
-                (None, Some(c)) => format!(
+            let own = match its_counts {
+                Some(c) => format!(
                     "; the runner reported {} passed, {} failed for it{}",
                     c.passed,
                     c.failed,
                     exit_code_alone(self.exit_code, c)
                 ),
-                (None, None) => "; its test counts could not be read".to_string(),
+                None => "; its test counts could not be read".to_string(),
             };
             return format!("{lead} exited {code}{without}{own}.");
         }
@@ -5130,12 +4986,6 @@ impl TestReportSummary {
                     exit_code_alone(self.exit_code, c)
                 ),
             };
-        }
-        if let Some(n) = self.collection_errors {
-            return format!(
-                "`{failed}` exited {code} in a clean checkout; pytest stopped while collecting the tests, with {}, so that command ran no test.",
-                collection_words(n)
-            );
         }
         // More than one test command ran, every one exited 0 and some have no counts (protocol 1.69.0): the sentence speaks of all of
         // them, with the counts that were read and the first command whose counts could not be read, never of the first command alone.

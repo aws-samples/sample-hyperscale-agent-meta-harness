@@ -504,8 +504,8 @@ async fn i1346_a_report_whose_commands_all_pass_reads_as_before() {
         summary: None,
     };
     assert_eq!(
-        report.summary().claim().as_deref(),
-        Some("repository tests pass in a clean checkout: 3 of 3"),
+        (report.summary().claim(), report.summary().all_exit_zero),
+        (None, true),
         "the claim as the base writes it for these two commands"
     );
 }

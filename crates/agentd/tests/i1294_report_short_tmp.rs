@@ -56,7 +56,11 @@ async fn i1294_a_report_step_that_binds_a_socket_in_its_tmpdir_passes_with_a_dee
     let step = &r.steps[0];
     assert_eq!(r.status, TestReportStatus::Ran, "{r:?}");
     assert_eq!(step.exit_code, Some(0), "{}", step.output_tail);
-    assert_eq!(step.counts.unwrap().passed, 1, "{}", step.output_tail);
+    assert!(
+        step.output_tail.contains(&format!("{} passed", 1)),
+        "{}",
+        step.output_tail
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

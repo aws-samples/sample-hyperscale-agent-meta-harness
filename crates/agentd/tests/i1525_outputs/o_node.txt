@@ -1,0 +1,25 @@
+text
+✔ a (1.342866ms)
+✖ b (0.238425ms)
+﹣ c (0.126317ms) # SKIP
+ℹ tests 3
+ℹ suites 0
+ℹ pass 1
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 1
+ℹ todo 0
+ℹ duration_ms 54.046058
+
+✖ failing tests:
+
+test at n/a.test.mjs:1:66
+✖ b (0.238425ms)
+  Error: no
+      at TestContext.<anonymous> (file:///w/js/n/a.test.mjs:1:105)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3)

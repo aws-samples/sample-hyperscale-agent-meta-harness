@@ -1,0 +1,22 @@
+F                                                                        [100%]
+=================================== FAILURES ===================================
+__________________________________ test_inner __________________________________
+
+    def test_inner():
+        print(subprocess.run([sys.executable, "-m", "pytest", "test_i.py"], capture_output=True, text=True).stdout)
+>       assert False
+E       assert False
+
+test_o.py:6: AssertionError
+----------------------------- Captured stdout call -----------------------------
+============================= test session starts ==============================
+platform linux -- Python 3.12.15, pytest-9.1.1, pluggy-1.6.0
+rootdir: /w/py
+collected 4 items
+
+test_i.py ....                                                           [100%]
+
+============================== 4 passed in 0.01s ===============================
+
+=========================== short test summary info ============================
+FAILED test_o.py::test_inner - assert False

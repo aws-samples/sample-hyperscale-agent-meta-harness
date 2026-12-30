@@ -271,7 +271,7 @@ async fn i1339c_a_command_the_sessions_end_stops_is_owed_with_the_seconds_it_had
     assert_eq!(r.reason, None, "no stop ended a report that goes on: {r:?}");
     assert_eq!(r.steps.len(), 3, "{r:?}");
     assert_eq!(r.steps[0].exit_code, Some(0), "{r:?}");
-    assert_eq!(r.steps[0].counts.unwrap().passed, 3);
+    assert!(r.steps[0].output_tail.contains("3 passed"), "{r:?}");
     let given = r.steps[1].limit_s.unwrap();
     assert!(!r.steps[1].timed_out, "{r:?}");
     not_run_with(&r.steps[1], &cut_after(given));
@@ -588,7 +588,7 @@ async fn i1339c_a_report_session_after_a_session_that_stored_nothing_says_so() {
         let (d, _) = report_session(&d1, (turn, 1), &file, 3_600, 300, true).await;
         run(&d).await;
         let r = report_t(&d, turn);
-        assert_eq!(r.steps[0].counts.unwrap().passed, 3, "{r:?}");
+        assert!(r.steps[0].output_tail.contains("3 passed"), "{r:?}");
         assert!(r.steps[0].output_tail.starts_with(&line), "{r:?}");
     }
 }

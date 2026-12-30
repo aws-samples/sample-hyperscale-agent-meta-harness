@@ -314,23 +314,52 @@ async fn i1527_the_report_is_one_comment_however_often_it_is_asked_for() {
     assert_eq!(posted(&gw), ["Clean-checkout test report: s"]);
 }
 
+/// CodeCommit reports a merged pull request with the source commit as its destination, and refuses a comment on a pair of equal commits.
+fn merge(gw: &Gw, id: &str) {
+    gw.codecommit
+        .edit_pull_request(id, |pr| pr.destination_commit = pr.source_commit.clone());
+}
+
+fn contents(gw: &Gw) -> Vec<String> {
+    let c = gw.codecommit.comments.lock().unwrap();
+    c.iter().map(|c| c.content.clone()).collect()
+}
+
 #[tokio::test]
-async fn i1527_a_merged_pull_request_gets_the_comment_against_the_merge_base_under_a_token_of_its_own()
- {
+async fn i1527_a_merged_pull_request_gets_the_comment_against_the_merge_base() {
     let w = world();
     let gw = w.gateway();
     let (id, head) = w.opened(&gw).await;
-    // CodeCommit reports a merged pull request with the source commit as its destination, and refuses a comment on a pair of equal commits.
-    gw.codecommit
-        .edit_pull_request(&id, |pr| pr.destination_commit = pr.source_commit.clone());
+    merge(&gw, &id);
     handle(&gw, post_report(&id, &head, "r")).await.unwrap();
     let c = gw.codecommit.comments.lock().unwrap();
     let last = c.last().unwrap();
-    assert_eq!(last.content, "r");
     assert_eq!(
-        last.client_request_token,
-        format!("hamh-pr-{RUN}-report-mb")
+        (last.content.as_str(), &last.before_commit_id),
+        ("r", &w.base)
     );
+}
+
+#[tokio::test]
+async fn i1527_a_merge_between_two_tries_leaves_one_comment() {
+    let w = world();
+    let gw = w.gateway();
+    let (id, head) = w.opened(&gw).await;
+    let before = contents(&gw);
+    // The destination has moved on from the merge base, so the two tries name different commits.
+    let work = w.root.join("work");
+    let other = commit(&work, &[("x", Some("x"))], "more");
+    let remote = w.remotes.join(format!("{FIXTURE}.git"));
+    let to = format!("{other}:refs/heads/other");
+    git(&work, &["push", "-q", remote.to_str().unwrap(), &to]);
+    gw.codecommit
+        .edit_pull_request(&id, |pr| pr.destination_commit = other.clone());
+    // The first try posts and its answer is lost; the pull request is merged; the state asks again.
+    let ask = post_report(&id, &head, "r");
+    handle(&gw, ask.clone()).await.unwrap();
+    merge(&gw, &id);
+    assert_eq!(handle(&gw, ask).await.unwrap()["posted"], json!(true));
+    assert_eq!(contents(&gw)[before.len()..], ["r"]);
 }
 
 #[tokio::test]

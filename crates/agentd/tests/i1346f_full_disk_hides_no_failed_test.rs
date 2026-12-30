@@ -1,4 +1,4 @@
-//! Issue 1346: a full disk never hides a failed test. A command that ran and failed on it keeps its exit code and its counts and is never listed
+//! Issue 1346: a full disk never hides a failed test. A command that ran and failed on it keeps its exit code and is never listed
 //! as not run for want of a sentence: also behind a failed install, and in a report that a time limit ended. "Full" is said only of a volume
 //! that had no room left; one below its mark "was short of room", keeps the later commands running, and leaves the exit code of a command
 //! without failed tests in its reason.
@@ -14,9 +14,7 @@ use agentd::direct::report::run::RunEnv;
 use agentd::direct::report::volumes::{DISK_RULE, DiskRule, Volume, VolumeProbe};
 use agentd::direct::report::{Settings, run_steps};
 use agentd::events::EventRecorder;
-use harness_protocol::direct::{
-    TestCommandSource, TestCounts, TestReport, TestReportStatus, TestStepRole,
-};
+use harness_protocol::direct::{TestCommandSource, TestReport, TestReportStatus, TestStepRole};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -123,29 +121,18 @@ async fn report_within(
     r
 }
 
-fn counts(passed: u32, failed: u32) -> Option<TestCounts> {
-    Some(TestCounts {
-        passed,
-        failed,
-        skipped: 0,
-    })
-}
-
-/// The install fails for a reason of its own, and the tests that do not need it fail on a full disk: they ran, and the line has their counts.
+/// The install fails for a reason of its own, and the tests that do not need it fail on a full disk: they ran, and the line has their exit code.
 #[tokio::test(flavor = "multi_thread")]
 async fn i1346f_failed_tests_on_a_full_disk_behind_a_failed_install_are_on_the_line() {
     let full = "echo '0 400000' > $F; echo 'No space left on device'; echo '1 passed, 2 failed in 0.01s'; exit 1";
     let steps = vec![step(TestStepRole::Setup, "sh npm-ci"), test("sh unit")];
     let scripts = [("npm-ci", "echo 'npm error 404'; exit 1"), ("unit", full)];
     let r = report("i1346f-install", &scripts, steps).await;
-    assert_eq!(
-        (r.steps[1].exit_code, r.steps[1].counts),
-        (Some(1), counts(1, 2))
-    );
+    assert_eq!((r.steps[1].exit_code, r.steps[1].counts), (Some(1), None));
     assert_eq!(
         r.summary().sentence(),
         format!(
-            "Setup `sh npm-ci` exited 1 in a clean checkout, so the test commands ran without it; the runner reported 1 passed, 2 failed. The disk was full when `sh unit` failed, with 0 of 8000 MiB and {INODES}."
+            "Setup `sh npm-ci` exited 1 in a clean checkout, so the test commands ran without it; the runner's test counts could not be read. The disk was full when `sh unit` failed, with 0 of 8000 MiB and {INODES}."
         ),
         "{r:?}"
     );
@@ -166,15 +153,12 @@ async fn i1346f_failed_tests_on_a_full_disk_before_a_command_at_its_limit_are_on
     // One limit holds for both: the first command needs about a second of it, the second one reaches it.
     let r = report_within(20, "i1346f-limit", &[("unit", &full)], steps).await;
     assert_eq!(r.status, TestReportStatus::TimedOut, "{r:?}");
-    assert_eq!(
-        (r.steps[0].exit_code, r.steps[0].counts),
-        (Some(1), counts(0, 3))
-    );
+    assert_eq!((r.steps[0].exit_code, r.steps[0].counts), (Some(1), None));
     let s = r.summary();
     assert_eq!(
         s.sentence(),
         format!(
-            "`sh unit` failed in a clean checkout. `sleep 600` timed out after 20 s; the commands that finished are listed in the report. Commands that finished: `sh unit` exited 1 with 0 passed, 3 failed of 3. The disk was full while `sh unit` ran, with 0 of 8000 MiB and {INODES}."
+            "`sh unit` failed in a clean checkout. `sleep 600` timed out after 20 s; the commands that finished are listed in the report. Commands that finished: `sh unit` exited 1; counts not read. The disk was full while `sh unit` ran, with 0 of 8000 MiB and {INODES}."
         ),
         "{r:?}"
     );
@@ -188,11 +172,11 @@ async fn i1346f_a_volume_that_still_has_room_is_not_called_full_and_the_later_co
     let short = "echo '300 400000' > $F; echo 'No space left on device'; echo '1 passed, 2 failed in 0.01s'; exit 1";
     let steps = vec![test("sh unit"), test("echo '3 passed in 0.01s'")];
     let r = report("i1346f-short", &[("unit", short)], steps).await;
-    assert_eq!(r.steps[1].counts, counts(3, 0), "it runs: {r:?}");
+    assert_eq!(r.steps[1].counts, None, "it runs: {r:?}");
     assert_eq!(
         r.summary().sentence(),
         format!(
-            "1 of 2 test commands failed in a clean checkout. `sh unit` exited 1 while room on the disk (it was short of room when the command failed, with 300 of 8000 MiB and {INODES}) was not available; the runner reported 1 passed, 2 failed for it."
+            "1 of 2 test commands failed in a clean checkout. `sh unit` exited 1 while room on the disk (it was short of room when the command failed, with 300 of 8000 MiB and {INODES}) was not available; its test counts could not be read."
         )
     );
 }
@@ -231,7 +215,7 @@ async fn i1346f_a_compile_error_on_a_short_volume_keeps_its_exit_code_in_the_rea
         "{r:?}"
     );
     assert_eq!(r.steps[0].exit_code, Some(101));
-    assert_eq!(r.steps[1].counts, counts(3, 0), "it runs: {r:?}");
+    assert_eq!(r.steps[1].counts, None, "it runs: {r:?}");
 }
 
 /// The same behind a failed setup line and beside a full volume: a setup that failed on a short volume still stops the commands that need it.
@@ -252,4 +236,51 @@ async fn i1346f_a_setup_line_on_a_short_volume_still_stops_the_run() {
         line.contains("ran short of disk (exit 1; 300 of 8000 MiB"),
         "{line}"
     );
+}
+
+/// What each tool prints when a test failed.
+const FAILED: [&str; 17] = [
+    include_str!("i1525_outputs/o_pytest.txt"),
+    include_str!("i1525_outputs/o_pytest_q.txt"),
+    include_str!("i1525_outputs/o_unittest.txt"),
+    include_str!("i1525_outputs/o_node.txt"),
+    include_str!("i1525_outputs/o_node_tap.txt"),
+    include_str!("i1525_outputs/o_jest.txt"),
+    include_str!("i1525_outputs/o_vitest.txt"),
+    include_str!("i1525_outputs/o_go.txt"),
+    include_str!("i1525_outputs/o_gotestsum.txt"),
+    include_str!("i1525_outputs/o_cargo.txt"),
+    include_str!("i1525_outputs/o_nextest.txt"),
+    include_str!("i1525_outputs/o_nextest_nc.txt"),
+    include_str!("i1525_outputs/o_maven.txt"),
+    include_str!("i1525_outputs/o_maven_mm.txt"),
+    // Forms that no run of those has: pytest's error in a fixture, an error in a JUnit test, and Gradle.
+    "ERROR tests/test_a.py::test_a - RuntimeError: no\n",
+    "[ERROR] OTest.b -- Time elapsed: 0.003 s <<< ERROR!\n",
+    "ATest > b() FAILED\n",
+];
+
+/// The output of each tool that names a failed test keeps the command one that ran, with no counts to say so (issue 1543: a tool on a full disk
+/// may not have written its file). A module that pytest cannot collect and a build that fails are no failed test.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1346f_the_failed_test_of_every_tool_is_kept_on_a_full_disk() {
+    let others = [
+        "ERROR tests/test_a.py\n!!!!! Interrupted: 1 error during collection !!!!!\n1 error in 0.10s\n",
+        "> Task :compileJava FAILED\nBUILD FAILED in 1s\n",
+        "test result: ok. 3 passed; 0 failed; 0 ignored\nerror: could not compile `b`\n",
+    ];
+    for (at, output) in FAILED.into_iter().chain(others).enumerate() {
+        let script = format!(
+            "echo '0 400000' > $F; echo 'No space left on device'; cat <<'END'\n{output}END\nexit 1"
+        );
+        let label = format!("i1346f-tool-{at}");
+        let r = report(&label, &[("unit", &script)], vec![test("sh unit")]).await;
+        let step = &r.steps[0];
+        assert_eq!(
+            step.is_not_run(),
+            others.contains(&output),
+            "{output}\n{step:?}"
+        );
+        assert_eq!((step.exit_code, step.counts), (Some(1), None), "{step:?}");
+    }
 }

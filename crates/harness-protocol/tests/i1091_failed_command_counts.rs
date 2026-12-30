@@ -114,7 +114,8 @@ fn i1091_one_failing_command_of_several_is_named_with_its_own_counts() {
     );
 }
 
-/// A failing command without counts of its own: the sentence says so for it, also when it stopped while collecting its tests.
+/// A failing command without counts of its own: the sentence says so for it, also when its output says that pytest stopped while
+/// collecting the tests.
 #[test]
 fn i1091_a_failing_command_without_counts_says_so_for_itself() {
     let mut steps = vec![test("test_a", 0, 88, 0)];
@@ -144,11 +145,11 @@ fn i1091_a_failing_command_without_counts_says_so_for_itself() {
         "E   ModuleNotFoundError: No module named 'pkg'\n!!!!!!!!!!!!!!!!!!!! Interrupted: 3 errors during collection !!!!!!!!!!!!!!!!!!!!\n",
     ));
     let s = summary(steps);
-    assert_eq!(s.collection_errors, Some(3));
+    assert_eq!(s.collection_errors, None);
     assert_eq!(
         s.sentence(),
         format!(
-            "1 of 2 test commands failed in a clean checkout. `{}` exited 2; pytest stopped while collecting its tests, with 3 errors during collection, so none of its tests ran.",
+            "1 of 2 test commands failed in a clean checkout. `{}` exited 2; its test counts could not be read.",
             command("test_f")
         )
     );

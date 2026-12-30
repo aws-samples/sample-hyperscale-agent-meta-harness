@@ -21,9 +21,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use worker_api::handler::TokenContext;
 
-/// The `kind` of the run's last word about the report.
-pub const KIND: &str = "report-added";
-
 const SILENT: &str = "its session stopped answering before the report was stored";
 const NO_WAIT: &str = "the harness could not wait for it";
 const NONE_STORED: &str =
@@ -209,7 +206,7 @@ pub fn report_added(run_id: &str, tail: &Tail, now_ms: u64) -> Envelope {
         0,
         EventType::RunWaiting,
         None,
-        &json!({"kind": KIND, "report": if tail.made { "added" } else { "not-made" },
+        &json!({"kind": ham_core::state::REPORT_ADDED_KIND, "report": if tail.made { "added" } else { "not-made" },
                 "packaged": tail.packaged.is_some(), "commented": tail.posted.is_some()}),
     );
     word.ts = dispatcher::items::rfc3339(now_ms / 1000);

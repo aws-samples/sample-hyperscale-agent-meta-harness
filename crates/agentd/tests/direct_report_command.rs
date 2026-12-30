@@ -21,7 +21,7 @@ use agentd::direct::report::run::{
 use agentd::direct::report::{Settings, run_planned};
 use agentd::events::EventRecorder;
 use harness_protocol::direct::{
-    LoggedRun, TestCommandSource, TestCounts, TestReport, TestReportStatus, TestStep, TestStepRole,
+    LoggedRun, TestCommandSource, TestReport, TestReportStatus, TestStep, TestStepRole,
 };
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
@@ -134,7 +134,7 @@ fn unreadable(s: &TestStep, command: &str) {
 // ---- the line from the judged run ------------------------------------------------------------------------------------------
 
 #[tokio::test]
-async fn the_line_from_the_judged_run_is_planned_without_its_note_and_runs_with_the_real_counts() {
+async fn the_line_from_the_judged_run_is_planned_without_its_note_and_runs() {
     let dir = log_tree(
         "cmd-evidence",
         "RUN | python3 -m unittest pkg.test_mod (3 tests) | exit 0 | pass 3 fail 0 | OK\n",
@@ -158,15 +158,8 @@ async fn the_line_from_the_judged_run_is_planned_without_its_note_and_runs_with_
         ["-m", "unittest", "pkg.test_mod"],
         "the note never reaches the program"
     );
-    assert_eq!(
-        s.counts,
-        Some(TestCounts {
-            passed: 3,
-            failed: 0,
-            skipped: 0
-        })
-    );
-    assert_eq!(s.counts_from.as_deref(), Some("unittest"));
+    assert_eq!(s.counts, None);
+    assert_eq!(s.counts_from, None);
 }
 
 #[test]
@@ -278,14 +271,7 @@ async fn a_cd_and_an_and_still_go_through_the_shell() {
 async fn a_pipe_to_tail_still_goes_through_the_shell() {
     let s = run("cmd-pipe", "python3 -m unittest x 2>&1 | tail -3", true).await;
     assert_eq!(s.exit_code, Some(0), "{s:?}");
-    assert_eq!(
-        s.counts,
-        Some(TestCounts {
-            passed: 3,
-            failed: 0,
-            skipped: 0
-        })
-    );
+    assert_eq!(s.counts, None);
     assert!(
         args_of(&s).is_empty(),
         "tail -3 keeps the end: {:?}",

@@ -1,5 +1,5 @@
 //! The Runs screen with run names: the columns are RUN, STATUS and NAME first; CREATED, TARGET and PHASE join as the terminal
-//! gets wider, each only while NAME keeps 30 columns. The NAME cell is cut by display width with an ellipsis; a seed (the name built from the
+//! gets wider, each only while NAME keeps 30 columns; PHASE then takes one of them. The NAME cell is cut by display width with an ellipsis; a seed (the name built from the
 //! prompt) and a title (a backend without names) are drawn dim, a model's name plain, a run with neither a dim dash. A name that reached
 //! the screen with an escape sequence is cleaned. The filter finds a word that is only in a name and underlines the characters drawn.
 //! The hidden columns of the selected run are said in the note line under the table. Row 0 keeps the version tag at every width.
@@ -23,7 +23,7 @@ const R2: &str = "01M5A00000000000000000R002";
 const R3: &str = "01M5A00000000000000000R003";
 const R4: &str = "01M5A00000000000000000R004";
 
-/// A name of exactly 60 characters, longer than the NAME cell at 80 columns (32) and shorter than the cell at 160 (53 plus the rest).
+/// A name of exactly 60 characters, longer than the NAME cell at 80 columns (32) and shorter than the cell at 160 (52 plus the rest).
 const LONG: &str = "Add pagination to the order list endpoint with cursor tokens";
 
 /// Where the NAME cell starts: the border, the gutter, a gap, RUN (28), a gap, STATUS (14) and a gap.
@@ -127,9 +127,9 @@ fn the_planner_gives_the_column_set_and_the_name_width_at_every_tier_edge() {
         (123, cols(Some(54), true, false, false)),
         (124, cols(Some(30), true, true, false)),
         (136, cols(Some(42), true, true, false)),
-        (137, cols(Some(30), true, true, true)),
-        (160, cols(Some(53), true, true, true)),
-        (200, cols(Some(93), true, true, true)),
+        (137, cols(Some(29), true, true, true)),
+        (160, cols(Some(52), true, true, true)),
+        (200, cols(Some(92), true, true, true)),
     ] {
         assert_eq!(runs_columns(w), want, "terminal width {w}");
     }

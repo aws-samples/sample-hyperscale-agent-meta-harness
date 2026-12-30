@@ -1,6 +1,6 @@
-//! Issue 1527: with `run.report_after_delivery` on, a start asks for the delivery before the clean-checkout test report with the query word
-//! `reportAfter=1`; off, the call is the one of before. The zip of such a run says that the report is not in it, and `ham pull` takes the later
-//! zip, which has it. The starts are made by the real binary against the local `/v1` API.
+//! Issue 1527: a start asks for the delivery before the clean-checkout test report with the query word `reportAfter=1`, unless
+//! `run.report_after_delivery` is off. The zip of such a run says that the report is not in it, and `ham pull` takes the later zip, which has
+//! it. The starts are made by the real binary against the local `/v1` API. Who watches the run: `i1527_report_shown.rs`.
 #![allow(clippy::unwrap_used)]
 
 #[allow(unused_imports)]
@@ -37,17 +37,17 @@ async fn sent(label: &str, run_table: &str) -> (String, Vec<u8>) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn i1527_the_start_says_it_only_while_the_switch_is_on() {
-    let off = sent("i1527-unset", "").await;
+async fn i1527_the_start_says_it_unless_the_switch_is_off() {
+    let off = sent("i1527-off", "report_after_delivery = false\n").await;
     assert_eq!(off.0, "duringUpdate=wait");
+    let unset = sent("i1527-unset", "").await;
+    assert_eq!(unset.0, "duringUpdate=wait&reportAfter=1");
+    assert_eq!(unset.1, off.1, "the request is the same");
     assert_eq!(
-        sent("i1527-off", "report_after_delivery = false\n").await,
-        off
+        sent("i1527-on", "report_after_delivery = true\n").await,
+        unset
     );
-    let on = sent("i1527-on", "report_after_delivery = true\n").await;
-    assert_eq!(on.0, "duringUpdate=wait&reportAfter=1");
-    assert_eq!(on.1, off.1, "the request is the same");
-    let alone = "report_after_delivery = true\nwait_for_stage_update = false\n";
+    let alone = "wait_for_stage_update = false\n";
     assert_eq!(sent("i1527-alone", alone).await.0, "reportAfter=1");
 }
 

@@ -104,8 +104,6 @@ mod b765_runtime_pids;
 
 mod b765_runtime_reap;
 
-mod b767_go_counts;
-
 mod b767_log_rows;
 
 mod b776_digest;
@@ -655,8 +653,6 @@ mod i1045_open_round_after_a_restart;
 
 mod i1082_read_repos;
 
-mod i1096_pytest_subtests;
-
 mod i1101_recover_storage;
 
 mod i1104_brake_words;
@@ -664,8 +660,6 @@ mod i1104_brake_words;
 mod i1110_goal_rounds;
 
 mod i1112_engine_git_identity;
-
-mod i1113_unittest_summaries;
 
 mod i1119_by_content_commit;
 
@@ -1192,3 +1186,7 @@ mod i1524_hold_end;
 mod i1525_a_vote_that_was_not_sent;
 
 mod i1527_report_after;
+
+mod i1525_nested_runs;
+
+mod i1543_result_files;

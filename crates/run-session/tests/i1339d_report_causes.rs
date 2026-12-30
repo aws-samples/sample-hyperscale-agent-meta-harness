@@ -545,8 +545,11 @@ async fn i1339d_a_report_that_agentd_made_over_two_sessions_is_merged() {
     next_slice(&mem, &s2, 2).await;
     let p = plan_delivery(&mem, &s2, 2).await;
     let r = delivered(&mem);
-    let passed: Vec<Option<u32>> = r.steps.iter().map(|s| s.counts.map(|c| c.passed)).collect();
-    assert_eq!(passed, [Some(3), Some(4), Some(5)], "{r:?}");
+    // A printed line gives no count (issue 1543): the output says which command each step is.
+    for (step, passed) in r.steps.iter().zip(["3 passed", "4 passed", "5 passed"]) {
+        assert_eq!((step.exit_code, step.counts), (Some(0), None), "{r:?}");
+        assert!(step.output_tail.contains(passed), "{r:?}");
+    }
     assert!(
         r.steps[1].output_tail.contains(&format!(
             "RUN AGAIN: stopped after {given} s when session 1 ended; it ran again from its start in session 2"

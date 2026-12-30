@@ -84,21 +84,22 @@ fn i1220_the_json_row_of_a_held_run_reads_held_and_keeps_the_status_and_the_cond
 }
 
 #[test]
-fn i1220_a_started_run_and_a_run_that_never_started_keep_their_phase() {
+fn i1220_a_started_run_keeps_its_phase_and_a_blocked_one_that_never_started_says_so() {
     let line = runs_line(&summary("active", json!({})));
     assert!(line.contains("active (planning)"), "{line}");
     assert_eq!(run_json(&row("active", json!({})))["phase"], "planning");
-    for status in ["blocked", "cleared"] {
+    // Issue 1504: blocked in the phase of its creation is a run that did not start; a cancelled one keeps its stored phase.
+    for (status, phase) in [("blocked", "did not start"), ("cleared", "planning")] {
         let extra = json!({"startWhen": {"afterRun": BEFORE}});
         let line = runs_line(&summary(status, extra.clone()));
         assert!(
             line.contains(&format!(
-                "{status} (planning) \u{b7} did not start (waited for run {BEFORE})"
+                "{status} ({phase}) \u{b7} did not start (waited for run {BEFORE})"
             )),
             "{line}"
         );
         let v = run_json(&row(status, extra));
-        assert_eq!(v["phase"], "planning", "{v}");
+        assert_eq!(v["phase"], phase, "{v}");
         assert_eq!(v["startWhen"], json!({"afterRun": BEFORE}), "{v}");
     }
 }

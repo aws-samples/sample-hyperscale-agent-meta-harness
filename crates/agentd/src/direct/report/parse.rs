@@ -1,24 +1,14 @@
-//! Counts from a runner's own output.
+//! What the report reads from a command's output: its end, and the facts a line of it states.
 //!
-//! A report keeps the end of a command's output and the numbers of the runner's summary lines; it never keeps the rest. [`OutputScan`]
-//! reads the stream as it arrives: lines of at most [`MAX_LINE_BYTES`], one small state per known runner, and a ring of the last bytes.
-//! Memory and work stay in proportion to the stream, whatever the command prints.
+//! A report keeps the end of a command's output and never the rest. [`OutputScan`] reads the stream as it arrives: lines of at most
+//! [`MAX_LINE_BYTES`] and a ring of the last bytes. Memory and work stay in proportion to the stream, whatever the command prints.
 //!
-//! The counts are what the runner printed about itself. They are an observation about the repository's own tests and say nothing about
-//! whether the tests are meaningful. A summary the parsers do not recognise gives no counts, and no count is ever invented: when the
-//! command names a runner, only that runner's summary is read; when it names none (a wrapper script), a count is taken only if exactly
-//! one runner printed one.
-//!
-//! Go tests are read in two ways. `go test -v` prints one `--- PASS:` line for each top-level test, which is read when the command asks for verbose output.
-//! gotestsum prints a `DONE 80 tests, 2 skipped, 1 failure in 1.065s` line at the end of a run and no such line in its default format, which is read
-//! by [`gotestsum_line`]. When both are in one stream the gotestsum line wins, because it counts subtests and the other lines do not.
+//! No count is read here (issue 1543): a test can print the whole output of another run, and no rule over the text can tell whose summary a line
+//! is. The counts come from the file the tool wrote ([`super::results`]).
 
 use super::command::EXPLAINED_PREFIX;
 use harness_core::refusal::redact;
-use harness_protocol::direct::{
-    TestCounts, collection_stop_line, errors_only_summary, is_build_line, is_pytest_summary,
-    is_short_summary_border, is_test_line, pytest_error_line, tail_bytes,
-};
+use harness_protocol::direct::{is_build_line, is_test_line, tail_bytes};
 
 /// The longest line the scanner reads; the rest of a longer line is dropped.
 pub const MAX_LINE_BYTES: usize = 8 * 1024;
@@ -35,12 +25,11 @@ pub struct Scanned {
     pub tail: String,
     /// More output came than the tail holds.
     pub truncated: bool,
-    /// The runner whose summary was found and what it counted; `None` when no parser recognised the output or two did and the command
-    /// names none.
-    pub counts: Option<(&'static str, TestCounts)>,
     /// A line of the output says the command found no container runtime to talk to (Testcontainers, the Docker client, Compose and the
     /// Python Docker library each have their own words, [`says_no_container_runtime`]). Read from the whole stream, not only the tail.
     pub container_runtime_missing: bool,
+    /// A line of the output says that a test failed ([`says_a_test_failed`]).
+    pub failed_test: bool,
     /// The first program a line of the output says the shell could not find ([`missing_program_in`]): `cargo` for `sh: 1: cargo: not found`.
     /// Read from the whole stream. It says what the output claims; the caller decides whether it explains the exit code.
     pub missing_program: Option<String>,
@@ -216,105 +205,6 @@ pub fn gotestsum_runs_tests(args: &[&str]) -> bool {
         .is_some_and(|a| matches!(*a, "tool" | "help"))
 }
 
-/// What one gotestsum summary line says. gotestsum v1.13.0 prints it with `"\n%s %d tests%s%s%s in %s\n"` (`testjson.PrintSummary`): `DONE`, and ` N runs,`
-/// after `--rerun-fails`, the tests that ran, `, N skipped`, `, N failure(s)`, `, N error(s)` and the time. A count of 0 is left out, 1 is singular.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct GotestsumDone {
-    /// The line starts with `DONE`. gotestsum leaves the word out (and the line starts with one space) when the run did not finish.
-    finished: bool,
-    /// The line has ` N runs,`: the tests that were run again are counted again, so the numbers are attempts and not tests.
-    rerun: bool,
-    /// Every test case that ran, subtests included; the failed and the skipped ones are in it.
-    tests: u64,
-    skipped: u64,
-    /// Failed test cases and the packages that failed without a failed test (a build or `TestMain` failure, a timeout), which have no test in `tests`.
-    failures: u64,
-    /// Lines on standard error that are not module chatter: compiler output, a panic. They are no tests.
-    errors: u64,
-}
-
-/// The digits of `s` as a number; `None` for anything else (a sign, a space, an empty text, more than 64 bits).
-fn uint(s: &str) -> Option<u64> {
-    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    s.parse().ok()
-}
-
-/// A time as gotestsum writes it (`%.3fs`): seconds with a fraction and an `s`, or `unknown` for a test that never finished.
-fn gotestsum_time(s: &str) -> bool {
-    if s == "unknown" {
-        return true;
-    }
-    s.strip_suffix('s')
-        .and_then(|n| n.split_once('.'))
-        .is_some_and(|(whole, frac)| uint(whole).is_some() && uint(frac).is_some())
-}
-
-/// `, N <word>` of a summary line: the number of a part that is present (so 1 or more) and the word spelled for it.
-fn count_part(part: &str, singular: &str, plural: &str) -> Option<u64> {
-    let (n, word) = part.split_once(' ')?;
-    let n = uint(n)?;
-    let want = match n {
-        0 => return None,
-        1 => singular,
-        _ => plural,
-    };
-    (word == want).then_some(n)
-}
-
-/// The summary `raw` (a line of the output without colour codes and not trimmed: gotestsum writes it at the start of a line) says, when it has exactly
-/// gotestsum's form. Any other line gives `None`, also a line that begins with `DONE` and says something else.
-fn gotestsum_line(raw: &str) -> Option<GotestsumDone> {
-    let line = raw.trim_end();
-    let (finished, rest) = match line.strip_prefix("DONE ") {
-        Some(rest) => (true, rest),
-        // One space and a number: the form of a run that did not finish.
-        None => (false, line.strip_prefix(' ')?),
-    };
-    let (rerun, rest) = match rest.split_once(" runs, ") {
-        Some((n, tail)) if uint(n).is_some() => (true, tail),
-        _ => (false, rest),
-    };
-    let (head, time) = rest.rsplit_once(" in ")?;
-    if !gotestsum_time(time) {
-        return None;
-    }
-    let mut parts = head.split(", ");
-    let tests = uint(parts.next()?.strip_suffix(" tests")?)?;
-    let mut done = GotestsumDone {
-        finished,
-        rerun,
-        tests,
-        skipped: 0,
-        failures: 0,
-        errors: 0,
-    };
-    // The parts come in this order and each at most once.
-    let mut stage = 0;
-    for part in parts {
-        if stage < 1
-            && let Some(n) = count_part(part, "skipped", "skipped")
-        {
-            done.skipped = n;
-            stage = 1;
-        } else if stage < 2
-            && let Some(n) = count_part(part, "failure", "failures")
-        {
-            done.failures = n;
-            stage = 2;
-        } else if stage < 3
-            && let Some(n) = count_part(part, "error", "errors")
-        {
-            done.errors = n;
-            stage = 3;
-        } else {
-            return None;
-        }
-    }
-    Some(done)
-}
-
 /// Whether `line` is a stack frame of a Java exception (`at java.base/...`): never kept as a runtime line, whatever it names.
 fn is_stack_frame(line: &str) -> bool {
     let t = line.trim_start();
@@ -365,6 +255,22 @@ fn without_time(line: &str) -> &str {
     }
 }
 
+/// Whether `line` is one a runner prints for a test that failed. It counts nothing and may be of a run inside the run: a full disk never hides
+/// a failed test (issue 1346), so a doubtful line leaves the command one that ran and failed. A module pytest could not collect is no test.
+fn says_a_test_failed(line: &str) -> bool {
+    let words: Vec<&str> = line.split_whitespace().collect();
+    let some = |n: &str| n.parse::<u32>().is_ok_and(|n| n > 0);
+    let counted =
+        |w: &[&str]| (some(w[0]) && w[1].starts_with("failed")) || (w[0] == "fail" && some(w[1]));
+    failing_name(line).is_some_and(|name| !line.starts_with("ERROR ") || name.contains("::"))
+        || line.starts_with("=== FAIL: ")
+        || line.starts_with("not ok ")
+        || line.contains("<<< FAILURE!")
+        || line.contains("<<< ERROR!")
+        || (line.ends_with(" FAILED") && line.contains(" > "))
+        || words.windows(2).any(counted)
+}
+
 /// The first `max` bytes of `s` at a character boundary, and whether anything was cut.
 pub(super) fn first_bytes(s: &str, max: usize) -> (String, bool) {
     if s.len() <= max {
@@ -377,34 +283,6 @@ pub(super) fn first_bytes(s: &str, max: usize) -> (String, bool) {
     (s[..end].to_string(), true)
 }
 
-#[derive(Debug, Default)]
-struct Sums {
-    passed: u64,
-    failed: u64,
-    skipped: u64,
-    seen: bool,
-}
-
-impl Sums {
-    fn counts(&self) -> Option<TestCounts> {
-        self.seen.then(|| TestCounts {
-            passed: clamp(self.passed),
-            failed: clamp(self.failed),
-            skipped: clamp(self.skipped),
-        })
-    }
-}
-
-#[derive(Debug, Default)]
-struct NodeState {
-    tests: Option<u32>,
-    pass: Option<u32>,
-    fail: Option<u32>,
-    cancelled: u32,
-    skipped: u32,
-    todo: u32,
-}
-
 /// A bounded reader of a command's output.
 #[derive(Debug)]
 pub struct OutputScan {
@@ -413,31 +291,8 @@ pub struct OutputScan {
     total: usize,
     line: Vec<u8>,
     line_cut: bool,
-    pytest: Option<TestCounts>,
-    /// pytest said it stopped while collecting the tests (`collection_stop_line`); its next summary line counts no test.
-    pytest_stopped: bool,
-    /// In pytest's short test summary since its border (`is_short_summary_border`) and the last pytest summary line: the lines `ERROR <path>`
-    /// of modules, and whether one named a test (`::`), so that a summary of errors only that follows exactly that many module lines is the
-    /// stop of `-x` during collection (issue 1250). A line a test printed outside that section is not read.
-    pytest_in_short_summary: bool,
-    pytest_module_errors: u32,
-    pytest_test_error: bool,
-    unittest_ran: Option<u32>,
-    /// The unittest summaries of the stream, added: a step may run several unittest commands, one summary each.
-    unittest: Option<TestCounts>,
-    jest: Option<TestCounts>,
-    vitest: Option<TestCounts>,
-    node: NodeState,
-    go: Sums,
-    /// The gotestsum summaries of the stream, added (a script may run it for several package lists, one `DONE` line each).
-    gotestsum: Sums,
-    /// A gotestsum summary was there and cannot be turned into counts (a rerun, errors with no failure): the whole gotestsum result is unreadable and
-    /// the verbose Go lines must not stand in for it.
-    gotestsum_unreadable: bool,
-    cargo: Sums,
-    nextest: Option<TestCounts>,
-    maven: Sums,
     container_runtime_missing: bool,
+    failed_test: bool,
     missing_program: Option<String>,
     /// The first line that says the disk is full, whole: it is cut when its values are hidden ([`OutputScan::finish_hiding`]).
     out_of_disk: Option<String>,
@@ -464,23 +319,8 @@ impl OutputScan {
             total: 0,
             line: Vec::new(),
             line_cut: false,
-            pytest: None,
-            pytest_stopped: false,
-            pytest_in_short_summary: false,
-            pytest_module_errors: 0,
-            pytest_test_error: false,
-            unittest_ran: None,
-            unittest: None,
-            jest: None,
-            vitest: None,
-            node: NodeState::default(),
-            go: Sums::default(),
-            gotestsum: Sums::default(),
-            gotestsum_unreadable: false,
-            cargo: Sums::default(),
-            nextest: None,
-            maven: Sums::default(),
             container_runtime_missing: false,
+            failed_test: false,
             missing_program: None,
             out_of_disk: None,
             pytest_not_found: None,
@@ -536,7 +376,7 @@ impl OutputScan {
         if trimmed.is_empty() {
             return;
         }
-        self.on_line(own, trimmed);
+        self.on_line(trimmed);
     }
 
     /// Keeps the line when it concerns the container runtime ([`runtime_line`]) or is the exception head right under one, once, while the lines,
@@ -574,7 +414,7 @@ impl OutputScan {
         self.runtime_lines.push(line.to_string());
     }
 
-    fn on_line(&mut self, raw: &str, line: &str) {
+    fn on_line(&mut self, line: &str) {
         if is_test_line(line) {
             self.test_seen = true;
         } else if is_build_line(line) {
@@ -583,6 +423,7 @@ impl OutputScan {
         if !self.container_runtime_missing && says_no_container_runtime(line) {
             self.container_runtime_missing = true;
         }
+        self.failed_test |= says_a_test_failed(line);
         self.runtime_scan(line);
         if self.missing_program.is_none() {
             self.missing_program = missing_program_in(line);
@@ -598,227 +439,18 @@ impl OutputScan {
         {
             self.refused_ports.push(port);
         }
-        if collection_stop_line(line).is_some() {
-            self.pytest_stopped = true;
-        }
-        if is_short_summary_border(line) {
-            self.pytest_in_short_summary = true;
-            self.pytest_module_errors = 0;
-            self.pytest_test_error = false;
-        }
-        match pytest_error_line(line) {
-            Some(true) => self.pytest_module_errors = self.pytest_module_errors.saturating_add(1),
-            Some(false) => self.pytest_test_error = true,
-            None => {}
-        }
-        if is_pytest_summary(line) {
-            // The stop of `-x` during collection (issue 1250): a summary of errors only, after a short test summary with as many
-            // `ERROR <path>` lines of modules and none of a test, the second form of `collection_stop`.
-            let maxfail_stop = self.pytest_in_short_summary
-                && !self.pytest_test_error
-                && errors_only_summary(line).is_some_and(|n| n == self.pytest_module_errors);
-            if let Some(c) = pytest_line(line) {
-                // The summary after a stop during collection holds its errors and no test that ran (no counts).
-                self.pytest = (!self.pytest_stopped && !maxfail_stop).then_some(c);
-                self.pytest_stopped = false;
-            }
-            self.pytest_in_short_summary = false;
-            self.pytest_module_errors = 0;
-            self.pytest_test_error = false;
-        }
-        self.unittest_line(line);
-        if let Some(c) = jest_line(line) {
-            self.jest = Some(c);
-        }
-        if let Some(c) = vitest_line(line) {
-            self.vitest = Some(c);
-        }
-        self.node_line(line);
-        // A top-level test function only: a subtest line is indented.
-        for (prefix, which) in [("--- PASS: ", 0), ("--- FAIL: ", 1), ("--- SKIP: ", 2)] {
-            if raw.starts_with(prefix) {
-                self.go.seen = true;
-                match which {
-                    0 => self.go.passed += 1,
-                    1 => self.go.failed += 1,
-                    _ => self.go.skipped += 1,
-                }
-            }
-        }
-        if let Some(done) = gotestsum_line(raw) {
-            self.add_gotestsum(done);
-        }
-        if let Some(c) = cargo_line(line) {
-            self.cargo.seen = true;
-            self.cargo.passed += u64::from(c.passed);
-            self.cargo.failed += u64::from(c.failed);
-            self.cargo.skipped += u64::from(c.skipped);
-        }
-        if let Some(c) = nextest_line(line) {
-            self.nextest = Some(c);
-        }
-        if let Some(c) = maven_line(line) {
-            self.maven.seen = true;
-            self.maven.passed += u64::from(c.passed);
-            self.maven.failed += u64::from(c.failed);
-            self.maven.skipped += u64::from(c.skipped);
-        }
     }
 
-    /// Adds one gotestsum summary. The tests that ran contain the skipped and the failed ones, so the passed are what is left. A failure that is a
-    /// package (a build failure) is no test of the total, so the passed can be one too few; the failure is never lost. Errors are lines of standard
-    /// error and no tests: they are not added to the failures, and a summary with errors and no failure, which a clean run does not print, a
-    /// summary of reruns, which counts the tests that were run again twice, and a summary of a run that did not finish make the whole result
-    /// unreadable (no count is invented).
-    fn add_gotestsum(&mut self, done: GotestsumDone) {
-        if !done.finished || done.rerun || (done.errors > 0 && done.failures == 0) {
-            self.gotestsum_unreadable = true;
-            return;
-        }
-        self.gotestsum.seen = true;
-        self.gotestsum.passed = self.gotestsum.passed.saturating_add(
-            done.tests
-                .saturating_sub(done.skipped)
-                .saturating_sub(done.failures),
-        );
-        self.gotestsum.failed = self.gotestsum.failed.saturating_add(done.failures);
-        self.gotestsum.skipped = self.gotestsum.skipped.saturating_add(done.skipped);
-    }
-
-    fn unittest_line(&mut self, line: &str) {
-        if let Some(rest) = line.strip_prefix("Ran ") {
-            let mut words = rest.split_whitespace();
-            if let (Some(n), Some(w), Some("in")) = (words.next(), words.next(), words.next())
-                && (w == "test" || w == "tests")
-                && let Ok(n) = n.parse::<u32>()
-            {
-                self.unittest_ran = Some(n);
-            }
-            return;
-        }
-        let Some(ran) = self.unittest_ran else {
-            return;
-        };
-        let result = line == "OK" || line.starts_with("OK (") || line.starts_with("FAILED (");
-        if !result {
-            return;
-        }
-        // A key stands after `(` or `, `: `expected failures=` is not `failures=`.
-        let key = |name: &str| -> u32 {
-            line.match_indices(&format!("{name}="))
-                .map(|(i, _)| i)
-                .find(|&i| line[..i].ends_with('(') || line[..i].ends_with(", "))
-                .and_then(|i| {
-                    let digits: String = line[i + name.len() + 1..]
-                        .chars()
-                        .take_while(char::is_ascii_digit)
-                        .collect();
-                    digits.parse().ok()
-                })
-                .unwrap_or(0)
-        };
-        let failed = key("failures").saturating_add(key("errors"));
-        let skipped = key("skipped");
-        let before = self.unittest.unwrap_or_default();
-        self.unittest = Some(TestCounts {
-            passed: before
-                .passed
-                .saturating_add(ran.saturating_sub(failed).saturating_sub(skipped)),
-            failed: before.failed.saturating_add(failed),
-            skipped: before.skipped.saturating_add(skipped),
-        });
-        self.unittest_ran = None;
-    }
-
-    fn node_line(&mut self, line: &str) {
-        let Some(rest) = line.strip_prefix("ℹ ").or_else(|| line.strip_prefix("# ")) else {
-            return;
-        };
-        let mut words = rest.split_whitespace();
-        let (Some(key), Some(n), None) = (words.next(), words.next(), words.next()) else {
-            return;
-        };
-        let Ok(n) = n.parse::<u32>() else {
-            return;
-        };
-        match key {
-            "tests" => self.node.tests = Some(n),
-            "pass" => self.node.pass = Some(n),
-            "fail" => self.node.fail = Some(n),
-            "cancelled" => self.node.cancelled = n,
-            "skipped" => self.node.skipped = n,
-            "todo" => self.node.todo = n,
-            _ => {}
-        }
-    }
-
-    /// Every runner that printed a summary, with its counts.
-    fn found(&self, verbose_go: bool) -> Vec<(&'static str, TestCounts)> {
-        let mut out = Vec::new();
-        let mut add = |name: &'static str, c: Option<TestCounts>| {
-            if let Some(c) = c {
-                out.push((name, c));
-            }
-        };
-        add("pytest", self.pytest);
-        add("unittest", self.unittest);
-        add("jest", self.jest);
-        add("vitest", self.vitest);
-        if let (Some(_), Some(pass), Some(fail)) = (self.node.tests, self.node.pass, self.node.fail)
-        {
-            add(
-                "node",
-                Some(TestCounts {
-                    passed: pass,
-                    failed: fail.saturating_add(self.node.cancelled),
-                    skipped: self.node.skipped.saturating_add(self.node.todo),
-                }),
-            );
-        }
-        // gotestsum's summary counts the subtests the `--- PASS:` lines leave out, so it stands for the stream when it is there; when it is there and
-        // unreadable, the lines of the same tests do not bring a count back.
-        if !self.gotestsum_unreadable {
-            if self.gotestsum.seen {
-                // A top-level `--- FAIL:` line that the summaries do not account for is a test of another run in the same stream (a script that runs
-                // `go test -v` for one list of packages and gotestsum for another): the summary stands for part of the output, so nothing is read.
-                if self.go.failed <= self.gotestsum.failed {
-                    add("gotestsum", self.gotestsum.counts());
-                }
-            } else if verbose_go {
-                add("go", self.go.counts());
-            }
-        }
-        add("cargo", self.cargo.counts());
-        add("nextest", self.nextest);
-        add("maven", self.maven.counts());
-        out
-    }
-
-    /// The tail and the counts, for the command that produced the stream. The tail holds no value of a form the report knows ([`redact`]).
-    pub fn finish(self, command: &str) -> Scanned {
-        self.finish_hiding(command, &[])
+    /// What the stream held. The tail holds no value of a form the report knows ([`redact`]).
+    pub fn finish(self) -> Scanned {
+        self.finish_hiding(&[])
     }
 
     /// [`OutputScan::finish`] with each of `secrets` hidden too: the values of the report's own servers, which have no form to know them by.
-    pub fn finish_hiding(self, command: &str, secrets: &[String]) -> Scanned {
+    pub fn finish_hiding(self, secrets: &[String]) -> Scanned {
         let mut scan = self;
         // A last line with no newline after it.
         scan.end_line();
-        let verbose_go = command
-            .split_whitespace()
-            .any(|w| w == "-v" || w == "-test.v");
-        let found = scan.found(verbose_go);
-        let named = named_runners(command);
-        let counts = if named.is_empty() {
-            match found.as_slice() {
-                [one] => Some(*one),
-                _ => None,
-            }
-        } else {
-            named
-                .iter()
-                .find_map(|n| found.iter().find(|(f, _)| f == n).copied())
-        };
         // What the report hides is hidden before the cut (issue 1339): behind it, a part of a value, or a value whose name was cut off, would match
         // no form. So the reading begins [`BEFORE_THE_EDGE`] bytes in front of the end that is kept.
         let start = scan.tail.len().saturating_sub(scan.cap + BEFORE_THE_EDGE);
@@ -853,8 +485,8 @@ impl OutputScan {
         Scanned {
             tail,
             truncated: scan.total > scan.cap || cut,
-            counts,
             container_runtime_missing: scan.container_runtime_missing,
+            failed_test: scan.failed_test,
             missing_program: scan.missing_program,
             out_of_disk,
             pytest_not_found: scan.pytest_not_found,
@@ -870,17 +502,6 @@ impl OutputScan {
 /// output ends with no line break the report's line can follow its last text on the same line: the text in front of it is read as before.
 pub fn before_report_line(line: &str) -> &str {
     line.find(EXPLAINED_PREFIX).map_or(line, |at| &line[..at])
-}
-
-/// The counts in a finished output, for the command that produced it.
-pub fn count_in(command: &str, output: &str) -> Option<(&'static str, TestCounts)> {
-    let mut scan = OutputScan::new(output.len().max(1));
-    scan.feed(output.as_bytes());
-    scan.finish(command).counts
-}
-
-fn clamp(n: u64) -> u32 {
-    u32::try_from(n).unwrap_or(u32::MAX)
 }
 
 /// The last `max` bytes of `s` at a character boundary, and whether anything was cut.
@@ -907,213 +528,6 @@ fn strip_ansi(s: &str) -> String {
         }
     }
     out
-}
-
-/// The runners the command line names, in the order their summaries are looked for.
-fn named_runners(command: &str) -> Vec<&'static str> {
-    let words: Vec<&str> = command
-        .split(|c: char| c.is_whitespace() || matches!(c, ';' | '&' | '|'))
-        .filter(|w| !w.is_empty())
-        .collect();
-    let mut out: Vec<&'static str> = Vec::new();
-    let mut push = |n: &'static str| {
-        if !out.contains(&n) {
-            out.push(n);
-        }
-    };
-    for (i, w) in words.iter().enumerate() {
-        let next = words.get(i + 1).copied().unwrap_or("");
-        match *w {
-            "pytest" | "py.test" => push("pytest"),
-            "unittest" => push("unittest"),
-            "jest" => push("jest"),
-            "vitest" => push("vitest"),
-            "go" if next == "test" => push("go"),
-            w if is_gotestsum_word(w) => push("gotestsum"),
-            "cargo" if next == "nextest" => push("nextest"),
-            "cargo" if next == "test" => push("cargo"),
-            "node" if next == "--test" => push("node"),
-            "npm" | "pnpm" | "yarn" if next == "test" || next == "t" => {
-                push("jest");
-                push("vitest");
-                push("node");
-            }
-            "npm" | "pnpm" | "yarn"
-                if next == "run" && words.get(i + 2).is_some_and(|t| t.starts_with("test")) =>
-            {
-                push("jest");
-                push("vitest");
-                push("node");
-            }
-            w if w == "mvn" || w.ends_with("/mvn") || w == "mvnw" || w.ends_with("/mvnw") => {
-                push("maven")
-            }
-            _ => {}
-        }
-    }
-    out
-}
-
-/// `"<n> <word>"` pairs of a summary line, split by `sep`: the number and the first word after it.
-fn pairs<'a>(text: &'a str, sep: &str) -> Vec<(u32, &'a str)> {
-    text.split(sep)
-        .filter_map(|t| {
-            let mut it = t.split_whitespace();
-            let n = it.next()?.parse::<u32>().ok()?;
-            Some((n, it.next()?))
-        })
-        .collect()
-}
-
-/// pytest's summary line: comma-separated `<n> <word>` parts, then `in <time>`. A word the reader does not know leaves the whole line unread.
-/// pytest's subtests (pytest 9, and the pytest-subtests plugin before it) add `<n> subtests passed`, which is left out of the counts like
-/// the warnings. pytest 9 prints a subtest that fails, is skipped or is xfailed under those ordinary words, and they are counted as they
-/// are; the plugin prints `subtests xfailed` and `subtests xpassed`, which leave the line unread like any other word after `subtests`.
-fn pytest_line(line: &str) -> Option<TestCounts> {
-    let s = line.trim_matches(|c| c == '=' || c == '-' || c == ' ');
-    let idx = s.rfind(" in ")?;
-    let (head, rest) = (&s[..idx], &s[idx + 4..]);
-    // "0.31s" or "0.31s (0:00:00)".
-    let time = rest.split_whitespace().next()?;
-    let secs = time.strip_suffix('s')?;
-    if secs.is_empty() || !secs.chars().all(|c| c.is_ascii_digit() || c == '.') {
-        return None;
-    }
-    if head == "no tests ran" {
-        return Some(TestCounts::default());
-    }
-    let mut c = TestCounts::default();
-    let mut any = false;
-    for token in head.split(", ") {
-        let mut it = token.split_whitespace();
-        let n: u32 = it.next()?.parse().ok()?;
-        let word = it.next()?;
-        match word {
-            "passed" | "xpassed" => {
-                c.passed = c.passed.saturating_add(n);
-                any = true;
-            }
-            "failed" | "error" | "errors" => {
-                c.failed = c.failed.saturating_add(n);
-                any = true;
-            }
-            "skipped" | "xfailed" => {
-                c.skipped = c.skipped.saturating_add(n);
-                any = true;
-            }
-            "warning" | "warnings" | "deselected" | "rerun" | "reruns" => {}
-            "subtests" if it.clone().eq(["passed"]) => {}
-            _ => return None,
-        }
-    }
-    any.then_some(c)
-}
-
-fn jest_line(line: &str) -> Option<TestCounts> {
-    let rest = line.strip_prefix("Tests:")?;
-    let mut c = TestCounts::default();
-    let mut any = false;
-    for (n, w) in pairs(rest, ",") {
-        match w {
-            "passed" => c.passed = n,
-            "failed" => c.failed = n,
-            "skipped" | "todo" => c.skipped = c.skipped.saturating_add(n),
-            "total" => {}
-            _ => continue,
-        }
-        any = true;
-    }
-    any.then_some(c)
-}
-
-fn vitest_line(line: &str) -> Option<TestCounts> {
-    let rest = line.strip_prefix("Tests ")?;
-    let body = rest.rsplit_once(" (").map_or(rest, |(b, _)| b);
-    let mut c = TestCounts::default();
-    let mut any = false;
-    for (n, w) in pairs(body, "|") {
-        match w {
-            "passed" => c.passed = n,
-            "failed" => c.failed = n,
-            "skipped" | "todo" => c.skipped = c.skipped.saturating_add(n),
-            _ => continue,
-        }
-        any = true;
-    }
-    any.then_some(c)
-}
-
-fn cargo_line(line: &str) -> Option<TestCounts> {
-    let rest = line.strip_prefix("test result:")?;
-    let (_, counts) = rest.split_once(". ")?;
-    let mut c = TestCounts::default();
-    let mut any = false;
-    for (n, w) in pairs(counts, ";") {
-        match w {
-            "passed" => c.passed = n,
-            "failed" => c.failed = n,
-            "ignored" => c.skipped = n,
-            _ => continue,
-        }
-        any = true;
-    }
-    any.then_some(c)
-}
-
-fn nextest_line(line: &str) -> Option<TestCounts> {
-    let rest = line.strip_prefix("Summary [")?;
-    let (_, counts) = rest.split_once(" run: ")?;
-    let mut c = TestCounts::default();
-    let mut any = false;
-    for (n, w) in pairs(counts, ",") {
-        match w {
-            "passed" => c.passed = n,
-            "failed" | "timed" => c.failed = c.failed.saturating_add(n),
-            "skipped" => c.skipped = n,
-            _ => continue,
-        }
-        any = true;
-    }
-    any.then_some(c)
-}
-
-fn maven_line(line: &str) -> Option<TestCounts> {
-    let mut s = line;
-    for p in ["[INFO] ", "[ERROR] ", "[WARNING] "] {
-        if let Some(r) = s.strip_prefix(p) {
-            s = r;
-            break;
-        }
-    }
-    let rest = s.strip_prefix("Tests run:")?;
-    if rest.contains("Time elapsed") {
-        return None;
-    }
-    let num = |key: &str| -> Option<u32> {
-        let i = rest.find(key)? + key.len();
-        let digits: String = rest[i..]
-            .trim_start()
-            .chars()
-            .take_while(char::is_ascii_digit)
-            .collect();
-        digits.parse().ok()
-    };
-    let run: u32 = rest
-        .trim_start()
-        .chars()
-        .take_while(char::is_ascii_digit)
-        .collect::<String>()
-        .parse()
-        .ok()?;
-    let failures = num("Failures:").unwrap_or(0);
-    let errors = num("Errors:").unwrap_or(0);
-    let skipped = num("Skipped:").unwrap_or(0);
-    let failed = failures.saturating_add(errors);
-    Some(TestCounts {
-        passed: run.saturating_sub(failed).saturating_sub(skipped),
-        failed,
-        skipped,
-    })
 }
 
 /// The failing tests a command's output names: three line forms, read line by

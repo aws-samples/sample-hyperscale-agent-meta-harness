@@ -464,11 +464,7 @@ async fn b825_the_packages_of_the_lockfile_are_installed_before_the_logged_test_
     );
     assert_eq!(r.status, TestReportStatus::Ran);
     let s = r.summary();
-    assert_eq!(
-        s.claim().as_deref(),
-        Some("repository tests pass in a clean checkout: 3 of 3"),
-        "{s:?}"
-    );
+    assert_eq!((s.claim(), s.all_exit_zero), (None, true), "{s:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -541,8 +537,8 @@ async fn b825_the_requirements_are_installed_before_a_logged_python_command_runs
         "{r:?}"
     );
     assert_eq!(
-        r.summary().claim().as_deref(),
-        Some("repository tests pass in a clean checkout: 5 of 5")
+        (r.summary().claim(), r.summary().all_exit_zero),
+        (None, true)
     );
 }
 
@@ -566,8 +562,8 @@ async fn fix515_b696_the_requirements_are_installed_before_the_tests_of_a_plain_
         "{r:?}"
     );
     assert_eq!(
-        r.summary().claim().as_deref(),
-        Some("repository tests pass in a clean checkout: 5 of 5")
+        (r.summary().claim(), r.summary().all_exit_zero),
+        (None, true)
     );
 }
 

@@ -50,7 +50,7 @@ fn noise(lines: usize) -> String {
 fn scan(text: &str) -> agentd::direct::report::parse::Scanned {
     let mut s = OutputScan::new(4096);
     s.feed(text.as_bytes());
-    s.finish("mvn verify")
+    s.finish()
 }
 
 #[test]

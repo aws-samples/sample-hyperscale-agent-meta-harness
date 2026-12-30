@@ -92,7 +92,7 @@ async fn i1515_the_last_event_is_not_written_for_another_status() {
 async fn i1515_a_run_is_blocked_with_both_words_or_not_at_all() {
     let words = [
         events::goal_blocked(RUN, MS, "boom"),
-        events::goal_blocked_status(RUN, MS),
+        events::goal_status(RUN, MS, 4, GoalStatus::Blocked, GoalPhase::Delivering),
     ];
     for reason in [Some("blocked: boom"), None] {
         let (fake, run) = table("active");
@@ -109,6 +109,17 @@ async fn i1515_a_run_is_blocked_with_both_words_or_not_at_all() {
     let blocked = store(&fake).block_run(&run, &words, None).await.unwrap();
     assert!(!blocked && ids(&fake).is_empty());
     assert_eq!(s_of(meta(&fake).get("status")).as_deref(), Some("complete"));
+}
+
+/// Issue 1504: the phase of the end is in the write that blocks the run, so no reader sees `blocked` with the phase of before.
+#[tokio::test]
+async fn i1504_the_write_that_blocks_a_run_stores_its_phase() {
+    let (fake, mut run) = table("active");
+    run.phase = GoalPhase::Planning;
+    let words = [events::goal_blocked(RUN, MS, "boom")];
+    assert!(store(&fake).block_run(&run, &words, None).await.unwrap());
+    let stored = s_of(meta(&fake).get("phase"));
+    assert_eq!(stored.as_deref(), Some("planning"), "TRIGGER PRESENT");
 }
 
 #[tokio::test]

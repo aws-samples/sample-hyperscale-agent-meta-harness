@@ -22,7 +22,7 @@ use agentd::events::TurnControls;
 use direct_support::{Direct, Opts, RUN};
 use harness_protocol::api::internal::PendingControl;
 use harness_protocol::direct::{
-    DirectOutcome, DirectSlice, TestCounts, TestReport, TestReportStatus, TestStep, s3 as keys,
+    DirectOutcome, DirectSlice, TestReport, TestReportStatus, TestStep, s3 as keys,
 };
 use harness_protocol::envelope::EventType;
 use harness_protocol::runtime::InvocationResponse;
@@ -271,15 +271,12 @@ pub(crate) fn ran(step: &TestStep, passed: u32, failed: u32, exit: i32) {
     assert!(!step.is_not_run(), "{step:?}");
     assert!(!step.timed_out, "{step:?}");
     assert_eq!(step.exit_code, Some(exit), "{step:?}");
-    assert_eq!(
-        step.counts,
-        Some(TestCounts {
-            passed,
-            failed,
-            skipped: 0
-        }),
-        "{step:?}"
-    );
+    let printed = match failed {
+        0 => format!("{passed} passed"),
+        n => format!("{n} failed"),
+    };
+    assert!(step.output_tail.contains(&printed), "{step:?}");
+    assert_eq!(step.counts, None, "{step:?}");
 }
 
 /// A step that keeps nothing that reads as a result: not run with `reason`, no exit code, no counts, not timed out, no limit.
@@ -432,7 +429,7 @@ async fn i1494_a_first_command_that_failed_stays_failed_beside_a_second_that_was
     println!("summary of 1 failed of 8: {sentence}");
     assert_eq!(
         sentence,
-        "1 of 8 test commands failed in a clean checkout. `sh -c 'echo \"1 failed in 0.01s\"; exit 1'` exited 1; the runner reported 0 passed, 1 failed for it. ham cancel stopped the report after 1 of 8 test commands had ended."
+        "1 of 8 test commands failed in a clean checkout. `sh -c 'echo \"1 failed in 0.01s\"; exit 1'` exited 1; its test counts could not be read. ham cancel stopped the report after 1 of 8 test commands had ended."
     );
 }
 
@@ -834,10 +831,7 @@ async fn i1494_without_a_cancel_the_report_is_as_before() {
     let r = report_of(&d).expect("the report was stored");
     assert_eq!(r.status, TestReportStatus::Ran, "{r:?}");
     assert_eq!(r.reason, None);
-    assert_eq!(
-        r.summary().claim().as_deref(),
-        Some("repository tests pass in a clean checkout: 1 of 1")
-    );
+    assert_eq!(r.summary().claim().as_deref(), None);
 }
 
 // ---- the cancel as the service sends it, and in a report session -------------------------------------------------------------------

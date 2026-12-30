@@ -1,0 +1,15 @@
+.Fs
+======================================================================
+FAIL: test_b (test_u.T.test_b)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/w/ut/test_u.py", line 4, in test_b
+    def test_b(self): self.assertFalse(os.environ.get("BAD"))
+                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: '1' is not false
+
+----------------------------------------------------------------------
+Ran 3 tests in 0.000s
+
+FAILED (failures=1, skipped=1)
+text

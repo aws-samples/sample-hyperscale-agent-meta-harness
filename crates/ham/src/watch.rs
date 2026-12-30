@@ -221,6 +221,9 @@ async fn print_once<P: ControlPlane, O: Write, E: Write>(
             writeln!(out, "{}", r.line()).map_err(out_err)?;
         }
         write_held_next(out, view)?;
+        if let Some(why) = reason_of(view).filter(|_| not_started(view)) {
+            writeln!(out, "{why}").map_err(out_err)?;
+        }
         // Issue 1470: the next step the detail of `--json` carries, alone on the line after the status line, as that detail holds it.
         if let Some(next) = view
             .result
@@ -438,6 +441,17 @@ pub fn awaiting_completed(v: &RunView) -> bool {
     finished(v) && !v.completed && v.status != Some(GoalStatus::Cleared) && v.aborted.is_none()
 }
 
+/// The reason of a view (`code: sentence`): the stored one, else, for a run that did not start (issue 1504), the one its events give.
+fn reason_of(v: &RunView) -> Option<String> {
+    let b = v.blocked.as_ref().filter(|_| not_started(v));
+    let told = || b.map(|b| format!("blocked: {}", b.reason));
+    v.status_reason.clone().or_else(told)
+}
+
+fn not_started(v: &RunView) -> bool {
+    ham_core::render::did_not_start(v.status, v.phase)
+}
+
 /// The process exit code with `v` on screen: the status's own code (`ham_core::exit`).
 pub fn exit_of(v: &RunView) -> i32 {
     exit_code(v.status)
@@ -598,10 +612,10 @@ pub fn view_json(v: &RunView) -> Value {
         "agents": agents,
         "blocked": v.blocked.as_ref().map(|b| json!({"reason": b.reason})),
         "untrusted": v.untrusted,
-        "completed": v.completed,
+        "completed": v.completed && !not_started(v),
     });
     // Only a run whose summary stores a reason carries it (issue 1151): the service's `code: sentence`, as `ham runs --json` writes it.
-    if let (Some(r), Some(o)) = (&v.status_reason, out.as_object_mut()) {
+    if let (Some(r), Some(o)) = (reason_of(v), out.as_object_mut()) {
         o.insert("statusReason".into(), json!(r));
     }
     if let Some(o) = out.as_object_mut() {

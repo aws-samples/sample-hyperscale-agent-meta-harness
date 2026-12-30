@@ -2199,9 +2199,11 @@ impl Store for Mem {
         if !self.move_status(run, GoalStatus::Blocked, events) {
             return Ok(false);
         }
+        let mut runs = self.0.runs.lock().unwrap();
+        let stored = runs.get_mut(&run.run_id).unwrap();
+        // Issue 1504: the phase of the end is in the same write.
+        stored.phase = run.phase;
         if let Some(r) = reason {
-            let mut runs = self.0.runs.lock().unwrap();
-            let stored = runs.get_mut(&run.run_id).unwrap();
             stored.status_reason = Some(r.to_string());
             stored.resume_mode = Some(harness_protocol::goal::ResumeMode::None);
         }

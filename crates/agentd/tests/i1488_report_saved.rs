@@ -166,8 +166,6 @@ async fn i1488_a_whole_report_whose_puts_fail_three_times_is_stored_without_the_
         assert_eq!(s.output_tail, "", "step {n}");
         assert!(s.output_truncated, "step {n}");
         assert_eq!(s.exit_code, Some(0), "step {n}");
-        assert_eq!(s.counts.map(|c| c.passed), Some(n), "step {n}");
-        assert_eq!(s.counts.map(|c| c.failed), Some(0), "step {n}");
         assert!(s.limit_s.is_some(), "step {n}");
     }
     let pin = pin_of(&d).expect("turn-complete carries the record of the stored report");

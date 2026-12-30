@@ -112,7 +112,11 @@ async fn i1296_three_commands_that_together_pass_the_old_shared_budget_all_run_t
     for (i, step) in report.steps.iter().enumerate() {
         assert!(!step.timed_out, "command {} was stopped: {step:?}", i + 1);
         assert_eq!(step.exit_code, Some(0), "{step:?}");
-        assert_eq!(step.counts.unwrap().passed, i as u32 + 1, "{step:?}");
+        assert!(
+            step.output_tail
+                .contains(&format!("{} passed", i as u32 + 1)),
+            "{step:?}"
+        );
     }
     holds_its_bounds(&report);
 }
@@ -147,7 +151,12 @@ async fn i1296_a_command_stopped_at_its_own_limit_does_not_stop_the_commands_beh
     assert_eq!(report.steps.len(), 3, "{report:?}");
     assert!(report.steps[1].timed_out, "{report:?}");
     assert_eq!(report.steps[2].exit_code, Some(0), "{report:?}");
-    assert_eq!(report.steps[2].counts.unwrap().passed, 5, "{report:?}");
+    assert!(
+        report.steps[2]
+            .output_tail
+            .contains(&format!("{} passed", 5)),
+        "{report:?}"
+    );
     // The cause is the command's own limit: the reason says so and the note names both settings that change it.
     assert_eq!(
         report.reason.as_deref(),

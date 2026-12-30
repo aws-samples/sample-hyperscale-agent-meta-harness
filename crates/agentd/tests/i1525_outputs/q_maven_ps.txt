@@ -1,0 +1,26 @@
+[INFO] Scanning for projects...
+[INFO]
+[INFO] --------------------------------< g:o >---------------------------------
+[INFO] Building o 1
+[INFO]   from pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO]
+[INFO]
+[INFO]
+[INFO]
+[INFO]
+[INFO] --- surefire:3.5.4:test (default-test) @ o ---
+[INFO] Using auto detected provider org.apache.maven.surefire.junit4.JUnit4Provider
+[ERROR] Failures:
+[ERROR]   OTest.b:11 no
+[INFO] ------------------------------------------------------------------------
+[INFO] BUILD FAILURE
+[INFO] ------------------------------------------------------------------------
+[INFO] Total time:  1.0 s
+[INFO] Finished at: 2026-12-28T18:45:03Z
+[INFO] ------------------------------------------------------------------------
+[ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.5.4:test (default-test) on project o: There are test failures.
+[ERROR]
+[ERROR] See /w/mvn/target/surefire-reports for the individual test results.
+[ERROR]
+[ERROR]

@@ -19,7 +19,7 @@ ham · Settings · config.toml
    Prompt help          on                                                                       default  next run
    Wait for update      on                                                                       default  next run
    Keep uploads         off                                                                      default  next run
-   Report after         off                                                                      default  restart
+   Report after         on                                                                       default  restart
    Runway ask           24 hours                                                                 default  now
    Same ticket          warn                                                                     default  next run
    Watch session        not set                                                                  default  next run
