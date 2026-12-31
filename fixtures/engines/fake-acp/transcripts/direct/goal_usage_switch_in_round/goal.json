@@ -1,0 +1,48 @@
+{
+  "transcripts": "writes_files",
+  "gap_ms": 1000,
+  "session_usage": true,
+  "queued": {
+    "text": "Added the README line.",
+    "edit": {
+      "path": "README.md",
+      "text": "percent_change\n"
+    },
+    "usage": {
+      "input": 3,
+      "output": 3,
+      "cacheRead": 3,
+      "cacheWrite": 3
+    }
+  },
+  "rounds": [
+    {
+      "text": "Round two working.",
+      "delay_ms": 3000,
+      "tools": [
+        {
+          "title": "run_commands: pytest",
+          "kind": "execute"
+        }
+      ],
+      "iterations": 3,
+      "usage": {
+        "input": 200,
+        "output": 20,
+        "cacheRead": 2000,
+        "cacheWrite": 60
+      }
+    },
+    {
+      "text": "Goal marked complete.",
+      "complete": "all done",
+      "iterations": 2,
+      "usage": {
+        "input": 400,
+        "output": 40,
+        "cacheRead": 4000,
+        "cacheWrite": 80
+      }
+    }
+  ]
+}

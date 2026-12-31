@@ -7,7 +7,7 @@
 # plus the MariaDB client the retired services tests called (a trim candidate with the MariaDB server of the worker image).
 #checkov:skip=CKV_DOCKER_2:a short-lived build and test container started by docker run with the rm option for one command by scripts/gates-lang-tools.sh, it is not a service, so nothing probes its health
 #checkov:skip=CKV_DOCKER_3:its only runner, scripts/gates-lang-tools.sh, starts it with the user option set to the host uid and gid, so files it writes into the mounted directories belong to the host user and an image user would not match that id
-FROM public.ecr.aws/amazonlinux/amazonlinux:2023@sha256:381352c430f36d8aa6b8b670de06e7e4e5642fe0cb9dbd463bb8d1e79aefc0c7
+FROM public.ecr.aws/amazonlinux/amazonlinux:2023@sha256:9e9af0f7601231ecd771b27e649d6a6e857f3b527d269950c648cc5eaf4cfa1f
 RUN dnf install -y --setopt=install_weak_deps=False \
       git util-linux shadow-utils findutils procps-ng tar gzip xz unzip which gcc glibc-devel \
     && dnf clean all && rm -rf /var/cache/dnf

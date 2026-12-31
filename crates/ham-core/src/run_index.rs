@@ -294,6 +294,13 @@ pub struct RunIndexItem {
         deserialize_with = "lenient"
     )]
     pub base_sha: Option<String>,
+    /// Issue 637: which machine a Rust run got and why, one sentence written once by `start-session`; absent for every other run.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient"
+    )]
+    pub machine_reason: Option<String>,
     /// Issue 757: the ticket the run is for, as its start request named it (`externalRef`: the tracker kind, the key, an optional address).
     /// Written once by control-api at the start, and by the backfill from the Run item (`if_not_exists`); no other writer names it. Absent
     /// for a run without a ticket and on an item written before the attribute. Read with `lenient`, so a value of another form is left out.
@@ -342,6 +349,7 @@ impl RunIndexItem {
             run_tags_rev: None,
             run_tags_parent: None,
             base_sha: None,
+            machine_reason: None,
             external_ref: None,
         }
     }
@@ -447,6 +455,9 @@ pub struct RunRow {
     /// value of another form, and from a backend that predates the member.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_sha: Option<String>,
+    /// Issue 637: the item's `machineReason`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_reason: Option<String>,
     /// Issue 1325: the run's messages as the control plane holds them, only when the list was asked with [`MESSAGES_QUERY`] and the run has
     /// a message; absent otherwise, when the read failed or did not fit the list's time, and from a backend that predates the member. Each
     /// message is cut down to its state ([`RowMessages`]: no text, no history), so a page of rows stays within one Lambda answer. Read
@@ -480,6 +491,7 @@ impl PartialEq for RunRow {
             && self.tags == other.tags
             && self.tags_from_parent == other.tags_from_parent
             && self.base_sha == other.base_sha
+            && self.machine_reason == other.machine_reason
             && self.messages == other.messages
     }
 }
@@ -558,11 +570,13 @@ impl RunRow {
             tags: None,
             tags_from_parent: None,
             base_sha: None,
+            machine_reason: None,
             messages: None,
             search_text: String::new(),
         };
         if let Some(i) = item {
             row.base_sha = i.base_sha.clone().filter(|b| is_commit_id(b));
+            row.machine_reason.clone_from(&i.machine_reason);
             row.title = Some(title_of(&i.prompt_head)).filter(|t| !t.is_empty());
             row.model.clone_from(&i.model);
             row.last_activity = Some(i.last_activity.clone()).filter(|t| !t.is_empty());

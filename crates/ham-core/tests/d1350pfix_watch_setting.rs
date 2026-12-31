@@ -86,7 +86,6 @@ fn d1350pfix_the_help_names_the_setting_and_the_threshold_of_oldest() {
 fn d1350pfix_the_file_threshold_feeds_a_watch_and_never_an_ack() {
     use ham_core::command::{Command, FileInputs, parse_with_file};
     let file = FileInputs {
-        preview: Vec::new(),
         no_progress_after_s: Some(1_200),
     };
     let ack = [

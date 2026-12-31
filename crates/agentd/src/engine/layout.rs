@@ -33,6 +33,9 @@ pub enum Protection {
     InPlace,
 }
 
+/// The files of the image outside the system trees that an engine reads at its start: the sandbox policy grants their read, one by one.
+pub const SYSTEM_FILES: &[&str] = &[super::codex::LOCK_LAYER];
+
 /// The protection strategy of `engine`.
 pub fn protection_of(engine: &str) -> Protection {
     match engine {

@@ -216,6 +216,7 @@ fn b854_a_recovery_request_names_one_session_one_object_and_one_baseline_of_its_
 #[test]
 fn b854_a_heartbeat_without_ending_is_the_text_it_always_was() {
     let plain = HeartbeatRequest {
+        usage_by_model: Vec::new(),
         run_id: RUN.into(),
         agent_id: "direct".into(),
         turn: 3,

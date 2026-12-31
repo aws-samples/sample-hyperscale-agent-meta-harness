@@ -3,7 +3,6 @@ source: crates/ham/tests/tui_settings.rs
 expression: "screen_text(&app, 80, 24)"
 ---
 ham · Settings · config.toml
-   Memory interval      100 ms                            default  next run
    Idle retries         1 retry                           default  next run
    Filter switch        on                                default  next run
    Filter at high       on                                default  next run
@@ -14,6 +13,7 @@ ham · Settings · config.toml
    Workflow files       off                               default  next run
    Silence limit        the stage's value                 default  next run
    Command window       the stage's value                 default  next run
+   Rust machine         on                                default  next run
  Connection
    Service address      https://abc.execute-api.us-east…  file     restart
    Region               us-east-1                         file     restart

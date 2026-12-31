@@ -3,7 +3,7 @@
 //! it, and the row stands on that file: the id, the record id, the time, the Region, the protocol and the engine release, with the record's two binary
 //! hashes equal to the pins of the worker image (the adapter bundle of `engine/profiles/codex.toml`, the Codex binary of `engine/lock.toml`). Each
 //! row names the Mantle input tokens-per-minute quota of its route. No switch between the two Codex models has been measured, so a Codex run gets no
-//! failover route, and no Cline or OpenCode list names a Codex row. The client still refuses Codex (step 5 waits for the stage gate QG-X).
+//! failover route, and no Cline or OpenCode list names a Codex row.
 #![allow(clippy::unwrap_used)]
 
 use ham_core::engines::{self, EngineState};
@@ -265,10 +265,8 @@ fn i1332_no_cline_or_opencode_failover_list_names_a_codex_row() {
 }
 
 #[test]
-fn i1332_the_client_still_refuses_codex() {
+fn i524_the_client_offers_codex_and_lists_its_rows() {
     let e = engines::find("codex").expect("the table names Codex");
-    assert_eq!(e.state, EngineState::NotAvailable);
-    assert!(engines::available().iter().all(|e| e.id != "codex"));
-    // The rows are in the list the client compiles in, so only the engine table keeps Codex out.
+    assert_eq!(e.state, EngineState::Available);
     assert!(!codex_rows().is_empty(), "the catalog lists Codex rows");
 }

@@ -58,7 +58,7 @@ fn fake_key() -> String {
     ["AKIA", "Q7RZ", "W2X3", "Y4Z5", "A6B7"].concat()
 }
 
-/// The shipped catalog's row with a smoke record for risk scoring, as the maintainers add one.
+/// The shipped catalog's row with a fixture's smoke record for risk scoring.
 fn row_with_record() -> UtilityModel {
     let mut v: Value = serde_json::from_str(CATALOG).unwrap();
     v["models"][0]["purposes"]["risk-score"] = json!({
@@ -438,9 +438,11 @@ async fn i762_the_switch_off_a_model_without_its_record_or_no_fixed_report_make_
     assert_eq!(out["reason"], "policy_off", "{out}");
     assert!(client.requests().is_empty());
     assert!(mem.blob(&record_key()).is_none());
-    // The shipped catalog's row holds no smoke record for risk scoring: the purpose is not served (root invariant 6).
+    // A row without a smoke record for risk scoring: the purpose is not served (root invariant 6).
     let (mem, client) = world(HEAD, "on", vec![]);
-    *mem.0.utility_cfg.lock().unwrap() = Some(UtilityModels::builtin().default_model().clone());
+    let mut row = row_with_record();
+    row.purposes.risk_score = None;
+    *mem.0.utility_cfg.lock().unwrap() = Some(row);
     let out = score(&mem).await;
     assert_eq!(out["scored"], "off", "{out}");
     assert_eq!(out["reason"], "no_smoke_record", "{out}");

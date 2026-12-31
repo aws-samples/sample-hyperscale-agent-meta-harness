@@ -188,6 +188,7 @@ async fn beat(
         )),
         completion_key: None,
         body: serde_json::to_string(&HeartbeatRequest {
+            usage_by_model: Vec::new(),
             run_id: RUN.into(),
             agent_id: body_agent.into(),
             turn: 1,

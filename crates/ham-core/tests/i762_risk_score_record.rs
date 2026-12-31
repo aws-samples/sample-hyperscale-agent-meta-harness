@@ -1,9 +1,8 @@
 //! Issue 762: a row of the utility model's catalog may hold a smoke record for risk scoring (`purposes.risk-score`), the record of the
 //! pinned prompt of `run-session`'s op `score-risk`. Risk scoring is served only by a row that holds that record (root invariant 6). It
 //! is no `UtilityPurpose`, so no run-name, tag or prompt-help reader changes; its stage switch is the word `risk-score` of
-//! `UTILITY_PURPOSES` (`crates/run-session/tests/d762fix_risk_model.rs`). The shipped row holds no such record, so the op stays off until
-//! the maintainers add one (`crates/run-session/tests/i762_risk_model.rs` holds the gate; `d762fix_risk_score_record.rs` ties a record to
-//! the system text).
+//! `UTILITY_PURPOSES` (`crates/run-session/tests/d762fix_risk_model.rs`). The shipped row holds that record (`crates/run-session/tests/i762_risk_model.rs`
+//! holds the gate; `d762fix_risk_score_record.rs` ties a record to the system text).
 #![allow(clippy::unwrap_used)]
 
 use ham_core::utility::{UtilityCatalogError, UtilityModels};
@@ -35,9 +34,12 @@ fn i762_a_row_may_hold_a_smoke_record_for_risk_scoring() {
 }
 
 #[test]
-fn i762_the_shipped_row_holds_no_record_for_risk_scoring_and_a_bad_record_is_refused() {
-    let shipped: Value = serde_json::from_str(CATALOG).unwrap();
-    assert!(shipped["models"][0]["purposes"].get("risk-score").is_none());
+fn i762_the_shipped_row_serves_risk_scoring_and_a_bad_record_is_refused() {
+    assert!(
+        UtilityModels::builtin()
+            .default_model()
+            .selectable_for_risk()
+    );
     for (label, record, needle) in [
         (
             "blank id",

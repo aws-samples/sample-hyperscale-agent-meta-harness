@@ -249,7 +249,13 @@ mod i859_label_read;
 
 mod i864r1_snapshot_written_over;
 
+mod i864u_test_report_route;
+
+mod i894_per_call_cost;
+
 mod i894_price_rows;
+
+mod i894_updating;
 
 mod i757_ticket_index;
 
@@ -299,3 +305,5 @@ mod i1375_answer_taker;
 mod i1503_review_head;
 
 mod i1527_report_after;
+
+mod i637_check_machine;

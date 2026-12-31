@@ -274,11 +274,9 @@ pub async fn main_with(args: &[String]) -> i32 {
     if args.is_empty() && interactive() {
         return tui_session(flags.backend).await;
     }
-    // Issue 524: `engine.preview` of the config file lets `--engine` name an engine on its way; a file that cannot be read turns none on.
     // Issue 1350: `run.watch_no_progress_after_minutes` is the threshold of a session watch that gives no `--no-progress-after`.
     let file = config_cmd::load(&env)
         .map(|(cfg, _)| ham_core::command::FileInputs {
-            preview: ham_core::config::preview_engines(&cfg),
             no_progress_after_s: ham_core::config::watch_no_progress_after_s(&cfg),
         })
         .unwrap_or_default();
@@ -1273,7 +1271,7 @@ async fn cmd_check_start(api: &CliApi, args: &DirectArgs, json: bool, cfg: &Conf
     if let Err(code) = request_fits(&request) {
         return code;
     }
-    // Issue 524: a default model the preview engine does not list gave way to its default row; the check says so as the start does.
+    // Issue 524: a default model the engine does not list gave way to its default row; the check says so as the start does.
     if let Some(note) = &resolved.model_note {
         eprintln!("ham: {note}");
     }
@@ -1294,14 +1292,22 @@ async fn cmd_check_start(api: &CliApi, args: &DirectArgs, json: bool, cfg: &Conf
         }
         Err(e) => return fail_call(&e, format!("POST /v1/direct/runs/check: {e}")),
     };
-    let code = if answer.admissible { 0 } else { CHECK_REFUSED };
+    let code = if answer.check.admissible {
+        0
+    } else {
+        CHECK_REFUSED
+    };
     if json {
         match serde_json::to_string(&answer) {
             Ok(line) => println!("{line}"),
             Err(e) => return fail(e),
         }
     } else {
-        for line in check_lines(&answer) {
+        let mut lines = check_lines(&answer.check);
+        if let Some(machine) = &answer.machine {
+            lines.insert(lines.len() - 1, sanitize_line(machine));
+        }
+        for line in lines {
             println!("{line}");
         }
     }
@@ -1309,7 +1315,7 @@ async fn cmd_check_start(api: &CliApi, args: &DirectArgs, json: bool, cfg: &Conf
     // Issue 1269: a check refused for the stage's allowlist or its rule of repository names names, on standard error, the other backends whose
     // allowlist holds the repository, as the start's 422 does; a check refused only for another rule (a `--new-repo` name, the scheme) prints
     // no such line.
-    if !answer.admissible && refused_for_repo(&answer) {
+    if !answer.check.admissible && refused_for_repo(&answer.check) {
         holder_hints(api, &args.target, follows_a_run(&request)).await;
     }
     code
@@ -1589,11 +1595,7 @@ async fn cmd_start_direct(
             f.item.size
         );
     }
-    // Issue 524: a start on an engine that `engine.preview` turned on says so, once, before the request is sent.
-    if ham_core::engines::is_preview(resolved.engine.id, &ham_core::config::preview_engines(cfg)) {
-        eprintln!("{}", resolved.engine.say(ham_core::engines::PREVIEW_LINE));
-    }
-    // A model of `default_model` or `HAMH_MODEL` that the preview engine does not list gave way to its default row: said once.
+    // A model of `default_model` or `HAMH_MODEL` that the engine does not list gave way to its default row: said once.
     if let Some(note) = &resolved.model_note {
         eprintln!("ham: {note}");
     }
@@ -2136,12 +2138,14 @@ pub fn kept_model(
     };
     let catalog = ham_core::models::builtin_catalog();
     let on = engine
-        .and_then(|e| ham_core::engines::choose_with(e, &every_engine()).ok())
+        .and_then(|e| ham_core::engines::choose(e).ok())
         .and_then(|e| harness_protocol::common::Engine::new(e.id).ok());
     let lists = |e| {
-        catalog
-            .for_engine(e)
-            .is_some_and(|l| l.find_route(&id).is_some())
+        catalog.for_engine(e).is_some_and(|l| {
+            l.find_route(&id)
+                .or_else(|| l.find_other_route(&id))
+                .is_some()
+        })
     };
     let elsewhere = catalog.engines().into_iter().any(lists);
     match on {
@@ -2155,16 +2159,6 @@ pub fn kept_model(
         ),
         _ => (Some(id), None),
     }
-}
-
-/// The ids of every engine of the table: a word of the line is looked up here only to know which list it means; the start refuses an engine that
-/// cannot be chosen.
-fn every_engine() -> Vec<String> {
-    ham_core::models::builtin_catalog()
-        .engines()
-        .iter()
-        .map(|e| e.as_str().to_string())
-        .collect()
 }
 
 /// Issue 1462: the sentence of a review of `run_id` whose read of the run's delivered head failed with `error`.
@@ -2343,8 +2337,6 @@ pub fn apply_ui_settings(app: &mut App, env: EnvFn<'_>, cfg: &Config) {
     // Issue 520: how the New run screen opens.
     app.set_new_run_layout(ham_core::config::new_run_layout(cfg));
     app.set_copy_limit(ham_core::config::copy_limit_bytes(cfg));
-    // Issue 524: the engines `engine.preview` turns on, which the Engine box, `/engine` and the start of the New run screen offer.
-    app.set_preview_engines(ham_core::config::preview_engines(cfg));
     // Issue 1490: the agreement to AWS data review and the approved list, which decide the model the New run form opens on and its line about it.
     app.set_review_choice(
         config_cmd::sharing_agreed(cfg),
@@ -3142,6 +3134,44 @@ pub async fn configured_api() -> Result<Api<HttpsPlane>, String> {
     connect_single(&cfg, &shown).await
 }
 
+/// One line for each backend that did not answer the list, with the way forward, then one for each backend whose run list could not be
+/// read while its health shows none (a refusal of the service, an answer that does not parse). `view` is the health right after the list: a
+/// later read that fails says nothing about the list.
+fn say_unread(
+    view: Option<&ham_core::backends::BackendView>,
+    unread: &[(String, String)],
+    out: &Output,
+) {
+    let mut named: Vec<String> = Vec::new();
+    for b in view.iter().flat_map(|v| &v.backends) {
+        let one = ham_core::backends::BackendView {
+            backends: vec![b.clone()],
+        };
+        for banner in one.banners() {
+            named.push(b.alias.clone());
+            out.err_line(banner);
+        }
+    }
+    for (alias, why) in unread.iter().filter(|(a, _)| !named.contains(a)) {
+        out.err_line(format!(
+            "{}: its run list could not be read: {}",
+            sanitize_line(alias),
+            sanitize_line(why)
+        ));
+    }
+}
+
+/// Issue 864: `body`, an answer of `ham runs --json`, with `updating` while the stage that is asked updates. One read, tried once: an older
+/// stage and a read that fails leave the member out.
+async fn runs_answer<P: ControlPlane>(api: &Api<P>, body: serde_json::Value) -> serde_json::Value {
+    let once = api.clone().with_retry(crate::api::Retry {
+        attempts: 1,
+        ..api.retry()
+    });
+    let read = crate::api_multi::within_deadline(once.throttled_limits()).await;
+    crate::doctor::with_updating(body, read.is_ok_and(|a| a.updating))
+}
+
 /// `ham runs [--probes] [--no-runway]`: the caller's runs, newest first. The runs a probe wrote
 /// (`kind: probe`) are left out, with a count on stderr, unless
 /// `--probes` asks for them; then their line ends `  probe`. The runs are read as rows: a run that has a name prints it
@@ -3188,7 +3218,8 @@ async fn cmd_runs<P: ControlPlane>(
     let hidden = all - rows.len();
     // With two backends or more each run names its backend: the second field of a line and a `backend` member of the JSON. A client with
     // one backend prints what it always printed. Issue 1302: a run of one stage reached under several aliases names them all.
-    let multi = api.plane().backend_view().is_some();
+    let view = api.plane().backend_view();
+    let multi = view.is_some();
     if json {
         // Issue 1325: the state of each message the user sent, from the control plane's own record that the list carried
         // (`messages=1`, asked only by `ham runs --json`).
@@ -3243,7 +3274,7 @@ async fn cmd_runs<P: ControlPlane>(
             }
             _ => {}
         }
-        out.out_line(body);
+        out.out_line(runs_answer(api, body).await);
     } else {
         for r in &rows {
             let line = runs_row_line(r);
@@ -3272,27 +3303,7 @@ async fn cmd_runs<P: ControlPlane>(
             }
         }
     }
-    // One line for each backend that did not answer, with the way forward, then one for each backend whose run list could not be
-    // read while its health shows none (a refusal of the service, an answer that does not parse): it has no runway and no ask.
-    let mut named: Vec<String> = Vec::new();
-    if let Some(view) = api.plane().backend_view() {
-        for b in &view.backends {
-            let one = ham_core::backends::BackendView {
-                backends: vec![b.clone()],
-            };
-            for banner in one.banners() {
-                named.push(b.alias.clone());
-                out.err_line(banner);
-            }
-        }
-    }
-    for (alias, why) in unread.iter().filter(|(a, _)| !named.contains(a)) {
-        out.err_line(format!(
-            "{}: its run list could not be read: {}",
-            sanitize_line(alias),
-            sanitize_line(why)
-        ));
-    }
+    say_unread(view.as_ref(), &unread, out);
     0
 }
 
@@ -3316,14 +3327,15 @@ async fn cmd_runs_of_ticket<P: ControlPlane>(
     if !probes {
         rows.retain(|r| !r.summary.is_probe());
     }
-    let multi = api.plane().backend_view().is_some();
+    let view = api.plane().backend_view();
+    let multi = view.is_some();
     let stages = stage_aliases(&listed_by_backend(api));
     if json {
         let runs: Vec<serde_json::Value> = rows
             .iter()
             .map(|r| run_json_with_backend(api, r, multi, &stages))
             .collect();
-        out.out_line(json!({ "runs": runs }));
+        out.out_line(runs_answer(api, json!({ "runs": runs })).await);
     } else {
         for r in &rows {
             let line = runs_ticket_line(r);
@@ -3334,25 +3346,7 @@ async fn cmd_runs_of_ticket<P: ControlPlane>(
             });
         }
     }
-    let mut named: Vec<String> = Vec::new();
-    if let Some(view) = api.plane().backend_view() {
-        for b in &view.backends {
-            let one = ham_core::backends::BackendView {
-                backends: vec![b.clone()],
-            };
-            for banner in one.banners() {
-                named.push(b.alias.clone());
-                out.err_line(banner);
-            }
-        }
-    }
-    for (alias, why) in missed.iter().filter(|(a, _)| !named.contains(a)) {
-        out.err_line(format!(
-            "{}: its run list could not be read: {}",
-            sanitize_line(alias),
-            sanitize_line(why)
-        ));
-    }
+    say_unread(view.as_ref(), &missed, out);
     0
 }
 
@@ -3383,14 +3377,15 @@ async fn cmd_runs_matching<P: ControlPlane>(
         rows.retain(|r| !r.summary.is_probe());
     }
     let hidden = all - rows.len();
-    let multi = api.plane().backend_view().is_some();
+    let view = api.plane().backend_view();
+    let multi = view.is_some();
     let stages = stage_aliases(&read.listed);
     if json {
         let runs: Vec<serde_json::Value> = rows
             .iter()
             .map(|r| run_json_with_backend(api, r, multi, &stages))
             .collect();
-        out.out_line(json!({ "runs": runs }));
+        out.out_line(runs_answer(api, json!({ "runs": runs })).await);
     } else {
         for r in &rows {
             let line = runs_row_line(r);
@@ -3411,25 +3406,7 @@ async fn cmd_runs_matching<P: ControlPlane>(
             ));
         }
     }
-    let mut named: Vec<String> = Vec::new();
-    if let Some(view) = api.plane().backend_view() {
-        for b in &view.backends {
-            let one = ham_core::backends::BackendView {
-                backends: vec![b.clone()],
-            };
-            for banner in one.banners() {
-                named.push(b.alias.clone());
-                out.err_line(banner);
-            }
-        }
-    }
-    for (alias, why) in read.failed.iter().filter(|(a, _)| !named.contains(a)) {
-        out.err_line(format!(
-            "{}: its run list could not be read: {}",
-            sanitize_line(alias),
-            sanitize_line(why)
-        ));
-    }
+    say_unread(view.as_ref(), &read.failed, out);
     0
 }
 
@@ -3646,6 +3623,7 @@ pub fn run_json(r: &ham_core::run_index::RunRow) -> serde_json::Value {
             ("model", &r.model),
             ("lastActivity", &r.last_activity),
             ("outcome", &r.outcome),
+            ("machineReason", &r.machine_reason),
         ] {
             if let Some(value) = value {
                 obj.insert(key.into(), json!(sanitize_line(value)));
@@ -3840,7 +3818,7 @@ fn listed_phase(r: &RunSummary, stored: impl FnOnce(&RunSummary) -> String) -> S
 
 /// One `ham runs` line of a row of the list route: [`runs_line_carried`] of its summary, name, tags and the tags it carries from its
 /// parent (issue 1099), then (issue 1151) the provider's text of a run the model provider stopped, `  provider detail: <text>`, as
-/// [`ham_core::render::provider_detail_shown`] cuts it.
+/// [`ham_core::render::provider_detail_shown`] cuts it, then which machine a Rust run got and why.
 pub fn runs_row_line(r: &ham_core::run_index::RunRow) -> String {
     let mut line = runs_line_carried(
         &r.summary,
@@ -3856,6 +3834,10 @@ pub fn runs_row_line(r: &ham_core::run_index::RunRow) -> String {
     {
         line.push_str("  provider detail: ");
         line.push_str(&d);
+    }
+    if let Some(machine) = &r.machine_reason {
+        line.push_str("  ");
+        line.push_str(&sanitize_line(machine));
     }
     line
 }

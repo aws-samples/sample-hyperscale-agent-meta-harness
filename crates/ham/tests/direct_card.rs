@@ -298,7 +298,7 @@ const USAGE: harness_protocol::common::Usage = harness_protocol::common::Usage {
 };
 
 /// Client polish 2: the stage prices the usage the run's turn recorded into `cost` (the price table's row of [`PRICED_MODEL`], global Claude Sonnet 5.5:
-/// 100,000 input at 2.00, 100,000 output at 10.00 and 1,000,000 cache reads at 0.20 per million is 1.40 USD). The goal counter is 0 for a direct run, so
+/// 100,000 input at 2.00, 100,000 output at 10.00 and 1,000,000 cache reads at 0.10 per million is 1.30 USD). The goal counter is 0 for a direct run, so
 /// the card's tokens are the sum of the usage, not that counter.
 #[tokio::test]
 async fn the_card_the_json_and_pull_show_the_tokens_and_cost_the_stage_reported() {
@@ -321,7 +321,7 @@ async fn the_card_the_json_and_pull_show_the_tokens_and_cost_the_stage_reported(
     let text = String::from_utf8(out).unwrap();
     assert_eq!(
         text.lines().last(),
-        Some("Tokens    1200000  USD 1.40"),
+        Some("Tokens    1200000  USD 1.30"),
         "{text}"
     );
 
@@ -339,7 +339,7 @@ async fn the_card_the_json_and_pull_show_the_tokens_and_cost_the_stage_reported(
     let last: Value =
         serde_json::from_str(String::from_utf8(out).unwrap().lines().last().unwrap()).unwrap();
     assert_eq!(last["tokens"], 1_200_000);
-    assert_eq!(last["usd"], 1.4);
+    assert_eq!(last["usd"], 1.3);
 
     // `ham pull` prints the same numbers, plain and as JSON, and the notes of the run's end (issue 1539).
     let notes = json!([{"kind": "a_kind", "text": "A fact of the end."}]);
@@ -353,12 +353,12 @@ async fn the_card_the_json_and_pull_show_the_tokens_and_cost_the_stage_reported(
     assert_eq!(o.status.code(), Some(0), "{}", text_of(&o.stderr));
     assert_eq!(
         text_of(&o.stdout).lines().last(),
-        Some("Tokens    1200000  USD 1.40")
+        Some("Tokens    1200000  USD 1.30")
     );
     let o = ham(&h, &["pull", &run, "--json"]).await;
     let v: Value = serde_json::from_str(text_of(&o.stdout).trim()).unwrap();
     assert_eq!(v["observations"], notes, "{v}");
-    assert_eq!((&v["tokens"], &v["usd"]), (&json!(1_200_000), &json!(1.4)));
+    assert_eq!((&v["tokens"], &v["usd"]), (&json!(1_200_000), &json!(1.3)));
 }
 
 /// A run whose turn recorded no usage: no Tokens line, and no `tokens` or `usd` member in the JSON (never a fake 0).

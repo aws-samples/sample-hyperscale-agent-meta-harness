@@ -792,8 +792,8 @@ async fn a_default_pin_is_replaced_only_while_it_is_still_the_stored_pin() {
     );
     let b = &bodies(&r)[0];
     assert_eq!(
-        b["UpdateExpression"],
-        "SET runtimeVersion = :v, runtimeEndpoint = :e"
+        b["UpdateExpression"], "SET runtimeVersion = :v, runtimeEndpoint = :e REMOVE imageProtocol",
+        "the protocol of the image before goes with its pin"
     );
     assert_eq!(b["ConditionExpression"], "runtimeEndpoint = :from");
     assert_eq!(

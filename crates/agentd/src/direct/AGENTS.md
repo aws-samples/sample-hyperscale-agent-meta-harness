@@ -648,7 +648,7 @@ The engine's own goal plugin runs the goal loop by default; agentd places it, wa
   went off at startup) the flag stays false and the nudge goes out exactly as it did before the plugin. A run armed at startup that the engine then does not claim is a plain run without the nudge: the choice is made once, before the first
   prompt. Tests: `direct_goal_off.rs` (`in_goal_mode_the_nudge_of_the_request_is_off_and_the_loop_runs_by_itself`, its twin with the goal off, and the loop that cannot arm), scenario `goal_nudge_asked`.
 - Usage: a turn's final usage takes the pinned engine's report only from the answer of a prompt (the session figure
-  it streams after each model call feeds the live figure only), so a prompt that ends in an error and the plugin's own rounds were never in the run's usage. The observer's end line carries each engine run's own counts (`inputTokens` with both cache counts in it, `outputTokens`, `cacheReadTokens`,
+  it streams after each model call feeds the live figure and the sums by model only), so a prompt that ends in an error and the plugin's own rounds were never in the run's usage. The observer's end line carries each engine run's own counts (`inputTokens` with both cache counts in it, `outputTokens`, `cacheReadTokens`,
   `cacheWriteTokens`); `parse_usage` takes a line only with its time `t` and all four whole counts, each at most `MAX_RUN_TOKENS`, and cache counts no larger than the input that
   holds them (a line of an observer without the cache counts adds nothing). A run is matched to a prompt by when it began and ended (`RunUsage.span`, which `RoundsReader` takes from the run's start line by its `runId`); a run whose start the log does not show is matched by its end alone. A run that spent nothing adds nothing, so a run whose only outside runs are empty keeps its usage as not measured. `on_event` keeps when each prompt went out and whether its answer reported usage that is not all zero, and on
   `LadderEvent::AnswerDropped` (the retry loop drops the try just answered and goes on: an engine stop it resumes, a stop the route probe found to be a provider failure, or the user's cancel while it waits; raised by `retry.rs` where the loop goes on or ends for that cancel, never for an answer the loop returns) takes that answer's window back; every read of the log keeps the counts of its end lines. `usage_outside_prompts` reads the log to its end once the engine is reaped (`rounds::read_to_end`: until a read moves nothing or finds the file damaged, at most `FINAL_READS` reads) and returns the sum of the runs that did not
@@ -656,7 +656,7 @@ The engine's own goal plugin runs the goal loop by default; agentd places it, wa
   and every round the plugin started itself. `note_engine_end` in `session/engine.rs` adds it to the driver's usage before `summary.json` and `turn-complete` are built and logs `direct usage outside the answered prompts:
   input <n> output <n> cache read <n> cache write <n>`. The log is the engine user's to write, so it only adds on top of what the prompts reported and no outcome, label, limit or
   delivery depends on it; the line bound `MAX_RUN_TOKENS` is a sanity limit and not a measure of what a run can spend, and no tighter bound is certain (every field of every line is the writer's, and a ceiling on tokens per second of the engine's life that never undercounts a real run lies above that limit for any run longer than a quarter of an hour), so a changed log can raise the figure, which the user guide says. Not covered: a call the engine never got an answer for, a run cut off before its end line, and
-  a run with the goal loop off (the calls a helper agent makes after the answer are then not counted either). The loop the harness drives (`LoopKind::Harness`) has no rounds log: its usage is what its answered prompts reported. Tests: `b824_usage.rs`, `direct_goal.rs`
+  a run with the goal loop off (the calls a helper agent makes after the answer are then not counted either). The loop the harness drives (`LoopKind::Harness`) has no rounds log: its usage is what its answered prompts reported, the answer of a failed turn included (issue 1531, `DirectCollector::with_failed_usage`). Tests: `b824_usage.rs`, `direct_goal.rs`
   (`b824_the_run_usage_counts_the_failed_prompt_the_goal_loop_round_and_the_review_round`, scenario `goal_usage_failed_prompt`;
   `b824_the_run_usage_counts_a_try_the_engine_ended_itself_and_the_harness_resumed`, scenario `goal_usage_engine_stop`;
   `b824_the_run_usage_counts_a_run_whose_end_only_the_read_at_the_runs_end_reads`, the first scenario with one more end
@@ -690,7 +690,7 @@ The engine's own goal plugin runs the goal loop by default; agentd places it, wa
   `session/update` whose `update._meta.harness.sessionUsage` holds what the ACP session spent
   since it was opened in the engine process, with the names `read_usage` accepts. The collector hands it to the recorder under its own
   session number (`DirectCollector::set_session`; the client dropped every update tagged with another session id already) and never to
-  `DirectCollector::usage`, `UsageTally` or `note_streamed`, so the turn's final usage, `summary.json` and `turn-complete` are as without
+  `DirectCollector::usage`, `UsageTally` or `note_streamed`, so the turn's final usage and `summary.json` are as without
   it. The recorder keeps the newest figure of one generation, 1 from its start: a figure of another generation is ignored, and one lower in
   any count than the figure held. `fresh::start` calls `note_session_start(inner.sessions + 1)` before `UsageTally::new_session`; it seals the
   recorder's figure of that moment as the base of the new generation. A start that finds no figure of the current generation held (a start
@@ -700,6 +700,16 @@ The engine's own goal plugin runs the goal loop by default; agentd places it, wa
   so the loaded session's figures, counted from 0 in the new process, add to that base. `live_usage` answers the base plus the session figure when each of its four counts is at least the
   figure above, or when that one is `None`, else the figure above: the whole of one or the other. An engine without the member keeps the
   figure above exactly; `AGENTD_LIVE_USAGE=off`, a recorder never told and a stopped one send none.
+- Usage by model and size:
+  the recorder adds up the tokens of the run's requests, one sum for each model and size, and
+  `session/end.rs` puts the sums into `turn-complete` as every heartbeat with `usage` carries them. A session figure less the one before is one request:
+  `short`, or `long` above `LONG_CONTEXT_TOKENS`. A session that sends no figure gives the total of each answered prompt: `short` at or below the
+  threshold, else `unsplit`. `note_model` names the model the requests after it count at: `session/engine.rs` at the start,
+  `DirectCollector::note_session_start` at a fresh session and `fresh.rs` at a loaded one. `note_switch` does it at every switch (`record_provider_switch`). A new way to change the engine's model must call one of them.
+  A switch inside a round: the engine builds the model of a run at its start, so while the rounds log (`note_rounds`, `RoundsReader::round_open`) shows an open round, the new model
+  waits (`next_model`) until the log shows the next one. The end line alone does not do it, because the last figure can follow it. A run begun beside the open one is a helper agent's and no round.
+  A prompt answered with tokens or an error ends its own run, also when the log lacks its end line (`note_prompt`, `note_run_over`). A prompt that waits behind an open round does not end that round, though its answer can hold tokens of it: no run began since it went out (`runs_at_prompt`). A damaged log, or none, holds nothing back. The log is the
+  engine user's to write: a forged line can only move tokens from one model of the run to another.
 - The start of a round of the engine's own and the end of every round.
   Beside the note of a round's end the module writes two log lines from the observer's rounds log. For the start line of a
   follow-up round of the engine's own, when it first reads it:

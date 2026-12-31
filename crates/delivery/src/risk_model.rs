@@ -19,6 +19,7 @@
 
 use crate::risk::{AddedLine, DimensionScore, Facts, Report, ReportMode, disposition};
 use serde_json::{Value, json};
+use std::path::Path;
 
 /// The dimensions the model judges: the ones whose risk the diff alone does not show.
 pub const JUDGED: [&str; 5] = [
@@ -83,7 +84,7 @@ pub fn model_input(facts: &Facts) -> Value {
     json!({"files": files, "cut": cut})
 }
 
-/// What the packager read of the model's record: its bytes, or why it could not.
+/// What the packager or repo-gateway read of the model's record: its bytes, or why it could not.
 #[derive(Clone, Debug)]
 pub enum RecordRead {
     /// No record among the evidence objects: the op did not run (a stage without the step) or wrote nothing.
@@ -94,6 +95,13 @@ pub enum RecordRead {
 }
 
 impl RecordRead {
+    /// The record in `file`, a downloaded evidence object.
+    pub fn of_file(file: &Path) -> RecordRead {
+        std::fs::read(file).map_or_else(
+            |e| RecordRead::Unreadable(e.to_string()),
+            |b| RecordRead::of_bytes(&b),
+        )
+    }
     pub fn of_bytes(bytes: &[u8]) -> RecordRead {
         if bytes.len() as u64 > MAX_RECORD_BYTES {
             return RecordRead::Unreadable(format!(

@@ -10,8 +10,14 @@
 //! after the stack that creates the provider is deployed, so the function holds the parameter's name, never the id, and `DeleteCapacityProviderSession`
 //! at the end of the run uses the id that was read when the session started and is recorded on the Agent item) and, when the stage sets one, the most
 //! sessions that may be active at once (`COMPUTE_MAX_ACTIVE`).
+//!
+//! Rust work of an `auto` run is decided as if the policy were `instances`, because its build output does not fit on the
+//! microVM; what keeps it off an Instances machine leaves it on the microVM with a warning, never refused. Its machine is recorded by the first
+//! write of the start (`start_session`), and only an answer of no EC2 capacity at that start changes it.
 
-use ham_core::container_signals::{self, Check};
+use ham_core::container_signals::{self, Check, DEFAULT_WORD, RUST_WORD};
+use ham_core::rust_machine;
+use harness_protocol::api::v1::StartDirectRunRequest;
 use harness_protocol::direct::{ComputeMode, ComputeOptions};
 use harness_protocol::store::AgentItem;
 
@@ -111,13 +117,53 @@ pub fn choose_compute(asked: Option<ComputeOptions>, policy: ComputePolicy) -> C
 }
 
 /// True when the machine of a run could end up as Instances, so the repository must be checked for container use: an explicit `instances`
-/// request, or `auto` (or no member) under a stage whose policy is `instances`. `prepare` asks the repo-gateway for the check by this test and
-/// `start-session` decides by it, so the two cannot disagree.
+/// request, or `auto` (or no member) under a stage whose policy is `instances`. [`signals_asked`] builds the list `prepare` sends on this test and
+/// `start-session` decides by it, so the two cannot disagree; Rust work is asked for and decided beside it ([`rust_work`]).
 pub fn needs_container_check(asked: Option<&ComputeOptions>, policy: ComputePolicy) -> bool {
     match asked.map(|c| c.mode) {
         Some(ComputeMode::Microvm) => false,
         Some(ComputeMode::Instances) => true,
         Some(ComputeMode::Auto) | None => policy == ComputePolicy::Instances,
+    }
+}
+
+/// The list `prepare` sends the repo-gateway, `None` when nothing is to be looked for: the user's container signals, else the word `default`,
+/// where the run could end up on Instances. Issue 637: a run whose machine follows its work asks for Rust work too ([`RUST_WORD`]), unless its
+/// test command says it already.
+pub fn signals_asked(
+    request: &StartDirectRunRequest,
+    policy: ComputePolicy,
+) -> Option<Vec<String>> {
+    let asked = request.compute.as_ref();
+    let entries = asked
+        .and_then(|c| c.container_signals.clone())
+        .unwrap_or_else(|| vec![DEFAULT_WORD.to_string()]);
+    let everywhere = needs_container_check(asked, policy);
+    if !rust_machine::applies(asked) {
+        return everywhere.then_some(entries);
+    }
+    if rust_machine::runs_cargo(request.test_command.as_deref()) {
+        return Some(entries);
+    }
+    let word = [RUST_WORD.to_string()];
+    let mut list = [&word[..], &entries, &word].concat();
+    if everywhere {
+        list.extend(entries);
+    }
+    Some(list)
+}
+
+/// Issue 637: why the run is Rust work whose machine the rule picks, from its request and the gateway's check; `None` for every other run.
+pub fn rust_work(request: &StartDirectRunRequest, check: Option<&Check>) -> Option<&'static str> {
+    let found = check.and_then(|c| c.found.as_ref());
+    if !rust_machine::applies(request.compute.as_ref()) {
+        None
+    } else if rust_machine::runs_cargo(request.test_command.as_deref()) {
+        Some("the test command runs cargo")
+    } else {
+        found
+            .is_some_and(|f| f.in_rust().is_some())
+            .then_some("the repository holds a Cargo.toml")
     }
 }
 
@@ -148,23 +194,23 @@ pub fn choose_compute_checked(
         });
     }
     let explicit = asked.is_some_and(|c| c.mode == ComputeMode::Instances);
-    match check {
+    // A Cargo.toml alone is no container signal.
+    let container = check.map(|c| c.found.as_ref().filter(|f| f.signal != RUST_WORD));
+    match container {
         None if explicit => Err(container_signals::not_checked_refusal()),
         None => Ok(Chosen {
             compute: Compute::Microvm,
             note: Some(
-                "the repository was not checked for container use, so the session runs on the microVM"
+                "The session runs on the microVM: the repository was not checked for container use"
                     .to_string(),
             ),
         }),
-        Some(Check { found: Some(found) }) if explicit => {
-            Err(container_signals::instances_refusal(found))
-        }
-        Some(Check { found: Some(found) }) => Ok(Chosen {
+        Some(Some(found)) if explicit => Err(container_signals::instances_refusal(found)),
+        Some(Some(found)) => Ok(Chosen {
             compute: Compute::Microvm,
             note: Some(container_signals::auto_note(found)),
         }),
-        Some(Check { found: None }) => Ok(Chosen {
+        Some(None) => Ok(Chosen {
             compute: plain(),
             note: None,
         }),

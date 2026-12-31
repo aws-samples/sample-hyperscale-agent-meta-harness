@@ -318,6 +318,26 @@
         }
       ]
     },
+    "CallSize": {
+      "description": "The size of the requests a [`ModelUsage`] adds up.",
+      "oneOf": [
+        {
+          "const": "short",
+          "description": "Each request had at most [`LONG_CONTEXT_TOKENS`] prompt tokens.",
+          "type": "string"
+        },
+        {
+          "const": "long",
+          "description": "Each request had more.",
+          "type": "string"
+        },
+        {
+          "const": "unsplit",
+          "description": "Totals above the threshold whose requests the engine did not tell apart: each may have been short or long.",
+          "type": "string"
+        }
+      ]
+    },
     "CheckOutcome": {
       "description": "Protocol 1.90.0 (issue 1354): the outcome of a check round.",
       "enum": [
@@ -1358,6 +1378,26 @@
       "required": [
         "state",
         "at"
+      ],
+      "type": "object"
+    },
+    "ModelUsage": {
+      "description": "Protocol 1.95.0: the tokens of the requests of one model and one size in a turn, added up.",
+      "properties": {
+        "modelId": {
+          "type": "string"
+        },
+        "size": {
+          "$ref": "#/$defs/CallSize"
+        },
+        "usage": {
+          "$ref": "#/$defs/Usage"
+        }
+      },
+      "required": [
+        "modelId",
+        "size",
+        "usage"
       ],
       "type": "object"
     },
@@ -2934,6 +2974,13 @@
             }
           ],
           "description": "Engine-reported tokens; absent when the engine reported none."
+        },
+        "usageByModel": {
+          "description": "Protocol 1.95.0: the turn's tokens by model and size of request (`usageByModel` of its turn-complete, or of the\nnewest heartbeat while it is open). Absent on an item of an earlier worker.",
+          "items": {
+            "$ref": "#/$defs/ModelUsage"
+          },
+          "type": "array"
         },
         "version": {
           "format": "uint64",

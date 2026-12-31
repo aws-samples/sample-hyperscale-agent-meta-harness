@@ -6,6 +6,32 @@ The root `VERSION` file supplies the version shown on every terminal screen as `
 
 ## [Unreleased]
 
+## [5.86] - 2026-12-31
+
+### Added
+
+- Choose Codex like Cline and OpenCode: use `--engine codex`, the Engine box in New run, or `default_engine`. It runs GPT models on Bedrock and needs no preview setting. An existing `engine.preview = codex` line does no harm. Update the stage and `ham`.
+
+- Check `ham doctor`, the Runs screen or `ham runs --json` to see that the stage is updating. Running work continues, and a new run may wait or be refused until the update ends. Update the stage and `ham`.
+
+- See the Tests line on the card of a blocked run when a test report exists. Update the stage and `ham`.
+
+### Changed
+
+- `ham costs` and the run card price each model call at its own model and size. After a switch of the model, each part is priced at its own rate. GPT costs show one figure where the engine reports every call. Calls an engine does not report are not counted. Earlier runs read as before. Update the stage and `ham`.
+
+- With `--compute auto`, the default, Rust runs go to a machine with a larger disk when the stage has one. The run says which machine it uses and why, and warns when it stays on the usual one. Choose with `--compute`, or switch this off with `ham config set run.rust_on_instances off`. Update the stage and `ham`.
+
+- See the total score and the recommendation of the risk report on one line in the pull request. The small helper model now scores too and can only raise a score of the fixed rules. A helper list you set for the stage stays as it is. Set `model = "off"` in the policy file to leave the model out. Update the stage.
+
+- An OpenCode run that starts on Claude Fable 5.2 can switch to GPT-6.2 Sol or Astra with `ham say --model`, and back. Its automatic fallbacks can use these models too. Update the stage.
+
+### Fixed
+
+- A Java run is no longer refused because its Maven or Gradle wrapper files (`mvnw`, `gradlew`) equal those of a public example it read. Copied source files are still refused. Update the stage.
+
+- `ham costs` prices the cached input of Claude Sonnet 5.5 on the global route at USD 0.10 per million tokens instead of USD 0.20. Update the stage.
+
 ## [5.85] - 2026-12-30
 
 ### Added

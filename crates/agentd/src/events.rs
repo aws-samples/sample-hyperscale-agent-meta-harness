@@ -4,6 +4,7 @@
 use crate::BoxFuture;
 use crate::acp::{Activity, HeldFor};
 use crate::creds::CredStore;
+use crate::direct::goal::rounds::{OPEN_READS, RoundsReader, read_to_end};
 use crate::http::{SignedHttp, SignedRequest, gateway_said};
 use crate::logging::LogSink;
 use crate::time::{format_rfc3339, new_ulid, now_millis, now_unix, seed_ulid, ulid_millis};
@@ -11,6 +12,7 @@ use harness_protocol::api::internal::{
     EventsBatchRequest, EventsBatchResponse, HeartbeatRequest, HeartbeatResponse, PendingControl,
     ReportCompleteRequest, TurnCompleteRequest,
 };
+use harness_protocol::common::{CallSize, LONG_CONTEXT_TOKENS, ModelUsage, Usage};
 use harness_protocol::direct::{InstructAction, InstructOrigin};
 use harness_protocol::direct_input::{
     AnswerTaken, AnswerTakenPayload, PROGRESS_INPUT_CLOSED, PROGRESS_INPUT_IGNORED,
@@ -20,6 +22,8 @@ use harness_protocol::envelope::{
     Authority, Envelope, EventType, MAX_INLINE_PAYLOAD_BYTES, Payload, SCHEMA_VERSION,
 };
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -182,23 +186,6 @@ impl EventSink for HttpEventSink {
     }
 }
 
-/// Issue 1335: the sum of two figures; a count that would overflow stops at the largest value.
-fn add_live(
-    a: harness_protocol::common::Usage,
-    b: harness_protocol::common::Usage,
-) -> harness_protocol::common::Usage {
-    harness_protocol::common::Usage {
-        input_tokens: a.input_tokens.saturating_add(b.input_tokens),
-        output_tokens: a.output_tokens.saturating_add(b.output_tokens),
-        cache_read_input_tokens: a
-            .cache_read_input_tokens
-            .saturating_add(b.cache_read_input_tokens),
-        cache_write_input_tokens: a
-            .cache_write_input_tokens
-            .saturating_add(b.cache_write_input_tokens),
-    }
-}
-
 /// Builds and buffers this agent's envelopes.
 #[derive(Debug)]
 pub struct EventRecorder {
@@ -234,7 +221,7 @@ pub struct EventRecorder {
 }
 
 /// Issue 1335: the source of the modules' usage outside the answered prompts so far (`Hooks::usage_outside_prompts_so_far`).
-pub type LiveOutside = Arc<dyn Fn() -> Option<harness_protocol::common::Usage> + Send + Sync>;
+pub type LiveOutside = Arc<dyn Fn() -> Option<Usage> + Send + Sync>;
 
 /// Issue 1335: the parts of the open turn's usage so far. The driver writes its tally of the answered prompts, the collector the engine's
 /// latest streamed figure, and the direct module the source of what the modules saw outside the answered prompts, once, when the stage
@@ -245,12 +232,58 @@ pub type LiveOutside = Arc<dyn Fn() -> Option<harness_protocol::common::Usage> +
 /// figure of that session the recorder accepted, and `session_base` the recorder's figure at the moment that session began (none for the
 /// first session).
 struct LiveFigure {
-    tally: Option<harness_protocol::common::Usage>,
-    streamed: Option<harness_protocol::common::Usage>,
+    tally: Option<Usage>,
+    streamed: Option<Usage>,
     outside: Option<LiveOutside>,
     session_gen: u32,
-    session: Option<harness_protocol::common::Usage>,
-    session_base: Option<harness_protocol::common::Usage>,
+    session: Option<Usage>,
+    session_base: Option<Usage>,
+    /// Issues 894, 21 and 1290: the model the engine is on, and the tokens of its requests by model and size.
+    model: String,
+    by_model: BTreeMap<(String, CallSize), Usage>,
+    /// The engine's log of its runs, and the model of a switch that waits for the next round.
+    rounds: Option<RoundsReader>,
+    next_model: Option<String>,
+    /// The rounds and the runs begun when the newest prompt went out.
+    rounds_at_prompt: u64,
+    runs_at_prompt: u64,
+}
+
+impl LiveFigure {
+    /// Adds the tokens of one request, or of a total whose requests are not known (`one` false). At or below the threshold no request of a
+    /// total can be above it, so it is `short`.
+    fn count(&mut self, tokens: Usage, one: bool) {
+        if tokens == Usage::default() {
+            return;
+        }
+        if self.next_model.is_some() {
+            self.look();
+        }
+        let size = match (tokens.prompt_tokens() > LONG_CONTEXT_TOKENS, one) {
+            (false, _) => CallSize::Short,
+            (true, true) => CallSize::Long,
+            (true, false) => CallSize::Unsplit,
+        };
+        let sum = self.by_model.entry((self.model.clone(), size)).or_default();
+        *sum = sum.plus(tokens);
+    }
+
+    /// Reads the log of the engine's runs to its end and says whether a round is open. The switch that waits counts from the first round begun
+    /// since the look before; a log that is not to be trusted holds nothing back.
+    fn look(&mut self) -> bool {
+        let Some(log) = &mut self.rounds else {
+            return false;
+        };
+        let begun = log.rounds_begun();
+        let mut damaged = false;
+        read_to_end(log, OPEN_READS, |read| damaged |= read.damaged);
+        if (damaged || log.rounds_begun() > begun)
+            && let Some(model) = self.next_model.take()
+        {
+            self.model = model;
+        }
+        log.round_open()
+    }
 }
 
 impl Default for LiveFigure {
@@ -263,6 +296,12 @@ impl Default for LiveFigure {
             session_gen: 1,
             session: None,
             session_base: None,
+            model: String::new(),
+            by_model: BTreeMap::new(),
+            rounds: None,
+            next_model: None,
+            rounds_at_prompt: 0,
+            runs_at_prompt: 0,
         }
     }
 }
@@ -276,12 +315,15 @@ impl std::fmt::Debug for LiveFigure {
             .field("session_gen", &self.session_gen)
             .field("session", &self.session)
             .field("session_base", &self.session_base)
+            .field("model", &self.model)
+            .field("by_model", &self.by_model)
+            .field("next_model", &self.next_model)
             .finish()
     }
 }
 
 /// Issue 1335: `a` is no lower than `b` in any of the four counts.
-fn no_lower(a: harness_protocol::common::Usage, b: harness_protocol::common::Usage) -> bool {
+fn no_lower(a: Usage, b: Usage) -> bool {
     a.input_tokens >= b.input_tokens
         && a.output_tokens >= b.output_tokens
         && a.cache_read_input_tokens >= b.cache_read_input_tokens
@@ -353,24 +395,120 @@ impl EventRecorder {
     }
 
     /// Issue 1335: the driver's tally of the answered prompts changed (`UsageTally::total`).
-    pub fn note_tally(&self, tally: Option<harness_protocol::common::Usage>) {
+    pub fn note_tally(&self, tally: Option<Usage>) {
         self.live.lock().unwrap_or_else(|p| p.into_inner()).tally = tally;
     }
 
     /// Issue 1335: the engine streamed a usage figure (the collector's latest).
-    pub fn note_streamed(&self, usage: harness_protocol::common::Usage) {
+    pub fn note_streamed(&self, usage: Usage) {
         self.live.lock().unwrap_or_else(|p| p.into_inner()).streamed = Some(usage);
     }
 
     /// Issue 1335: the engine streamed its session figure (`update._meta.harness.sessionUsage`) while the collector was in engine session
     /// `session`. A figure of another session than the recorder's current one is ignored (a late update of a replaced session), and so is
     /// one lower in any of the four counts than the figure held for the session; an equal one is kept.
-    pub fn note_session_usage(&self, session: u32, usage: harness_protocol::common::Usage) {
+    pub fn note_session_usage(&self, session: u32, usage: Usage) {
         let mut live = self.live.lock().unwrap_or_else(|p| p.into_inner());
         if session != live.session_gen || live.session.is_some_and(|held| !no_lower(usage, held)) {
             return;
         }
+        // The engine sends a figure after each model call: what it adds to the one before is that call.
+        let call = usage.less(live.session.unwrap_or_default());
+        live.count(call, true);
         live.session = Some(usage);
+    }
+
+    /// The engine is on `model` from now on: the start of the run, a new or a loaded session. A round of the session before is not waited for.
+    pub fn note_model(&self, model: &str) {
+        let mut live = self.live.lock().unwrap_or_else(|p| p.into_inner());
+        live.look();
+        if let Some(log) = &mut live.rounds {
+            log.leave_round();
+        }
+        live.next_model = None;
+        live.model = model.to_string();
+    }
+
+    /// The engine writes a log of its runs to `log` ([`crate::direct::goal::rounds`]).
+    pub fn note_rounds(&self, log: PathBuf) {
+        self.live.lock().unwrap_or_else(|p| p.into_inner()).rounds = Some(RoundsReader::new(log));
+    }
+
+    /// The engine confirmed a switch to `model`. It builds the model of a run at the run's start, so a round that is open stays on the model
+    /// it has and the switch counts from the next round; with no round open it counts at once.
+    pub fn note_switch(&self, model: &str) {
+        let mut live = self.live.lock().unwrap_or_else(|p| p.into_inner());
+        if live.look() || live.next_model.is_some() {
+            live.next_model = Some(model.to_string());
+        } else {
+            live.model = model.to_string();
+        }
+    }
+
+    /// A prompt was answered with `usage`. A session that sent figures has counted its calls already; without them the answer is one total.
+    pub fn note_answered(&self, usage: Usage) {
+        let mut live = self.live.lock().unwrap_or_else(|p| p.into_inner());
+        if live.session.is_none() {
+            live.count(usage, false);
+        }
+        drop(live);
+        // A prompt the engine took behind an open round is answered with no tokens.
+        if usage != Usage::default() {
+            self.note_run_over();
+        }
+    }
+
+    /// A prompt is about to be sent: the next round that begins is its run.
+    pub fn note_prompt(&self) {
+        let mut live = self.live.lock().unwrap_or_else(|p| p.into_inner());
+        live.look();
+        let log = live.rounds.as_ref();
+        (live.rounds_at_prompt, live.runs_at_prompt) =
+            log.map_or((0, 0), |l| (l.rounds_begun(), l.runs_begun()));
+    }
+
+    /// The engine answered a prompt, so the run of that prompt is over, whatever the log of the runs lacks. A later round can have begun before
+    /// the answer was read: that one stays open. So does the round a prompt waits behind while no run began since: its answer can hold tokens of
+    /// that round, the difference of two session totals.
+    pub fn note_run_over(&self) {
+        let mut live = self.live.lock().unwrap_or_else(|p| p.into_inner());
+        live.look();
+        let log = live.rounds.as_ref();
+        if log.is_some_and(|l| l.runs_begun() == live.runs_at_prompt) {
+            return;
+        }
+        if let Some(model) = live.next_model.take() {
+            live.model = model;
+        }
+        let its_run = live.rounds_at_prompt + 1;
+        if let Some(log) = live.rounds.as_mut().filter(|l| l.rounds_begun() <= its_run) {
+            log.leave_round();
+        }
+    }
+
+    /// The plain heartbeat of this moment: the open turn's usage so far, whole and by model.
+    fn plain_beat(&self, turn: u32) -> HeartbeatRequest {
+        let usage = self.live_usage();
+        HeartbeatRequest {
+            run_id: self.run_id.clone(),
+            agent_id: self.agent_id.clone(),
+            turn,
+            ending: None,
+            usage,
+            usage_by_model: usage.map(|_| self.usage_by_model()).unwrap_or_default(),
+        }
+    }
+
+    /// The tokens so far by model and size of request (`usageByModel`).
+    pub fn usage_by_model(&self) -> Vec<ModelUsage> {
+        let live = self.live.lock().unwrap_or_else(|p| p.into_inner());
+        let sums = live.by_model.iter();
+        sums.map(|((model_id, size), usage)| ModelUsage {
+            model_id: model_id.clone(),
+            size: *size,
+            usage: *usage,
+        })
+        .collect()
     }
 
     /// Issue 1335: engine session `session` begins (called once per new session, before its number is the collector's). The figure of this
@@ -421,21 +559,21 @@ impl EventRecorder {
     /// When the engine streamed a session figure, the answer is the base of its session plus that figure when each of its four counts is at
     /// least the figure above (or when that one is `None`), else the figure above: one whole figure or the other, never a mix of the two.
     /// An engine that streams no session figure gets the figure above, as before.
-    pub fn live_usage(&self) -> Option<harness_protocol::common::Usage> {
+    pub fn live_usage(&self) -> Option<Usage> {
         self.figure_now()
     }
 
-    fn figure_now(&self) -> Option<harness_protocol::common::Usage> {
+    fn figure_now(&self) -> Option<Usage> {
         let (prompts, outside, session) = {
             let live = self.live.lock().unwrap_or_else(|p| p.into_inner());
             let session = live.session.map(|s| match live.session_base {
-                Some(base) => add_live(base, s),
+                Some(base) => base.plus(s),
                 None => s,
             });
             (live.tally.or(live.streamed), live.outside.clone()?, session)
         };
         let today = match (prompts, outside()) {
-            (Some(a), Some(b)) => Some(add_live(a, b)),
+            (Some(a), Some(b)) => Some(a.plus(b)),
             (a, b) => a.or(b),
         };
         match (session, today) {
@@ -1128,6 +1266,7 @@ pub async fn seed_from_shard_tail(
         turn,
         ending: None,
         usage: None,
+        usage_by_model: Vec::new(),
     };
     match tokio::time::timeout(wait, sink.heartbeat_tail(req)).await {
         Ok(Ok(Some(tail))) => {
@@ -1260,6 +1399,7 @@ pub fn spawn_flusher_ending(
                     turn,
                     ending: Some(true),
                     usage: None,
+                    usage_by_model: Vec::new(),
                 };
                 tokio::spawn(send_ending(sink.clone(), log.clone(), req));
             }
@@ -1294,7 +1434,7 @@ pub fn spawn_flusher_ending(
                 _ = tick.tick() => flush(&rec, sink.as_ref(), log.as_ref(), &mut pending, false, &controls, turn).await,
                 _ = rec.nudge.notified() => flush(&rec, sink.as_ref(), log.as_ref(), &mut pending, false, &controls, turn).await,
                 _ = beat.tick() => {
-                    let req = HeartbeatRequest { run_id: rec.run_id.clone(), agent_id: rec.agent_id.clone(), turn, ending: None, usage: rec.live_usage() };
+                    let req = rec.plain_beat(turn);
                     if let Err(e) = sink.heartbeat(req).await {
                         log.line(&format!("heartbeat failed: {e}"));
                     }

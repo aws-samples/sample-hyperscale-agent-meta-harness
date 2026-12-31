@@ -195,6 +195,7 @@ async fn i1525_a_gateway_that_stays_throttled_is_named_by_every_call_through_it(
     let (url, _) = service(&[slow]).await;
     let sink = agentd::events::HttpEventSink::new(cred_store(&url).await, url, "us-east-1".into());
     let beat = harness_protocol::api::internal::HeartbeatRequest {
+        usage_by_model: Vec::new(),
         run_id: "r".into(),
         agent_id: "direct".into(),
         turn: 1,

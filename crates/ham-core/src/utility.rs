@@ -29,14 +29,15 @@ use std::time::Duration;
 
 /// The catalog this build ships: one row today, Claude Haiku 5.5, with the records of its passing smoke runs beside it
 /// (`assets/smoke-utility-us.anthropic.claude-haiku-5-5.json` for the run name, `assets/smoke-utility-tags-us.anthropic.claude-haiku-5-5.json`
-/// for the run tags, `assets/smoke-utility-prompt-help-us.anthropic.claude-haiku-5-5.json` for prompt help).
+/// for the run tags, `assets/smoke-utility-prompt-help-us.anthropic.claude-haiku-5-5.json` for prompt help,
+/// `assets/smoke-utility-risk-score-us.anthropic.claude-haiku-5-5.json` for risk scoring).
 const CATALOG_JSON: &str = include_str!("../assets/utility-models.json");
 
 /// The smoke records this build holds, by file name: the files beside the catalog that a record id may name. A file that is missing here is
 /// a compile error (`include_str!`), and a record id that names a file not listed here fails [`UtilityModels::builtin`].
 /// The record of prompt help (`smoke-utility-prompt-help-<model>.json`) is the third: the row's `purposes["prompt-help"]` names it, and
 /// `tests/b668_prompthelp.rs` holds it to the code, so a change of the helper's fixed text or of its output cap needs a new record.
-const RECORDS: [(&str, &str); 3] = [
+const RECORDS: [(&str, &str); 4] = [
     (
         "smoke-utility-us.anthropic.claude-haiku-5-5.json",
         include_str!("../assets/smoke-utility-us.anthropic.claude-haiku-5-5.json"),
@@ -48,6 +49,10 @@ const RECORDS: [(&str, &str); 3] = [
     (
         "smoke-utility-prompt-help-us.anthropic.claude-haiku-5-5.json",
         include_str!("../assets/smoke-utility-prompt-help-us.anthropic.claude-haiku-5-5.json"),
+    ),
+    (
+        "smoke-utility-risk-score-us.anthropic.claude-haiku-5-5.json",
+        include_str!("../assets/smoke-utility-risk-score-us.anthropic.claude-haiku-5-5.json"),
     ),
 ];
 
@@ -118,8 +123,8 @@ pub struct PurposeRecords {
 /// The key of the risk-scoring record in a row's `purposes`, and the word of the stage setting `UTILITY_PURPOSES` that switches risk scoring
 /// on. Risk scoring is exempt from the rule that every helper extends [`UtilityPurpose`], for three reasons: its output is a
 /// record that pinned code merges and never display text a person reads as the model's; its caps and time are those of its own op
-/// (`run-session`'s `risk_model::RiskBudget`, [`risk_score::MAX_TOKENS`]) and not the per-purpose caps of [`UtilityPurpose`]; and the three
-/// purposes are one word list in the Rust build, the CDK app and the deploy tool, which a fourth member would change for every reader.
+/// (`run-session`'s `risk_model::RiskBudget`, [`risk_score::MAX_TOKENS`]) and not the per-purpose caps of [`UtilityPurpose`]; and the
+/// purposes are one word list in the Rust build and the CDK app, which one more member would change for every reader.
 /// It keeps what the rule is for: a smoke record of its own ([`UtilityModel::selectable_for_risk`], checked against
 /// [`risk_score::system_text`] by [`UtilityModels::parse_checked`]) and a stage switch of its own (this word in `UTILITY_PURPOSES`).
 pub const RISK_SCORE_KEY: &str = "risk-score";

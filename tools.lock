@@ -25,10 +25,10 @@ node = "node:22-bookworm@sha256:8a34c4ab3ea2c5cd194f07e317b2a8f09461d3c8b05c4e34
 binfmt = "tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0"
 # linux/arm64 manifest of alpine:3.22; runs only through QEMU binfmt on this x86_64 host.
 hello_arm64 = "alpine:3.22@sha256:2e1a7aa4cbc4e9e5222bb4c24a839aa1a6170ea5492d644777ce7b178824e44f"
-# linux/arm64 child manifest of the index that images/worker-python/Dockerfile builds FROM (amazonlinux:2023@sha256:381352c4...).
+# linux/arm64 child manifest of the index that images/worker-python/Dockerfile builds FROM (amazonlinux:2023@sha256:9e9af0f7...).
 # scripts/lib/arm64_sysroot.py copies the glibc 2.34 loader and libraries out of it so the production aarch64 agentd runs on
 # this x86_64 host under QEMU.
-al2023_arm64 = "public.ecr.aws/amazonlinux/amazonlinux@sha256:6b60f399998548f63d564a8591eb9493a1aed0d6ef447db83b9ea884ed82065d"
+al2023_arm64 = "public.ecr.aws/amazonlinux/amazonlinux@sha256:0ed99536881b9e02ea8a14e10a8648e18eec4e4896c01adc87c40b45243ecdf3"
 
 [gate_tools]
 # gate tool set (images/tools/install.sh) at HAMH_TOOLS/gate-tools: this

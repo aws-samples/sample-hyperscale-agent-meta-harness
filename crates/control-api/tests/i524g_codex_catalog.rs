@@ -1,7 +1,7 @@
 //! Issue 524 (Codex as an engine): control-api over a test catalog that holds a smoked and a pending Codex row (`engine: "codex"`, `protocol:
 //! "mantle-responses"`): the shipped `models.json` without its own Codex rows (issue 1332 added them with their smoke records), plus those two. The pending row is refused with `model-not-smoked`, whatever the build's profiles; the smoked row
 //! passes the pair check, and with the Codex profile in the build (lane 3) control-api lets it through; a build without the profile would
-//! refuse it with `unknown-engine`. `ham` still refuses Codex until its row in the client's table of engines is `Available`; the model list
+//! refuse it with `unknown-engine`. The model list
 //! names the smoked row under the Codex engine only, and no failover of a Cline or OpenCode run names a Codex row.
 #![allow(clippy::unwrap_used)]
 

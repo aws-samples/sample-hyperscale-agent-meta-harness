@@ -211,6 +211,7 @@ fn i1283_a_retry_that_is_no_throttle_and_a_new_session_name_no_throttle() {
 
 fn throttled(n: u32) -> LimitsResponse {
     LimitsResponse {
+        updating: false,
         limits: vec![],
         throttled: vec![ThrottledRun {
             run_id: RUN.into(),

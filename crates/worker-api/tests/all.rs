@@ -44,3 +44,5 @@ mod i1465_error_text;
 mod i1525_throttled_calls;
 
 mod i1527_report_after;
+
+mod i894_usage_by_model;

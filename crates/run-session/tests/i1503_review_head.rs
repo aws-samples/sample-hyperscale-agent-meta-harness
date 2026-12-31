@@ -152,7 +152,8 @@ async fn i1503_the_session_restores_the_merge_with_the_base_and_the_delivered_he
         assert_eq!(
             out["stage"],
             json!({"operation": "stage", "runId": RUN, "target": format!("cc:{NAME}"),
-                   "baseRef": format!("harness/{SOURCE}"), "requiredBaseSha": w.merge})
+                   "baseRef": format!("harness/{SOURCE}"), "requiredBaseSha": w.merge,
+                   "containerSignals": ["rust-repository", "default", "rust-repository"]})
         );
         let request: GatewayRequest = serde_json::from_value(out["stage"].clone()).unwrap();
         let staged = w.gw.handle(request).await.unwrap();

@@ -727,6 +727,12 @@ fn i1065_m2_the_composers_default_model_follows_the_engine_box() {
     press(&mut app, KeyCode::Down);
     assert_eq!(
         app.chosen_model(),
+        Some("aws-mantle/openai.gpt-6.2-sol"),
+        "the box moved to Codex"
+    );
+    press(&mut app, KeyCode::Down);
+    assert_eq!(
+        app.chosen_model(),
         Some(GLM),
         "the box wrapped back to Cline"
     );
@@ -746,4 +752,181 @@ fn i1065_m5_a_model_picked_by_hand_stays_when_the_stages_model_arrives() {
     );
     app.set_stage_model(Some(GLM.into()));
     assert_eq!(app.chosen_model(), Some(picked.as_str()));
+}
+
+/// The New run form with the focus on Target, where Up and Down move the engine, after the row `id` was picked by hand on
+/// the default engine.
+fn picked_by_hand(id: &str) -> App {
+    let mut app = composer(ModelPrefs::default());
+    focus_model(&mut app);
+    press(&mut app, KeyCode::Home);
+    while app.chosen_model() != Some(id) {
+        let before = app.chosen_model().unwrap().to_string();
+        press(&mut app, KeyCode::Down);
+        assert_ne!(app.chosen_model(), Some(before.as_str()), "no row {id}");
+    }
+    for _ in 0..4 {
+        press(&mut app, KeyCode::BackTab); // options, base ref, repository, target
+    }
+    app
+}
+
+/// The screen without its line breaks and box edges.
+fn flat(app: &App) -> String {
+    let text = screen_text(app, 120, 40);
+    let words = text.split(|c: char| c.is_whitespace() || "│┃".contains(c));
+    words
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+// Issue 524: a model picked by hand stays on every engine that lists it, also under the id of its other route.
+#[test]
+fn i524_a_hand_pick_stays_on_each_engine_that_lists_it() {
+    let mut app = picked_by_hand(SONNET);
+    press(&mut app, KeyCode::Down);
+    assert_eq!(
+        (app.composer_engine(), app.chosen_model()),
+        ("opencode", Some(SONNET))
+    );
+    let mut app = picked_by_hand(SONNET);
+    press(&mut app, KeyCode::Up);
+    press(&mut app, KeyCode::Up);
+    assert_eq!(
+        (app.composer_engine(), app.chosen_model()),
+        ("opencode", Some(SONNET)),
+        "past Codex"
+    );
+    let mut app = picked_by_hand("us.openai.gpt-6.2-astra");
+    press(&mut app, KeyCode::Up);
+    assert_eq!(
+        (app.composer_engine(), app.chosen_model()),
+        ("codex", Some("aws-mantle/openai.gpt-6.2-astra"))
+    );
+    assert!(!flat(&app).contains("does not list"), "{}", flat(&app));
+    press(&mut app, KeyCode::Down);
+    assert_eq!(app.chosen_model(), Some("us.openai.gpt-6.2-astra"));
+}
+
+// Issue 524: an engine that does not list the pick is on its default, the notice line names the replaced pick, and the pick comes back with an
+// engine that lists it. A later pick by hand takes the place of the earlier one.
+#[test]
+fn i524_a_hand_pick_an_engine_does_not_list_is_named_and_comes_back() {
+    for (id, name, up, engine, default) in [
+        (
+            SONNET,
+            "Claude Sonnet 5.5",
+            true,
+            "codex",
+            "aws-mantle/openai.gpt-6.2-sol",
+        ),
+        ("us.zai.glm-5.3", "GLM 5.3", false, "opencode", OPUS),
+    ] {
+        let (there, back) = if up {
+            (KeyCode::Up, KeyCode::Down)
+        } else {
+            (KeyCode::Down, KeyCode::Up)
+        };
+        let mut app = picked_by_hand(id);
+        press(&mut app, there);
+        assert_eq!(
+            (app.composer_engine(), app.chosen_model()),
+            (engine, Some(default))
+        );
+        let said = format!("does not list {name}, the model you picked");
+        assert!(flat(&app).contains(&said), "{}", flat(&app));
+        // A default that arrives meanwhile changes neither the notice nor what comes back.
+        app.set_review_choice(false, vec![]);
+        assert!(flat(&app).contains(&said), "{}", flat(&app));
+        press(&mut app, back);
+        assert_eq!(app.chosen_model(), Some(id));
+        assert!(!flat(&app).contains("does not list"), "{}", flat(&app));
+    }
+    let mut app = picked_by_hand(SONNET);
+    press(&mut app, KeyCode::Up);
+    for _ in 0..4 {
+        press(&mut app, KeyCode::Tab); // repository, base ref, options, model
+    }
+    press(&mut app, KeyCode::End);
+    assert_eq!(app.chosen_model(), Some("aws-mantle/openai.gpt-6.2-astra"));
+    assert!(!flat(&app).contains("does not list"), "{}", flat(&app));
+    // The next opening of the form starts on the default again.
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Char('n'));
+    assert_eq!(app.chosen_model(), Some(OPUS));
+}
+
+// Issue 524: Up and Down never move the engine unseen on a terminal that has room for the box: under 80 columns it names the chosen engine.
+#[test]
+fn i524_the_engine_box_shows_the_engine_on_a_terminal_under_80_columns() {
+    let mut app = picked_by_hand(OPUS);
+    press(&mut app, KeyCode::Down);
+    for w in [74, 76, 79] {
+        let text = screen_text(&app, w, 40);
+        assert!(text.contains("‹ OpenCode ›  2 of 3"), "{w}: {text}");
+    }
+    assert!(screen_text(&app, 80, 40).contains("(•) OpenCode ( ) Codex"));
+    assert!(screen_text(&app, 68, 40).contains("2 of 3"));
+    assert!(!screen_text(&app, 67, 40).contains("2 of 3"));
+}
+
+// Issue 524: an error of an earlier Submit does not hide the line that names the replaced pick.
+#[test]
+fn i524_the_replaced_pick_is_named_also_after_a_refused_submit() {
+    let mut app = picked_by_hand(SONNET);
+    app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL));
+    assert!(
+        flat(&app).contains("a prompt is required"),
+        "{}",
+        flat(&app)
+    );
+    press(&mut app, KeyCode::Up);
+    let said = "does not list Claude Sonnet 5.5, the model you picked";
+    assert!(flat(&app).contains(said), "{}", flat(&app));
+    // The line is news once: a later error stays when the defaults are picked again.
+    app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL));
+    app.set_review_choice(false, vec![]);
+    assert!(
+        flat(&app).contains("a prompt is required"),
+        "{}",
+        flat(&app)
+    );
+}
+
+// Issue 524: GLM 5.3 stands in the form's list beside OpenCode, which has no row for it. A pick made there stays while the engine does; after another
+// engine it does not come back to OpenCode, and it comes back to Cline, which lists it.
+#[test]
+fn i524_a_pick_does_not_come_back_to_an_engine_that_does_not_list_it() {
+    const GLM: &str = "us.zai.glm-5.3";
+    for (away, back) in [(KeyCode::Down, KeyCode::Up), (KeyCode::Up, KeyCode::Down)] {
+        let mut app = picked_by_hand(OPUS);
+        press(&mut app, KeyCode::Down);
+        for _ in 0..4 {
+            press(&mut app, KeyCode::Tab);
+        }
+        press(&mut app, KeyCode::Home);
+        while app.chosen_model() != Some(GLM) {
+            press(&mut app, KeyCode::Down);
+        }
+        app.set_review_choice(false, vec![]);
+        assert_eq!(
+            (app.composer_engine(), app.chosen_model()),
+            ("opencode", Some(GLM))
+        );
+        for _ in 0..4 {
+            press(&mut app, KeyCode::BackTab);
+        }
+        press(&mut app, away);
+        press(&mut app, back);
+        assert_eq!(
+            (app.composer_engine(), app.chosen_model()),
+            ("opencode", Some(OPUS))
+        );
+        press(&mut app, KeyCode::Up);
+        assert_eq!(
+            (app.composer_engine(), app.chosen_model()),
+            ("cline", Some(GLM))
+        );
+    }
 }

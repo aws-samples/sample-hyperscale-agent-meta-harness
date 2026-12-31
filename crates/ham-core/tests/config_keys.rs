@@ -115,6 +115,7 @@ fn non_defaults() -> Vec<(&'static str, &'static str, String)> {
         ("tags.meaning_search", "off", "false".into()),
         ("ui.failed_output_lines", "3", "3".into()),
         ("ui.decisions_days", "3", "3".into()),
+        ("run.rust_on_instances", "off", "false".into()),
     ]
 }
 

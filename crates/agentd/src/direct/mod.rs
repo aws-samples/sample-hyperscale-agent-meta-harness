@@ -3108,7 +3108,7 @@ async fn carry_left_out(
 /// Issue 1148, root invariant 9: whether the newest copy of session `k`, whose summary is missing, is a copy of its end on another commit
 /// than `head`, the commit the later session restored from that session's final bundle. A copy of the end that left nothing out is that
 /// head itself, unless the copy of the head failed and the end saved its fallback copy (`final_copy(None)`): that copy is a new commit on
-/// the parent of the last periodic copy, whose record says `final` with another `headSha` although nothing was left out, so a later
+/// the parent of the last periodic copy, or the base commit itself when nothing changed (issue 1541), whose record says `final` with another `headSha` although nothing was left out, so a later
 /// session whose earlier summary is missing too stops its setup (it fails closed: nothing is lost, and the run may end early). A copy
 /// that left files out is a commit on top of the head, and only that one can hold a file no bundle holds. The copy's record
 /// (`turns/<k>/snapshot.json`) says which: `"final": true` and its `headSha`. No record (404, or 403 to a role that may not list the

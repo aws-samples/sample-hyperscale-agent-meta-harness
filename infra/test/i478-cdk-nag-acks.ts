@@ -488,6 +488,16 @@ export const I478_ACKNOWLEDGEMENTS: readonly I478Ack[] = [
     reason: "Statement ReadVerifiedBundle allows s3:GetObject on the key deliverable/verified.bundle of a run, the bundle repo-gateway pushes, and on the index of its pack beside it (issue 1527), whose name ends in the SHA-256 of the bundle and .idx. The run segment is a wildcard because this one function serves every run of the stage; the last wildcard covers the index beside the bundle, `.<SHA-256 of the bundle>.idx`.",
   },
   {
+    id: "AwsSolutions-IAM5[Resource::arn:aws:s3:::hamh-direct-harness-<account>/runs/*/evidence/risk-model.json]",
+    path: "hamh-direct-delivery/RepoGatewayFollowUpPolicy",
+    reason: "Statement ReadRiskEvidence allows s3:GetObject on the one key evidence/risk-model.json of a run, which the risk report counts, for the one line of the report in the pull request description. The run segment is a wildcard because this one function serves every run of the stage; the rest of the key is one fixed shape.",
+  },
+  {
+    id: "AwsSolutions-IAM5[Resource::arn:aws:s3:::hamh-direct-harness-<account>/runs/*/evidence/test-report.json]",
+    path: "hamh-direct-delivery/RepoGatewayFollowUpPolicy",
+    reason: "Statement ReadRiskEvidence allows s3:GetObject on the one key evidence/test-report.json of a run, which the risk report counts, for the one line of the report in the pull request description. The run segment is a wildcard because this one function serves every run of the stage; the rest of the key is one fixed shape.",
+  },
+  {
     id: "AwsSolutions-IAM5[Resource::arn:aws:s3:::hamh-direct-harness-<account>/runs/*/input/fetch-branches.json]",
     path: "hamh-direct-delivery/RepoGatewayFollowUpPolicy",
     reason: "Statement ReadFetchBranchList allows s3:GetObject on the one key input/fetch-branches.json of a run, the list of branches that run-session writes for the stage step (issue 1479), so the names stay out of the run machine's state. The run segment is a wildcard because this one function serves every run of the stage; the rest of the key is one fixed shape.",

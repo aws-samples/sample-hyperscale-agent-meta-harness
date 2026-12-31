@@ -18,6 +18,10 @@ pub const OFF: &str = "off";
 /// sentence and a `Retry-After` header. The API service sends it and the client shows the sentence alone.
 pub const STAGE_UPDATING: &str = "stage-updating";
 
+/// Issue 864: what `ham doctor` and the Runs screen say while `GET /v1/limits` says `updating`, before a start is refused. An update can let
+/// new runs start and the answer does not tell which one holds the stage, so the words say what may happen to a start.
+pub const UPDATING_WORDS: &str = "This stage is being updated. Active runs go on; a new start may wait in the stage's queue or be refused. Try again in a few minutes.";
+
 /// The ending of the `code` of an answer that asks for an update: `<feature>-needs-update`. A feature that an older `ham` cannot handle
 /// answers that client with HTTP 409, one sentence that names `ham update` and such a code. The ending is reserved for this meaning: "this
 /// client is older than the feature needs, and `ham update` is the remedy". No other code may end in it.

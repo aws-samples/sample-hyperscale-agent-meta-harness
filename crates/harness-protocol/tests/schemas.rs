@@ -1208,6 +1208,14 @@ const FROZEN: &[(&str, &str)] = &[
         "1.94.0",
         "0b7061efaa9fe9fedcfb88fb7174e49ea0ddabdf8f6e8233a5aaaba93ecef138",
     ),
+    // 1.95.0, after release 5.83 published 1.94.0: the tokens of a turn by model and size of request. The heartbeat and
+    // turn-complete (openapi-internal.json) and the Turn item (items.schema.json) gain `usageByModel` with `ModelUsage` and `CallSize`; a cost line
+    // gains `lowUsd` and the tier word `per-call`, and the limits answer gains `updating` (openapi-v1.json). Each member is left out when absent, so
+    // every other body is byte for byte one of 1.94.0. Both OpenAPI documents change their info.version. The line is unreleased.
+    (
+        "1.95.0",
+        "dcbd3ea8078f7b22f0ea5361f0984b3e7d3fdb445180fb2aa6e88e96321a61a8",
+    ),
 ];
 
 /// 1.26.0 adds one optional turn member after 1.25.0 shipped: the released line keeps its hash and
@@ -3222,7 +3230,8 @@ fn i1375_frozen_1_93_0_is_a_new_line_and_the_1_92_0_line_did_not_move() {
     assert_eq!(next_line_after("1.93.0"), Some("1.94.0"));
 }
 
-/// 1.94.0 (issue 1527: the report after the delivery) follows the 1.93.0 line, which release 5.80 published and which keeps its hash, and is the newest.
+/// 1.94.0 (issue 1527: the report after the delivery) follows the 1.93.0 line, which release 5.80 published and which keeps its hash, and
+/// 1.95.0 follows it.
 #[test]
 fn i1527_frozen_1_94_0_is_a_new_line_and_the_1_93_0_line_did_not_move() {
     let of = |version: &str| -> Vec<&str> {
@@ -3236,6 +3245,21 @@ fn i1527_frozen_1_94_0_is_a_new_line_and_the_1_93_0_line_did_not_move() {
     assert_eq!(of("1.94.0").len(), 1, "one pinned line per version");
     assert_ne!(of("1.94.0"), of("1.93.0"));
     assert_eq!(next_line_after("1.93.0"), Some("1.94.0"));
+    assert_eq!(next_line_after("1.94.0"), Some("1.95.0"));
+}
+
+/// 1.95.0 follows the 1.94.0 line, which release 5.83 published and which keeps its hash.
+#[test]
+fn i894_frozen_1_95_0_is_a_new_line_and_the_1_94_0_line_did_not_move() {
+    let of = |version: &str| -> Vec<&str> {
+        let lines = FROZEN.iter().filter(|(v, _)| *v == version);
+        lines.map(|(_, hash)| *hash).collect()
+    };
+    assert_eq!(
+        of("1.94.0"),
+        ["0b7061efaa9fe9fedcfb88fb7174e49ea0ddabdf8f6e8233a5aaaba93ecef138"]
+    );
+    assert_eq!(of("1.95.0").len(), 1, "one pinned line per version");
     // The newest line is the one of the crate's own version: a table that gained a line without the raise fails here.
     assert_eq!(FROZEN.last().map(|(v, _)| *v), Some(PROTOCOL_VERSION));
 }

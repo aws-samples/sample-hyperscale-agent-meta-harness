@@ -295,7 +295,7 @@ describe("repo-gateway role", () => {
     expect(list(d.Resource)).toEqual([E2E_NEW, E2E_NTIER]);
   });
 
-  test("reads only allowlist items and touches only the run input bundle, the tree listing and the verified bundle", () => {
+  test("reads only allowlist items and touches only the run input bundle, the tree listing, the verified bundle and the evidence of the risk report", () => {
     const a = sid(st, "AllowlistRead");
     expect(a.Action).toBe("dynamodb:GetItem");
     expect(a.Resource).toBe(`arn:aws:dynamodb:${REGION}:${ACCOUNT}:table/hamh-direct-harness`);
@@ -322,7 +322,11 @@ describe("repo-gateway role", () => {
     const list479 = sid(st, "ReadFetchBranchList");
     expect(list479.Action).toBe("s3:GetObject");
     expect(list479.Resource).toBe(`${BUCKET}/runs/*/input/fetch-branches.json`);
-    expect(allowed(st).filter((x) => x.startsWith("s3:")).sort()).toEqual(["s3:GetObject", "s3:GetObject", "s3:PutObject"]);
+    // Issue 762: and the two evidence objects of the risk report, whose disposition and total the description says (ReadRiskEvidence).
+    const risk762 = sid(st, "ReadRiskEvidence");
+    expect(risk762.Action).toBe("s3:GetObject");
+    expect(risk762.Resource).toEqual([`${BUCKET}/runs/*/evidence/risk-model.json`, `${BUCKET}/runs/*/evidence/test-report.json`]);
+    expect(allowed(st).filter((x) => x.startsWith("s3:")).sort()).toEqual(["s3:GetObject", "s3:GetObject", "s3:GetObject", "s3:PutObject"]);
     // Issue 455: the follow-up intent record adds one GetItem and one PutItem (FollowUpIntents, its own key family; the next tests).
     expect(allowed(st).filter((x) => x.startsWith("dynamodb:")).sort()).toEqual([
       "dynamodb:GetItem", "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:PutItem", "dynamodb:UpdateItem",
@@ -381,7 +385,7 @@ describe("repo-gateway role", () => {
       // Issue 1393: the stage of a message's branch is started with an asynchronous invoke whose on-failure destination is control-api, and the
       // one grant for that sits here too (the inline policies are at their margin): the follow-up record and that one invoke.
       // Issue 1479: and the read of a run's fetch-branch list object, for the same reason.
-      expect(policy.Properties.PolicyDocument.Statement.map((s: Stmt) => s.Sid)).toEqual(["FollowUpIntents", "FailedStageToControlApi", "ReadFetchBranchList"]);
+      expect(policy.Properties.PolicyDocument.Statement.map((s: Stmt) => s.Sid)).toEqual(["FollowUpIntents", "FailedStageToControlApi", "ReadFetchBranchList", "ReadRiskEvidence"]);
       expect(JSON.stringify(policy.Properties.PolicyDocument).replace(/\s/g, "").length).toBeLessThan(6_144);
       // No inline copy: the role's own policies do not name the record's key family.
       expect(JSON.stringify(json.Resources[roleId].Properties.Policies)).not.toContain("FOLLOWUP#");

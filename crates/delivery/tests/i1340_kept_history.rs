@@ -1002,6 +1002,7 @@ async fn i1340_push_pr_and_the_packager_deliver_the_rewritten_tip_on_the_plans_b
             aim_base: None,
             workflow_files: false,
             workflow_base: None,
+            risk_base: None,
         })
         .await
         .unwrap();

@@ -35,12 +35,12 @@ import time
 from pathlib import Path
 from typing import Mapping, Sequence
 
-IMAGE = "public.ecr.aws/amazonlinux/amazonlinux@sha256:6b60f399998548f63d564a8591eb9493a1aed0d6ef447db83b9ea884ed82065d"
-# dest-relative path -> (path inside the image, sha256) for glibc-2.34-231.amzn2023.0.5.aarch64
+IMAGE = "public.ecr.aws/amazonlinux/amazonlinux@sha256:0ed99536881b9e02ea8a14e10a8648e18eec4e4896c01adc87c40b45243ecdf3"
+# dest-relative path -> (path inside the image, sha256) for glibc-2.34-231.amzn2023.0.8.aarch64
 FILES = {
-    "lib/ld-linux-aarch64.so.1": ("/usr/lib/ld-linux-aarch64.so.1", "054dbd4ee63da000baee7f71ce5a92b733f3e6ffdcd77bfbdbb3997637d11721"),
-    "lib64/libc.so.6": ("/usr/lib64/libc.so.6", "cb88fe0c003423df781bc79f34a1063b8f11deeeefeec6dac5f2102f3022d795"),
-    "lib64/libm.so.6": ("/usr/lib64/libm.so.6", "7e67f0d75af6b409514f2b2f7a22e42ac1981cfdeb1b8d215f184803e67bb00f"),
+    "lib/ld-linux-aarch64.so.1": ("/usr/lib/ld-linux-aarch64.so.1", "7074b07ec7155ee278fe33a062d21b7c5ab2a252263a77f135996f3620645a03"),
+    "lib64/libc.so.6": ("/usr/lib64/libc.so.6", "6e6d9cf967fb0eb0aa8f8edfd2faefa1ca45ce7d7694e54fa29e13d021fefb48"),
+    "lib64/libm.so.6": ("/usr/lib64/libm.so.6", "a9f7bbc745cdb311a7f36a0f65199292cfe5765be88aa9396603e1af4a57cc89"),
 }
 BINFMT_PATH = "/proc/sys/fs/binfmt_misc/qemu-aarch64"
 E_MACHINE = {62: "x86_64", 183: "aarch64"}

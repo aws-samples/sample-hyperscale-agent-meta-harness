@@ -52,6 +52,26 @@ expression: value
         ],
         "type": "string"
       },
+      "CallSize": {
+        "description": "The size of the requests a [`ModelUsage`] adds up.",
+        "oneOf": [
+          {
+            "const": "short",
+            "description": "Each request had at most [`LONG_CONTEXT_TOKENS`] prompt tokens.",
+            "type": "string"
+          },
+          {
+            "const": "long",
+            "description": "Each request had more.",
+            "type": "string"
+          },
+          {
+            "const": "unsplit",
+            "description": "Totals above the threshold whose requests the engine did not tell apart: each may have been short or long.",
+            "type": "string"
+          }
+        ]
+      },
       "CheckOutcome": {
         "description": "Protocol 1.90.0 (issue 1354): the outcome of a check round.",
         "enum": [
@@ -826,6 +846,13 @@ expression: value
               }
             ],
             "description": "Protocol 1.90.0 (issue 1335): the open turn's usage so far as this session counts it, the same shape as [`TurnCompleteRequest::usage`].\nA worker sends it on every plain heartbeat once the session has a figure, the same figure again when it did not change, never on the\nsession's first heartbeat and never on the notice of an end. worker-api keeps it as the Turn item's `liveUsage`. Absent is the\nheartbeat as it always was: a session with no figure yet, a worker of an earlier release and a worker with the switch off. A\nworker-api of an earlier release ignores the member."
+          },
+          "usageByModel": {
+            "description": "Protocol 1.95.0: the same tokens by model and size of request ([`TurnCompleteRequest::usage_by_model`]).",
+            "items": {
+              "$ref": "#/components/schemas/ModelUsage"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -1378,6 +1405,26 @@ expression: value
             "type": "string"
           }
         ]
+      },
+      "ModelUsage": {
+        "description": "Protocol 1.95.0: the tokens of the requests of one model and one size in a turn, added up.",
+        "properties": {
+          "modelId": {
+            "type": "string"
+          },
+          "size": {
+            "$ref": "#/components/schemas/CallSize"
+          },
+          "usage": {
+            "$ref": "#/components/schemas/Usage"
+          }
+        },
+        "required": [
+          "modelId",
+          "size",
+          "usage"
+        ],
+        "type": "object"
       },
       "OutcomeRequest": {
         "additionalProperties": false,
@@ -2711,6 +2758,13 @@ expression: value
               }
             ],
             "description": "Engine-reported tokens; absent when the engine reported none."
+          },
+          "usageByModel": {
+            "description": "Protocol 1.95.0: the turn's tokens by model and size of request, one sum for each pair, so a request is priced\nat its own model and size. worker-api keeps it on the Turn item and takes it out of the state of the run. Left out by an earlier worker\nand when the engine reported nothing.",
+            "items": {
+              "$ref": "#/components/schemas/ModelUsage"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -2810,7 +2864,7 @@ expression: value
   },
   "info": {
     "title": "Hyperscale Agent Meta Harness internal API",
-    "version": "1.94.0"
+    "version": "1.95.0"
   },
   "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
   "openapi": "3.1.0",

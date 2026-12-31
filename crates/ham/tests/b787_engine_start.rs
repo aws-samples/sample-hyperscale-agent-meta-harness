@@ -175,3 +175,49 @@ async fn b787_another_refusal_of_a_request_on_a_second_engine_keeps_the_stage_wo
         assert_eq!(stage.bodies().len(), 1);
     }
 }
+
+/// Issue 524: what an older stage says of a start on Codex. One before the choice of an engine is named with `ham update`; one that has no Codex
+/// profile, and one that lists no Codex row, answer in their own words. None of them starts a run, and the request goes out once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn i524g_an_older_stage_refuses_a_start_on_codex_and_the_words_say_why() {
+    let unknown = r#"{"code":"unknown-engine","message":"engine \"codex\" is not one of the supported engines: cline, opencode"}"#;
+    for (status, body, words) in [
+        (
+            400,
+            OLD_STAGE_400,
+            "this stage predates the choice of an engine, so it cannot run on codex; run without --engine",
+        ),
+        (
+            422,
+            unknown,
+            "engine \"codex\" is not one of the supported engines: cline, opencode",
+        ),
+    ] {
+        let stage = Stage::new(status, body);
+        let api = Api::new(stage.clone());
+        let codex = [
+            "--engine",
+            "codex",
+            "--model",
+            "aws-mantle/openai.gpt-6.2-sol",
+        ];
+        let e = start_direct(&api, &request(&codex), "n1")
+            .await
+            .unwrap_err();
+        assert!(e.to_string().contains(words), "{e}");
+        assert_eq!(stage.bodies().len(), 1);
+        assert_eq!(stage.bodies()[0]["engine"], "codex");
+    }
+    // A stage with the profile and no Codex row (5.66 to 5.68): `ham` adds the sentence that names the backend and `ham update`.
+    let refused = r#"{"code":"model-not-smoked","message":"no passing smoke record"}"#;
+    let api = Api::new(Stage::new(422, refused));
+    let codex = request(&["--engine", "codex"]);
+    let e = start_direct(&api, &codex, "n1").await.unwrap_err();
+    let line = ham::api::older_backend_line(&e, &codex, "5.85", Some("5.67")).unwrap();
+    assert!(
+        line.contains(
+            "runs backend v5.67, which does not list GPT-6.2 Sol. Update the stage (run ham update)"
+        ),
+        "{line}"
+    );
+}

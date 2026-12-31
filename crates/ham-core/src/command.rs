@@ -538,7 +538,7 @@ pub struct DirectArgs {
     /// `fetchBranches`; nothing of them is delivered except what the coding agent merges into its own branch.
     pub fetch_branches: Vec<String>,
     /// `--compute auto|microvm|instances`: the kind of machine the session runs on, for this run. `None` leaves `run.compute` of the file,
-    /// then the stage's own policy.
+    /// then the stage: its own policy, and the rule for Rust work.
     pub compute: Option<ComputeMode>,
     /// `--container-signals <signals>` (issue 1165): the container signals of this run, as entries in their normal form (an empty list for `none`),
     /// checked with `container_signals::parse_setting` at the parse. `None` leaves `run.container_signals` of the file, then the stage's built-in
@@ -990,8 +990,6 @@ fn err<T>(msg: impl Into<String>) -> Result<T, ParseError> {
 struct Args {
     tokens: Vec<String>,
     pos: usize,
-    /// Issue 524: the engines `engine.preview` turns on, which `--engine` takes too ([`parse_with_preview`]); empty for [`parse`].
-    preview: Vec<String>,
     /// Issue 1350: `run.watch_no_progress_after_minutes` of the config file, in seconds ([`FileInputs`]); `None` for [`parse`].
     no_progress_after_s: Option<u32>,
 }
@@ -1178,11 +1176,10 @@ pub(crate) fn context_settings(
 
 /// `--engine <name>`: the id of an engine a person can choose, read in any case and stored in lower case. The table of
 /// `crate::engines` decides, so a new engine needs no change here.
-fn parse_engine(v: &str, preview: &[String]) -> Result<String, ParseError> {
-    match crate::engines::choose_with(v, preview) {
+fn parse_engine(v: &str) -> Result<String, ParseError> {
+    match crate::engines::choose(v) {
         Ok(e) => Ok(e.id.to_string()),
-        // Issue 524: the refusal of an engine on its way names the setting that turns it on.
-        Err(e) => err(format!("--engine: {}", crate::engines::refusal_words(&e))),
+        Err(e) => err(format!("--engine: {e}")),
     }
 }
 
@@ -1515,7 +1512,7 @@ fn parse_start_mode(
                 }
             }
             "--engine" => {
-                let id = parse_engine(&a.value("--engine")?, &a.preview)?;
+                let id = parse_engine(&a.value("--engine")?)?;
                 if engine.replace(id).is_some() {
                     return err("--engine is given twice");
                 }
@@ -2662,7 +2659,6 @@ fn parse_sub(name: &str, a: Args) -> Result<Command, ParseError> {
                 let mut probe = Args {
                     tokens: a.tokens.clone(),
                     pos: a.pos + i + 1,
-                    preview: a.preview.clone(),
                     no_progress_after_s: a.no_progress_after_s,
                 };
                 if !probe
@@ -2871,7 +2867,6 @@ fn parse_sub(name: &str, a: Args) -> Result<Command, ParseError> {
             let a = Args {
                 tokens: rest,
                 pos: 0,
-                preview: a.preview.clone(),
                 no_progress_after_s: a.no_progress_after_s,
             };
             let s = scan(name, a, &[], &[], 32)?;
@@ -3197,30 +3192,14 @@ pub fn value_positions<S: AsRef<str>>(args: &[S]) -> Vec<bool> {
 
 /// Parses `ham` arguments (without the program name).
 pub fn parse<S: AsRef<str>>(args: &[S]) -> Result<Invocation, ParseError> {
-    parse_with_preview(args, &[])
+    parse_with_file(args, &FileInputs::default())
 }
 
-/// [`parse`] with the engines `engine.preview` of the config file turns on: `--engine` takes such an engine too. The binary reads the
-/// list before it parses (a file that cannot be read turns none on); with an empty list this is [`parse`].
-pub fn parse_with_preview<S: AsRef<str>>(
-    args: &[S],
-    preview: &[String],
-) -> Result<Invocation, ParseError> {
-    parse_with_file(
-        args,
-        &FileInputs {
-            preview: preview.to_vec(),
-            no_progress_after_s: None,
-        },
-    )
-}
-
-/// What the config file lends the parse: the engines of `engine.preview` and the threshold of `run.watch_no_progress_after_minutes`
+/// What the config file lends the parse: the threshold of `run.watch_no_progress_after_minutes`
 /// in seconds (issue 1350), which `ham watch --session` takes when `--no-progress-after` is not given (the switch wins) and `--ack` ignores.
 /// The binary reads the file before it parses; a file that cannot be read lends nothing, and the default lends nothing ([`parse`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FileInputs {
-    pub preview: Vec<String>,
     pub no_progress_after_s: Option<u32>,
 }
 
@@ -3250,7 +3229,6 @@ pub fn parse_with_file<S: AsRef<str>>(
     let rest = Args {
         tokens: tokens[1..].to_vec(),
         pos: 0,
-        preview: file.preview.clone(),
         no_progress_after_s: file.no_progress_after_s,
     };
     // The registry is the list of subcommands (a test pins it equal to `SUBCOMMANDS`).

@@ -269,3 +269,43 @@ fn the_first_stored_file_in_order_names_a_hash_that_several_items_share() {
         ("i-0001", "a/x.js")
     );
 }
+
+/// Issue 1547: the Maven and Gradle wrappers are written by the build tool, the same bytes in every project. A run that had read a public
+/// example with them was refused for its own wrapper.
+#[test]
+fn i1547_a_build_tools_own_wrapper_never_counts() {
+    let text = "@REM the wrapper that the build tool writes\n".repeat(60);
+    for p in [
+        "mvnw",
+        "mvnw.cmd",
+        "app/MVNW.CMD",
+        "mvnwDebug",
+        "mvnwDebug.cmd",
+        ".mvn/wrapper/MavenWrapperDownloader.java",
+        ".mvn/wrapper/maven-wrapper.properties",
+        ".mvn/wrapper/maven-wrapper.jar",
+        "gradlew",
+        "gradlew.bat",
+        "gradle/wrapper/gradle-wrapper.properties",
+        "gradle/wrapper/gradle-wrapper.jar",
+    ] {
+        assert!(is_exempt_path(p), "{p} should be exempt");
+        let stored = StoredFile::from_bytes(
+            "i-0001",
+            "https://example.com/r",
+            "Apache-2.0",
+            &format!("complete/{p}"),
+            text.as_bytes(),
+        );
+        let index = CopyIndex::new(vec![stored]);
+        assert!(index.find(p, text.as_bytes()).is_none(), "{p}");
+    }
+    for p in [
+        "src/Mvnw.java",
+        "gradlew.py",
+        "mvnw.txt",
+        "wrapper/Main.java",
+    ] {
+        assert!(!is_exempt_path(p), "{p} should not be exempt");
+    }
+}

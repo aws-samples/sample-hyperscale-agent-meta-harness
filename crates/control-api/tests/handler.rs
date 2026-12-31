@@ -1779,6 +1779,8 @@ pub(crate) fn walk_rows(id: &str, art: &str, msg: &str) -> Vec<WalkRow> {
         get("GET /v1/runs/{id}/events", format!("/v1/runs/{id}/events"), vec![("shard", "00")]),
         get("GET /v1/runs/{id}/transcript", format!("/v1/runs/{id}/transcript"), vec![]),
         get("GET /v1/runs/{id}/head", format!("/v1/runs/{id}/head"), vec![]),
+        // Issue 864: the walk's run has no report, so the owner is told 404 `no-test-report`.
+        get("GET /v1/runs/{id}/test-report", format!("/v1/runs/{id}/test-report"), vec![]),
         row(
             "POST /v1/runs/{id}/retry",
             "POST /v1/runs/{id}/retry",

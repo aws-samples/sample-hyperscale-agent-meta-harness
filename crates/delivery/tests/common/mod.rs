@@ -191,6 +191,8 @@ pub struct MemBlobs {
     /// Key prefixes the role has no grant for: a read or a write of a key under one, and a listing of a prefix under one, answer
     /// `AccessDenied` as S3 does (the message names the operation and the key).
     pub denied: Mutex<Vec<String>>,
+    /// A key whose reads fail as a fault that passes.
+    pub faulty: Mutex<Option<String>>,
     /// Older versions of a key, by (key, version id); the current object stays in `objects`.
     pub versions: Mutex<BTreeMap<(String, String), Vec<u8>>>,
 }
@@ -243,6 +245,9 @@ impl MemBlobs {
 impl Blobs for MemBlobs {
     async fn get_to_file(&self, key: &str, path: &Path) -> Result<Option<u64>, DeliveryError> {
         self.reads.lock().unwrap().push(key.into());
+        if self.faulty.lock().unwrap().as_deref() == Some(key) {
+            return Err(DeliveryError::unavailable(format!("s3 get {key}")));
+        }
         if self.is_denied(key) {
             return Err(DeliveryError::AccessDenied(format!(
                 "s3 get {key}: AccessDenied"

@@ -473,6 +473,10 @@ pub struct RunTable {
     /// the member `--keep-uploads` sends for one run. Unset and `false` leave the stage to delete them when the run ends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_uploads: Option<bool>,
+    /// Issue 637: Rust work of a run whose machine is `auto` goes to an Instances machine. Only `false` reaches the request, as an entry of
+    /// `compute.containerSignals` ([`crate::rust_machine::signals_sent`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rust_on_instances: Option<bool>,
     /// Issue 1527: a run is delivered before its clean-checkout test report runs, and the report is added after. The start says it with the
     /// query word `reportAfter=1`. `false` keeps the delivery behind the report.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -554,8 +558,8 @@ pub struct UiTable {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EngineTable {
-    /// The engines on their way that a person may choose before they are generally available (`crate::engines::previewable`), as their ids;
-    /// unset turns none on. The request carries no member for it.
+    /// The engines a file listed to try them before they were generally available, as their ids. It turns no engine on today: every engine that runs
+    /// is a choice without it. The request carries no member for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview: Option<Vec<String>>,
 }
@@ -719,7 +723,7 @@ pub enum ConfigError {
 }
 
 /// The settable keys as `(file name, name `ham config` prints)`. A key of a table is dotted in both columns.
-pub const KEYS: [(&str, &str); 88] = [
+pub const KEYS: [(&str, &str); 89] = [
     ("apiEndpoint", "api_endpoint"),
     ("region", "region"),
     ("awsProfile", "aws_profile"),
@@ -823,6 +827,7 @@ pub const KEYS: [(&str, &str); 88] = [
     ("tags.meaning_search", "tags.meaning_search"),
     ("ui.failed_output_lines", "ui.failed_output_lines"),
     ("ui.decisions_days", "ui.decisions_days"),
+    ("run.rust_on_instances", "run.rust_on_instances"),
 ];
 
 /// Issue 1350: the threshold of `no_progress` transitions from the file, in seconds: `run.watch_no_progress_after_minutes`; `None` when unset.
@@ -1079,12 +1084,10 @@ pub fn set_key(cfg: &Config, key: &str, value: &str) -> Result<Config, ConfigErr
             *slot = Some(models_setting(value).map_err(invalid)?);
         }
         (Kind::Engine, Slot::Text(slot)) => {
-            // Issue 524: an engine on its way is a choice when `engine.preview` of the same file lists it; otherwise its refusal names the setting.
-            let preview = preview_engines(cfg);
             *slot = Some(
-                crate::engines::choose_with(value, &preview)
+                crate::engines::choose(value)
                     .map(|e| e.id.to_string())
-                    .map_err(|e| invalid(crate::engines::refusal_words(&e)))?,
+                    .map_err(|e| invalid(e.to_string()))?,
             );
         }
         (Kind::Engines, Slot::List(slot)) => {
@@ -1141,25 +1144,17 @@ pub fn set_key(cfg: &Config, key: &str, value: &str) -> Result<Config, ConfigErr
     Ok(out)
 }
 
-/// Issue 524: the words of `ham config set engine.preview <ids>`, separated by commas, each an engine on its way ([`crate::engines::preview_word`]),
+/// Issue 524: the words of `ham config set engine.preview <ids>`, separated by commas, each an engine a person can choose ([`crate::engines::choose`]),
 /// stored once each as its id, in the order typed. An empty value or any other word is refused in one sentence.
 pub fn preview_setting(value: &str) -> Result<Vec<String>, String> {
     let mut ids: Vec<String> = Vec::new();
     for word in value.split(',') {
-        let e = crate::engines::preview_word(word)?;
+        let e = crate::engines::choose(word).map_err(|e| e.to_string())?;
         if !ids.iter().any(|i| i == e.id) {
             ids.push(e.id.to_string());
         }
     }
     Ok(ids)
-}
-
-/// Issue 524: the engines `engine.preview` of `cfg` turns on, as their ids; empty when the key is unset (the default).
-pub fn preview_engines(cfg: &Config) -> Vec<String> {
-    cfg.engine
-        .as_ref()
-        .and_then(|t| t.preview.clone())
-        .unwrap_or_default()
 }
 
 /// `cfg` with the key removed. A table left with no key goes with its header, and `configVersion` goes with the last new key.
@@ -1168,19 +1163,6 @@ pub fn unset_key(cfg: &Config, key: &str) -> Result<Config, ConfigError> {
     refuse_newer(cfg)?;
     let mut out = cfg.clone();
     key.slot(&mut out).clear();
-    // Issue 524: a `default_engine` that names an engine only `engine.preview` turns on would be refused by the reader once the list no longer
-    // names it, so the change that takes it away is refused instead, and the file stays readable.
-    if let Some(word) = out.default_engine.as_deref()
-        && let Err(crate::engines::ChoiceError::NotYet { id, .. }) =
-            crate::engines::choose_with(word, &preview_engines(&out))
-    {
-        return Err(ConfigError::Invalid {
-            key: key.row().name.to_string(),
-            reason: format!(
-                "default_engine names {id}, which only this setting turns on; set default_engine to another engine or unset it first"
-            ),
-        });
-    }
     normalize(&mut out);
     Ok(out)
 }
@@ -1772,7 +1754,7 @@ fn check(row: &Row, value: &DeValue<'_>) -> Result<Stored, (Code, String)> {
                 let DeValue::String(word) = item.get_ref() else {
                     return Err(bad("an array of engine ids in quotes"));
                 };
-                let e = crate::engines::preview_word(word)
+                let e = crate::engines::choose(word)
                     .map_err(|why| (Code::OutOfRange, format!("`{name}` {why}")))?;
                 if !ids.iter().any(|i| i == e.id) {
                     ids.push(e.id.to_string());
@@ -2182,27 +2164,6 @@ impl Reader<'_> {
         }
         self.check_default_backend(doc);
         self.check_copy_interval_keys(doc);
-        self.check_default_engine_preview(doc);
-    }
-
-    /// Issue 524: `default_engine` may name an engine on its way only while `engine.preview` of the same file lists it, in any order of the
-    /// file; otherwise the refusal names the setting. Every other value is left to the start, as before.
-    fn check_default_engine_preview(&mut self, doc: &DeTable<'_>) {
-        let Some(word) = self.cfg.default_engine.clone() else {
-            return;
-        };
-        let preview = preview_engines(&self.cfg);
-        let Err(e @ crate::engines::ChoiceError::NotYet { .. }) =
-            crate::engines::choose_with(&word, &preview)
-        else {
-            return;
-        };
-        let at = doc
-            .iter()
-            .find(|(k, _)| matches!(name_of(k), "defaultEngine" | "default_engine"))
-            .map_or(0, |(k, _)| k.span().start);
-        let message = format!("`default_engine`: {}", crate::engines::refusal_words(&e));
-        self.error(Code::OutOfRange, at, Some("default_engine"), message);
     }
 
     /// `run.copy_every_seconds` and `run.copy_every_minutes` set the same interval, so a file that sets both is refused, at the line

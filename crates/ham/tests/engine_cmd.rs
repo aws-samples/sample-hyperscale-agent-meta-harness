@@ -637,7 +637,7 @@ async fn a_file_that_changed_between_load_and_rename_stops_the_write() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn another_engine_name_answers_no_schema_in_this_build() {
     let h = bare("eng-others");
-    for name in ["pi", "codex", "kiro"] {
+    for name in ["pi", "kiro"] {
         for verb in ["show", "check", "init"] {
             let o = ham(&h, &["engine", name, verb]).await;
             assert_eq!(code(&o), 2, "{name} {verb}: {}", both(&o));
@@ -648,6 +648,14 @@ async fn another_engine_name_answers_no_schema_in_this_build() {
             );
         }
     }
+    // Codex can be chosen and has no settings file: the answer says so and how to choose it.
+    let o = ham(&h, &["engine", "codex", "init"]).await;
+    assert_eq!(code(&o), 2, "{}", both(&o));
+    assert!(
+        err(&o).contains("Codex has no settings of its own in this release"),
+        "{}",
+        err(&o)
+    );
     assert!(!h.config.join("ham/engines").exists(), "a folder was made");
     // A word that is no engine at all.
     let o = ham(&h, &["engine", "nope", "show"]).await;

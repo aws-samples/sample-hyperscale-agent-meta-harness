@@ -207,8 +207,8 @@ pub const CONTENT_FILTER_STOP_READ_ON: &str = "2.2.6";
 /// (Bedrock's `content_filtered` and `guardrail_intervened`, Anthropic's own `refusal`) and for its error `provider.content-filter`. The
 /// first engine answers such a prompt with error -32603 and its own sentence, so its `refusal` stays the model's own stop: `None`. Codex is
 /// `None` too, read in codex-acp's source on [`CODEX_STOP_READ_ON`]: a prompt ends `end_turn` or `cancelled`, a failed turn is an
-/// error or an `end_turn` that carries the failure, and no path turns a provider's block into `refusal`. How a real Codex prompt that the
-/// filter blocked ends is not run yet.
+/// error or an `end_turn` that [`super::faults::turn_failed`] reads as one, and no path turns a provider's block into `refusal`. How a real
+/// Codex prompt that the filter blocked ends is not run yet.
 pub fn content_filter_stop(engine: &str) -> Option<&'static str> {
     match engine {
         super::opencode::ENGINE => Some("refusal"),

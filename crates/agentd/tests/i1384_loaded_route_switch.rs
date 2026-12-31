@@ -48,6 +48,8 @@ enum Step {
     Filter,
     /// The provider answers 503: a transient failure.
     Fail503,
+    /// The engine's session figure: this many input tokens since the session was opened in this process.
+    Figure(u64),
     /// The process dies: its output closes.
     Die,
     /// The engine says nothing for this many seconds, then reads its next line.
@@ -60,6 +62,8 @@ enum Step {
 struct Script {
     model: &'static str,
     prompts: Vec<Vec<Step>>,
+    /// The process answers `session/load` with an error.
+    refuses_load: bool,
 }
 
 type Received = Arc<Mutex<Vec<Value>>>;
@@ -97,6 +101,9 @@ fn spawn_engine(script: Script) -> (DuplexStream, DuplexStream, Received) {
                     reply(json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true}}))
                 }
                 "session/new" => reply(json!({"sessionId": sid, "configOptions": options(&model)})),
+                "session/load" if script.refuses_load => frame(
+                    &json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32602, "message": "unknown session"}}),
+                ),
                 "session/load" => {
                     sid = msg["params"]["sessionId"].as_str().unwrap().to_string();
                     reply(json!({"configOptions": options(&model)}))
@@ -110,6 +117,10 @@ fn spawn_engine(script: Script) -> (DuplexStream, DuplexStream, Received) {
                     for step in prompts.pop_front().unwrap_or_default() {
                         match step {
                             Step::Chunk(t) => s.push_str(&chunk_line(&sid, t)),
+                            Step::Figure(n) => s.push_str(&frame(
+                                &json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update":
+                                    {"sessionUpdate": "session_info_update", "_meta": {"harness": {"sessionUsage": {"inputTokens": n}}}}}}),
+                            )),
                             Step::EndTurn => s.push_str(&reply(json!({"stopReason": "end_turn"}))),
                             Step::Fail503 => s.push_str(&frame(
                                 &json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32603, "message": "Internal error: Service unavailable",
@@ -218,6 +229,8 @@ struct Ran {
     end: DriverEnd,
     events: Vec<(EventType, Value)>,
     procs: Vec<Received>,
+    /// The input tokens the recorder counted for each model.
+    sums: Vec<(String, u64)>,
 }
 
 impl Ran {
@@ -253,6 +266,8 @@ async fn run(first: Script, later: Vec<Script>) -> Ran {
     let (_cancel_tx, cancel_rx) = watch::channel(false);
     let (_tx, rx) = mpsc::channel::<Instruct>(16);
     let rec = EventRecorder::new("run1", "direct");
+    // The start of a session names the launch model (`session/engine.rs`), which this rig stands in for.
+    rec.note_model(OPUS);
     let activity = Activity::new();
     let mut client = AcpClient::new(r, w)
         .with_activity(activity.clone())
@@ -327,7 +342,16 @@ async fn run(first: Script, later: Vec<Script>) -> Ran {
         .collect();
     let mut procs = vec![received];
     procs.extend(spawned.lock().unwrap().iter().cloned());
-    Ran { end, events, procs }
+    let counted = rec.usage_by_model().into_iter();
+    let sums = counted
+        .map(|m| (m.model_id, m.usage.input_tokens))
+        .collect();
+    Ran {
+        end,
+        events,
+        procs,
+        sums,
+    }
 }
 
 /// The summary inputs of the end, with the members the driver's end carries (switches, final model, pinned) and fixed values elsewhere.
@@ -397,6 +421,7 @@ fn inputs(end: &DriverEnd) -> SummaryInputs {
 /// The first process dies on the chosen model with no switch recorded.
 fn dies_on_the_chosen_model() -> Script {
     Script {
+        refuses_load: false,
         model: OPUS,
         prompts: vec![vec![Step::Chunk("Working."), Step::Die]],
     }
@@ -405,6 +430,7 @@ fn dies_on_the_chosen_model() -> Script {
 /// A restarted process that loads the session on `model` and ends its first prompt.
 fn loads_on(model: &'static str) -> Script {
     Script {
+        refuses_load: false,
         model,
         prompts: vec![vec![Step::Chunk("Done after the restart."), Step::EndTurn]],
     }
@@ -500,6 +526,7 @@ async fn i1384_a_load_on_the_chosen_model_records_no_switch() {
 #[tokio::test(start_paused = true)]
 async fn i1384_a_load_on_the_route_the_record_names_records_no_second_switch() {
     let first = Script {
+        refuses_load: false,
         model: OPUS,
         prompts: vec![
             vec![Step::Filter],
@@ -523,6 +550,7 @@ async fn i1384_a_load_on_the_route_the_record_names_records_no_second_switch() {
 #[tokio::test(start_paused = true)]
 async fn i1384_a_load_back_on_the_launch_model_after_a_switch_is_one_more_switch() {
     let first = Script {
+        refuses_load: false,
         model: OPUS,
         prompts: vec![
             vec![Step::Fail503],
@@ -577,6 +605,7 @@ async fn i1384_a_load_back_on_the_launch_model_after_a_switch_is_one_more_switch
 async fn i1384_a_load_after_the_second_silence_is_one_switch_and_says_the_silence() {
     let silent = || vec![Step::Chunk("thinking"), Step::Sleep(1_350)];
     let first = Script {
+        refuses_load: false,
         model: OPUS,
         prompts: vec![silent(), silent()],
     };
@@ -610,4 +639,32 @@ async fn i1384_a_load_after_the_second_silence_is_one_switch_and_says_the_silenc
         notes[0]["detail"],
         "Cline sent no output, so the harness started it again; it loaded its saved conversation and goes on with the task."
     );
+}
+
+/// Issue 894: the content filter moved the session from Opus 5.5 to Sonnet 5.5, then the engine died. Each request counts at the model it ran
+/// on: the loaded session goes on on Sonnet, the route the record names, and a fresh session in its place starts on Opus, the launch model.
+#[tokio::test(start_paused = true)]
+async fn i894_the_requests_after_a_restart_count_at_the_model_of_the_session() {
+    for (refuses_load, model, want) in [
+        (false, SONNET, [(OPUS, 10), (SONNET, 25)]),
+        (true, OPUS, [(OPUS, 15), (SONNET, 20)]),
+    ] {
+        let first = Script {
+            refuses_load: false,
+            model: OPUS,
+            prompts: vec![
+                vec![Step::Figure(10), Step::Filter],
+                vec![Step::Figure(30), Step::Die],
+            ],
+        };
+        let second = Script {
+            refuses_load,
+            model,
+            prompts: vec![vec![Step::Figure(5), Step::Chunk("Done."), Step::EndTurn]],
+        };
+        let ran = run(first, vec![second]).await;
+        let fresh = ran.methods(1).contains(&"session/new".to_string());
+        assert_eq!(fresh, refuses_load, "{:?}", ran.methods(1));
+        assert_eq!(ran.sums, want.map(|(m, n)| (m.to_string(), n)));
+    }
 }

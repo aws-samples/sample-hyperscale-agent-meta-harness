@@ -5,7 +5,7 @@
 //! a run ends with status `completed` and the goal is still active the engine queues its own follow-up run after `gap_ms`, with no
 //! `session/prompt` request. Each follow-up run is the next entry of `rounds`; the observer writes a start and an end line per run into the
 //! rounds log. The completion tool is accepted only after a verification round, as the plugin does (`completed:false` before). `session/cancel`
-//! is ignored. A client prompt that arrives while a round runs or is queued is answered at once and queued behind it; one that arrives when
+//! is ignored. An option set during a round is confirmed at once. A client prompt that arrives while a round runs or is queued is answered at once and queued behind it; one that arrives when
 //! the loop is dead runs as a normal prompt; like the plugin, its run first claims a pending goal when the session has no active one (the
 //! pinned plugin's `beforeRun` calls `claimPendingGoal(setupSessionId)` at the start of every run, and that claims `pendingGoal` whenever
 //! `activeGoals` holds no open goal of the session: plugins/goal/index.ts at the commit of `engine/sources/goal-plugin.toml`).
@@ -26,6 +26,9 @@
 //! `cacheReadTokens`, `cacheWriteTokens`), and a prompt the run answers carries them as the fork's ACP `usage` (`inputTokens` without the cache
 //! tokens, `cachedReadTokens`, `cachedWriteTokens`); a run that fails is answered with the error and no usage, as the engine does. A run without
 //! `usage` writes the end line and the answer it always wrote.
+//!
+//! With the script member `"session_usage": true` each run that names its tokens also sends them as the engine's session figure when it ends
+//! (`update._meta.harness.sessionUsage`, the session's running total, fork patch 0020), a round of the loop too.
 //!
 //! A `tools` entry with `"open": true` is a call the engine announces and does not answer while the round is open.
 //! When the round ends it is answered: `completed` with a result, or, when `session/cancel` ended the round, with
@@ -147,6 +150,8 @@ pub struct GoalScript {
     pub first: Option<RoundScript>,
     /// How many client prompts after a cancelled run are dropped at once (`end_turn`, usage all zero): the session still unwinding.
     pub swallow_after_cancel: u32,
+    /// Each run that names its tokens sends the session figure when it ends.
+    pub session_usage: bool,
 }
 
 fn round_of(v: &Value) -> RoundScript {
@@ -285,6 +290,7 @@ impl GoalScript {
             ),
             rounds,
             first: v.get("first").map(round_of),
+            session_usage: v.get("session_usage") == Some(&json!(true)),
             swallow_after_cancel: v
                 .get("swallow_after_cancel")
                 .and_then(Value::as_u64)
@@ -342,6 +348,8 @@ pub struct GoalSim {
     /// Issue 1410: the id of the run whose start line was written last, and the marks of its input; its end line names both.
     run: String,
     run_marks: Vec<String>,
+    /// What the runs of the session spent so far, for `session_usage`.
+    spent: RunTokens,
 }
 
 impl GoalSim {
@@ -359,6 +367,7 @@ impl GoalSim {
             honor_cancel: false,
             cancelled: false,
             swallow_left: 0,
+            spent: RunTokens::default(),
             open_calls: Vec::new(),
             starts: 0,
             ends: 0,
@@ -647,6 +656,12 @@ impl GoalSim {
                         continue;
                     };
                     match v["method"].as_str() {
+                        // Like the engine: the switch is confirmed at once and holds from the next run on.
+                        Some("session/set_config_option") => {
+                            io.log("option set during a round");
+                            let value = &v["params"]["value"];
+                            io.emit(json!({"jsonrpc": "2.0", "id": v["id"], "result": {"configOptions": [{"id": "model", "category": "model", "currentValue": value, "options": []}]}}));
+                        }
                         Some("session/prompt") => {
                             io.log("prompt queued during a round");
                             io.emit(json!({"jsonrpc": "2.0", "id": v["id"], "result": {"stopReason": "end_turn"}}));
@@ -811,6 +826,14 @@ impl GoalSim {
         } else {
             calls + 1
         };
+        if let Some(u) = r.usage.filter(|_| self.script.session_usage) {
+            self.spent.input += u.input;
+            self.spent.output += u.output;
+            self.spent.cache_read += u.cache_read;
+            self.spent.cache_write += u.cache_write;
+            let figure = json!({"sessionUpdate": "session_info_update", "_meta": {"harness": {"sessionUsage": self.spent.acp()}}});
+            io.emit(self.update(sid, figure));
+        }
         self.end_line(&status, iterations, &r.text, r.error.as_deref(), r.usage);
         io.log(&format!("round {} ends {}", self.ends, status));
         self.after_run(sid, &status, io);

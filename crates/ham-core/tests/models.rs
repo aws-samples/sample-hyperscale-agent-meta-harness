@@ -360,7 +360,6 @@ fn the_text_listing_marks_the_default_and_the_model_the_next_run_uses() {
         &list,
         Some((SONNET, ModelSource::Env)),
         harness_protocol::common::Engine::DEFAULT,
-        &[],
     );
     let line = |id: &str| {
         text.lines()
@@ -393,7 +392,6 @@ fn the_text_listing_marks_the_default_and_the_model_the_next_run_uses() {
         &list,
         Some((OPUS, ModelSource::BuiltIn)),
         harness_protocol::common::Engine::DEFAULT,
-        &[],
     );
     let opus_line = plain.lines().find(|l| l.contains(OPUS)).unwrap();
     assert!(
@@ -405,7 +403,6 @@ fn the_text_listing_marks_the_default_and_the_model_the_next_run_uses() {
         &custom().list(),
         None,
         harness_protocol::common::Engine::DEFAULT,
-        &[],
     );
     let three = pending.lines().find(|l| l.contains("a.three")).unwrap();
     assert!(
@@ -443,7 +440,7 @@ fn glm_5_3_carries_its_note_and_the_listing_prints_it_under_the_table() {
         "the note does not change what can be picked"
     );
 
-    let text = render_models_with(&list, None, harness_protocol::common::Engine::DEFAULT, &[]);
+    let text = render_models_with(&list, None, harness_protocol::common::Engine::DEFAULT);
     let note_line = text
         .lines()
         .find(|l| l.contains(note))
@@ -462,7 +459,6 @@ fn glm_5_3_carries_its_note_and_the_listing_prints_it_under_the_table() {
         &custom().list(),
         None,
         harness_protocol::common::Engine::DEFAULT,
-        &[],
     );
     assert!(!plain.contains("Notes"), "{plain}");
     let v = serde_json::to_value(custom().list()).unwrap();

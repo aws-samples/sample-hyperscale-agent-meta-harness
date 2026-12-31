@@ -512,17 +512,7 @@ where
             }
         }
     };
-    // The repo-gateway looks for container use in the staged repository only when the run could end up on the Instances machine. The list is
-    // the user's, else the word `default`, which the gateway expands to the built-in list.
-    let container_signals: Option<Vec<String>> =
-        crate::compute::needs_container_check(request.compute.as_ref(), deps.cfg.compute.policy)
-            .then(|| {
-                request
-                    .compute
-                    .as_ref()
-                    .and_then(|c| c.container_signals.clone())
-                    .unwrap_or_else(|| vec![ham_core::container_signals::DEFAULT_WORD.to_string()])
-            });
+    let container_signals = crate::compute::signals_asked(&request, deps.cfg.compute.policy);
     // Issue 1479: the branches leave the run machine's state, whose input and output hold 256 KiB. The list is written as one object of the
     // run's input, in the request's order (a put replaces it, so a prepare run again writes the same bytes), and the payload names its
     // count and digest. A put that fails fails prepare: no payload with a count goes out without its object.

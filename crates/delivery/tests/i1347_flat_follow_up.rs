@@ -78,6 +78,7 @@ fn request(run: &str, head: &str, follow_up: Option<FollowUp>) -> PushPrRequest 
         aim_base: None,
         workflow_files: false,
         workflow_base: None,
+        risk_base: None,
     }
 }
 

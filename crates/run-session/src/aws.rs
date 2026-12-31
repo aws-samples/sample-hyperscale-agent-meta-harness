@@ -980,7 +980,8 @@ impl Store for DynamoStore {
             .table_name(&self.table)
             .key("PK", s(keys::run_pk(run_id)))
             .key("SK", s(keys::META))
-            .update_expression("SET runtimeVersion = :v, runtimeEndpoint = :e")
+            // Issue 637: the image protocol recorded beside the old pin is another image's.
+            .update_expression("SET runtimeVersion = :v, runtimeEndpoint = :e REMOVE imageProtocol")
             .condition_expression("runtimeEndpoint = :from")
             .expression_attribute_values(":v", s(&pin.version))
             .expression_attribute_values(":e", s(&pin.endpoint))
@@ -1401,19 +1402,19 @@ impl Store for DynamoStore {
         .await
     }
 
-    async fn put_run_base_sha(&self, run: &RunItem, base_sha: &str) -> Res<()> {
-        // Issue 1161: the commit the run started from, set once; the key fields only where the item is new, as the other writers of the item.
+    async fn put_run_fact(&self, run: &RunItem, attribute: &str, value: &str) -> Res<()> {
+        // Issues 1161 and 637: set once; the key fields only where the item is new, as the other writers of the item.
         self.client
             .update_item()
             .table_name(&self.table)
             .key("PK", s(owner_pk(&run.owner_principal_arn)))
             .key("SK", s(search_sk(&run.created_at, &run.run_id)))
-            .update_expression(
-                "SET runId = if_not_exists(runId, :r), createdAt = if_not_exists(createdAt, :c), baseSha = if_not_exists(baseSha, :b)",
-            )
+            .update_expression(format!(
+                "SET runId = if_not_exists(runId, :r), createdAt = if_not_exists(createdAt, :c), {attribute} = if_not_exists({attribute}, :b)"
+            ))
             .expression_attribute_values(":r", s(&run.run_id))
             .expression_attribute_values(":c", s(&run.created_at))
-            .expression_attribute_values(":b", s(base_sha))
+            .expression_attribute_values(":b", s(value))
             .send()
             .await
             .map(|_| ())

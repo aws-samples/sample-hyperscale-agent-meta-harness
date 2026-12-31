@@ -1088,8 +1088,8 @@ pub trait Execution: Send + Sync {
         async { Ok(DeployedAs::default()) }
     }
     /// Whether the stage has an Instances worker runtime: its runtime ARN is published as the SSM parameter
-    /// `<deployment prefix>/worker-python-instances-runtime-arn`. Asked only for a request that names `instances`, so a stage whose role cannot
-    /// read the parameter yet still starts every other run. Defaults to no. `Ok(false)` is a stage without the parameter; `Err(Unavailable)` is a read
+    /// `<deployment prefix>/worker-python-instances-runtime-arn`. Asked for a request that names `instances`, and by the check of a start
+    /// whose machine is `auto`; a start of another word never asks, so a stage whose role cannot read the parameter yet still starts every other run. Defaults to no. `Ok(false)` is a stage without the parameter; `Err(Unavailable)` is a read
     /// that may pass on a retry (a throttle, a service fault, no answer); `Err(NotSetUp)` is a read the stage's own setup refuses (a missing grant).
     /// Issue 1329, part c: in the Lambda the `instances` member of `HAMH_STAGE_DEPLOYED` answers it with no call while the deploy wrote it.
     fn instances_available(&self) -> impl Future<Output = Result<bool, StoreError>> + Send {
@@ -1470,6 +1470,7 @@ pub async fn handle_logged<S: Store, B: Blobs, E: Execution>(
             crate::transcript::get_transcript(&req, id, &caller, deps).await
         }
         (["v1", "runs", id, "head"], "GET") => crate::head::get_head(id, &caller, deps).await,
+        (["v1", "runs", id, "test-report"], "GET") => crate::head::report(id, &caller, deps).await,
         (["v1", "runs", id, "retry"], "POST") => crate::retry::retry(&req, id, &caller, deps).await,
         (["v1", "runs", id, "resume"], "POST") => {
             crate::resume::resume(&req, id, &caller, deps).await
@@ -1542,7 +1543,7 @@ pub async fn handle_logged<S: Store, B: Blobs, E: Execution>(
                 "runs",
                 _,
                 "events" | "artifacts" | "cancel" | "input" | "transcript" | "head" | "retry"
-                | "resume",
+                | "resume" | "test-report",
             ]
             | ["v1", "runs", _, "artifacts", _, "download-url"]
             | ["v1", "runs", _, "snapshot", "download-url"]
@@ -1558,8 +1559,7 @@ pub async fn handle_logged<S: Store, B: Blobs, E: Execution>(
             ]
             | ["v1", "tags", "edit" | "synonyms"]
             | ["v1", "prompt-help"]
-            | ["v1", "admin", "repos"]
-            | ["v1", "admin", "runs"]
+            | ["v1", "admin", "repos" | "runs"]
             | ["v1", "admin", "runs", _],
             _,
         ) => not_allowed(method),
@@ -2002,9 +2002,7 @@ async fn run_detail<S: Store, B: Blobs, E: Execution>(
         budget,
         tokens_used,
         // Review of issue 21: the least the run can cost. A `long-context` line holds the most; the client shows both ends.
-        cost_usd: cost.as_ref().map_or(0.0, |c| {
-            crate::cost::total_low_usd(c, crate::cost::pinned())
-        }),
+        cost_usd: cost.as_ref().map_or(0.0, crate::cost::total_low_usd),
         links: RunLinks::default(),
         cost: cost.map(Box::new),
         // Issue 763: filled below, once the prompt is settled.

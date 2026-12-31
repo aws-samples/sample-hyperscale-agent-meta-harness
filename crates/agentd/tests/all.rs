@@ -901,6 +901,8 @@ mod i864_restart_prompt;
 
 mod i879_head_moved_back;
 
+mod i894_usage_by_model;
+
 mod i905_check_rule;
 
 mod i905_cut_write;
@@ -1190,3 +1192,5 @@ mod i1527_report_after;
 mod i1525_nested_runs;
 
 mod i1543_result_files;
+
+mod i1531_codex_system_error;

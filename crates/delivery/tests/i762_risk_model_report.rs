@@ -13,6 +13,7 @@ use crate::common;
 use common::*;
 use delivery::error::DeliveryError;
 use delivery::files::sha256_hex;
+use delivery::gateway::{Gateway, PushPrRequest};
 use delivery::git::Git;
 use delivery::packager::{PackageRequest, Packager};
 use delivery::validator::{
@@ -599,4 +600,127 @@ async fn i762_a_score_without_evidence_is_uncertain_in_the_packager_too() {
     let d = dim(&v, "spec-ambiguity");
     assert_eq!(d["uncertain"], true, "no evidence, no supported score: {d}");
     assert!(n(&d["score"]) >= n(&d["floor"]).max(1), "{d}");
+}
+
+const GIVEN: &str = "Cline reported done\nRun x.";
+
+impl World {
+    /// The description of the pull request `push-pr` opens for this head, with the evidence objects the packager reads and `extra` members.
+    async fn pull_request(&self, extra: Value) -> String {
+        let (gw, r) = self.gateway(extra);
+        gw.push_pr(&r).await.unwrap();
+        let prs = gw.codecommit.prs.lock().unwrap();
+        prs[0].0.description.clone()
+    }
+    fn gateway(
+        &self,
+        extra: Value,
+    ) -> (
+        Gateway<FakeCodeCommit, FakeAllowlist, MemBlobs, LocalRemotes>,
+        PushPrRequest,
+    ) {
+        let remotes = self.root.join("remotes");
+        if !remotes.exists() {
+            std::fs::create_dir_all(&remotes).unwrap();
+            let bare = publish(&self.work, &remotes, FIXTURE);
+            git(&bare, &["update-ref", "refs/heads/main", &self.base]);
+        }
+        let gw = Gateway {
+            codecommit: FakeCodeCommit::new(&remotes),
+            allowlist: FakeAllowlist::with(&[&format!("cc:{FIXTURE}")]),
+            blobs: MemBlobs::default(),
+            remotes: LocalRemotes::new(&remotes),
+            git: Git::new("git", self.root.join("home")),
+            stage: "live".into(),
+            owner: "team-a".into(),
+            bucket: BUCKET.into(),
+            work_root: self.root.join("scratch-g"),
+            gitleaks_bin: common_gitleaks_bin(),
+            clock: || 1_796_842_800,
+            repo_names: Default::default(),
+            throttle: Default::default(),
+        };
+        for key in self.p.blobs.keys() {
+            gw.blobs.insert(&key, self.p.blobs.get(&key).unwrap());
+        }
+        // The role may not list the bucket, so S3 refuses a key that is not there.
+        for name in ["risk-model.json", "test-report.json"] {
+            let key = format!("runs/{RUN}/evidence/{name}");
+            if self.p.blobs.get(&key).is_none() {
+                gw.blobs.deny(&key);
+            }
+        }
+        let mut v = json!({"runId": RUN, "target": format!("cc:{FIXTURE}"), "headSha": self.head, "title": "Add pct", "description": GIVEN});
+        for (k, x) in extra.as_object().unwrap() {
+            v[k] = x.clone();
+        }
+        (gw, serde_json::from_value(v).unwrap())
+    }
+    /// Stores the clean-checkout test report `v`, with the members every report has.
+    fn test_report(&self, mut v: Value) {
+        v["schemaVersion"] = json!(1);
+        v["runId"] = json!(RUN);
+        v["headSha"] = json!(self.head);
+        v["durationMs"] = json!(9);
+        let key = harness_protocol::direct::s3::evidence_test_report_key(RUN);
+        self.p.blobs.insert(&key, serde_json::to_vec(&v).unwrap());
+    }
+}
+
+#[tokio::test]
+async fn i762_the_pull_request_says_the_disposition_and_the_total_of_the_zips_report() {
+    let w = world(PLAIN_POLICY, PCT);
+    let mut seen = Vec::new();
+    // The fixed rules alone; then the model's scores; then a command that failed in the clean checkout; then a report that is not there yet.
+    for step in 0..4 {
+        match step {
+            1 => w.model_record(&w.record(&JUDGED.map(|d| (d, Some(2))))),
+            2 => w.test_report(json!({"status": "ran", "steps": [{
+                "role": "test", "source": "test_command_file", "command": "pytest", "exitCode": 1, "timedOut": false,
+                "durationMs": 9, "outputTail": "", "outputTruncated": false}]})),
+            3 => w.test_report(json!({"status": "not_run", "steps": [],
+                "reason": harness_protocol::direct::report_not_ready_reason(RUN)})),
+            _ => {}
+        }
+        let (risk, _, _) = w.package().await;
+        let line = format!(
+            "Risk report (advisory): {}, total {}. `RISK.md` in the zip holds the rest.",
+            risk["disposition"].as_str().unwrap(),
+            risk["total"]
+        );
+        let said = w.pull_request(json!({"riskBase": w.base})).await;
+        assert_eq!(said, format!("{GIVEN}\n\n{line}"), "step {step}");
+        assert_eq!(banned_claim_word(&line), None);
+        seen.push(n(&risk["total"]));
+    }
+    // TRIGGER PRESENT: the model's scores and the failed command each raise the total.
+    assert!(seen[0] < seen[1] && seen[1] < seen[2], "{seen:?}");
+}
+
+/// Pins what stays: no report, no line, and nothing else changes in the description.
+#[tokio::test]
+async fn i762_a_pull_request_without_a_report_has_no_line() {
+    // The base commit's policy switches the report off.
+    let w = world("report = \"off\"\n", PCT);
+    assert_eq!(w.pull_request(json!({"riskBase": w.base})).await, GIVEN);
+    let w = world(PLAIN_POLICY, PCT);
+    // The plan of an earlier release names no base; a base the bundle does not hold gives no disposition.
+    assert_eq!(w.pull_request(json!({})).await, GIVEN);
+    let absent = json!({"riskBase": "9".repeat(40)});
+    assert_eq!(w.pull_request(absent).await, GIVEN);
+    // A description with no room for the line is delivered as it is.
+    let full = "d".repeat(10_240);
+    let long = json!({"riskBase": w.base, "description": full});
+    assert_eq!(w.pull_request(long).await, full);
+}
+
+/// CodeCommit refuses a retried request whose description differs, so a read that can pass on a retry ends the call before the push.
+#[tokio::test]
+async fn i762_a_read_that_can_pass_on_a_retry_opens_no_pull_request_without_the_line() {
+    let w = world(PLAIN_POLICY, PCT);
+    let (gw, r) = w.gateway(json!({"riskBase": w.base}));
+    *gw.blobs.faulty.lock().unwrap() = Some(format!("runs/{RUN}/evidence/risk-model.json"));
+    let e = gw.push_pr(&r).await.unwrap_err();
+    assert!(matches!(e, DeliveryError::Unavailable(_)), "{e}");
+    assert!(gw.codecommit.prs.lock().unwrap().is_empty());
 }

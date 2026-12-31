@@ -544,6 +544,7 @@ async fn i1223_push_pr_and_the_packager_each_download_the_verified_bundle_once()
             aim_base: None,
             workflow_files: false,
             workflow_base: None,
+            risk_base: None,
         })
         .await
         .unwrap();
@@ -563,7 +564,19 @@ async fn i1223_push_pr_and_the_packager_each_download_the_verified_bundle_once()
     ))
     .await
     .unwrap();
-    assert!(zip_entries(&p, &flat).contains_key("repo.bundle"));
+    let zip = zip_entries(&p, &flat);
+    assert!(zip.contains_key("repo.bundle"));
+    // Issue 762: the description quotes the report of the zip, made from the export's parent.
+    let risk: serde_json::Value = serde_json::from_slice(&zip["evidence/risk.json"]).unwrap();
+    assert_eq!(risk["base"]["sha"], w.base.as_str(), "{risk}");
+    assert_eq!(
+        gw.codecommit.prs.lock().unwrap()[0].0.description,
+        format!(
+            "d\n\nRisk report (advisory): {}, total {}. `RISK.md` in the zip holds the rest.",
+            risk["disposition"].as_str().unwrap(),
+            risk["total"]
+        )
+    );
     assert_eq!(
         reads_of_the_bundle(&p.blobs),
         1,

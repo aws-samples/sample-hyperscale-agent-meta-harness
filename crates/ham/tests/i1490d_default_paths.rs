@@ -867,3 +867,24 @@ async fn i1490d_config_get_and_the_offline_list_follow_the_agreement() {
     }
     assert!(fake.mem.seen().is_empty(), "no stage is asked");
 }
+
+/// Issue 524: one model has a Converse id on Cline and a Mantle id on Codex. A follow-up on the other of the two keeps the model, with no word that it is
+/// not listed.
+#[test]
+fn i524_a_follow_up_between_cline_and_codex_keeps_a_model_both_list() {
+    let mantle = "aws-mantle/openai.gpt-6.2-astra";
+    let converse = "us.openai.gpt-6.2-astra";
+    for (id, engine) in [(converse, "codex"), (mantle, "cline")] {
+        assert_eq!(
+            ham::cli::kept_model("R1", Some(id.into()), Some(engine)),
+            (Some(id.to_string()), None),
+            "{engine}"
+        );
+    }
+    let codex = harness_protocol::common::Engine::new("codex").unwrap();
+    let kept = ham_core::models::resolve_continued(codex, converse).unwrap();
+    assert_eq!(kept.model.id, mantle);
+    let (kept, line) = ham::cli::kept_model("R1", Some(GLM.into()), Some("codex"));
+    assert_eq!(kept, None);
+    assert!(line.unwrap().contains("which Codex does not list"));
+}

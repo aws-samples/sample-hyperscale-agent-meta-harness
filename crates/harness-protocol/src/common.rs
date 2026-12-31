@@ -218,6 +218,70 @@ pub struct Usage {
     pub cache_write_input_tokens: u64,
 }
 
+impl Usage {
+    fn each(self, o: Self, f: fn(u64, u64) -> u64) -> Self {
+        Usage {
+            input_tokens: f(self.input_tokens, o.input_tokens),
+            output_tokens: f(self.output_tokens, o.output_tokens),
+            cache_read_input_tokens: f(self.cache_read_input_tokens, o.cache_read_input_tokens),
+            cache_write_input_tokens: f(self.cache_write_input_tokens, o.cache_write_input_tokens),
+        }
+    }
+
+    /// The sum of both; a count that would overflow stops at the largest value.
+    pub fn plus(self, o: Self) -> Self {
+        self.each(o, u64::saturating_add)
+    }
+
+    /// What `self` holds beyond `o`, each count by itself and never below zero.
+    pub fn less(self, o: Self) -> Self {
+        self.each(o, u64::saturating_sub)
+    }
+
+    /// The larger of both in each count.
+    pub fn most(self, o: Self) -> Self {
+        self.each(o, u64::max)
+    }
+
+    /// The size of the prompt: uncached input, cache reads and cache writes.
+    pub fn prompt_tokens(self) -> u64 {
+        self.input_tokens
+            .saturating_add(self.cache_read_input_tokens)
+            .saturating_add(self.cache_write_input_tokens)
+    }
+
+    /// The four counts together.
+    pub fn total(self) -> u64 {
+        self.prompt_tokens().saturating_add(self.output_tokens)
+    }
+}
+
+/// The prompt tokens above which a request is a long one ([`CallSize`]): the threshold of every long-context price of the price table.
+pub const LONG_CONTEXT_TOKENS: u64 = 272_000;
+
+/// The size of the requests a [`ModelUsage`] adds up.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum CallSize {
+    /// Each request had at most [`LONG_CONTEXT_TOKENS`] prompt tokens.
+    Short,
+    /// Each request had more.
+    Long,
+    /// Totals above the threshold whose requests the engine did not tell apart: each may have been short or long.
+    Unsplit,
+}
+
+/// Protocol 1.95.0: the tokens of the requests of one model and one size in a turn, added up.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelUsage {
+    pub model_id: String,
+    pub size: CallSize,
+    pub usage: Usage,
+}
+
 const CROCKFORD: &[u8] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
 /// True for a canonical ULID: 26 Crockford base32 characters, first character at most `7`.

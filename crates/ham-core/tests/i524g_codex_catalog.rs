@@ -131,7 +131,7 @@ fn i524g_no_failover_of_a_cline_or_opencode_run_names_a_codex_row() {
 #[test]
 fn i524g_the_model_table_names_the_codex_rows_by_the_engines_display_name() {
     let list = catalog_with_codex().list();
-    let text = render_models_with(&list, None, harness_protocol::common::Engine::DEFAULT, &[]);
+    let text = render_models_with(&list, None, harness_protocol::common::Engine::DEFAULT);
     let lines: Vec<&str> = text.lines().skip(1).take_while(|l| !l.is_empty()).collect();
     let mut seen = 0;
     for (line, row) in lines.iter().zip(&list.models) {

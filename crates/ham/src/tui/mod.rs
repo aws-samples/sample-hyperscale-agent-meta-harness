@@ -48,6 +48,7 @@ pub use app::{
 pub use app::{HELP_FAILED_LINE, HELP_OLD_STAGE_LINE, HeldStart, HelpAnswer, HelpAsk};
 
 use crate::api::Api;
+use crate::api_multi::within_deadline;
 use crate::http::ControlPlane;
 use crate::pull::{download, select};
 use crossterm::event::Event;
@@ -161,18 +162,7 @@ pub async fn perform_with_env<P: ControlPlane>(
         ),
         // Issue 1271: the models of the backend the New run form picks, within the deadline of a read the person asked for.
         Effect::ReadStageModels { backend } => {
-            let result = match tokio::time::timeout(
-                crate::api_multi::MANUAL_DEADLINE,
-                api.on(&backend).direct_models(),
-            )
-            .await
-            {
-                Ok(r) => r.map_err(|e| e.to_string()),
-                Err(_) => Err(format!(
-                    "no answer in {} s",
-                    crate::api_multi::MANUAL_DEADLINE.as_secs()
-                )),
-            };
+            let result = within_deadline(api.on(&backend).direct_models()).await;
             Msg::StageModels { backend, result }
         }
         // Issue 518: the stage's defaults for a start line typed with `--model latest` while the model is set, within the same deadline.
@@ -180,31 +170,11 @@ pub async fn perform_with_env<P: ControlPlane>(
             let on = backend
                 .as_deref()
                 .map_or_else(|| api.clone(), |b| api.on(b));
-            let result =
-                match tokio::time::timeout(crate::api_multi::MANUAL_DEADLINE, on.direct_models())
-                    .await
-                {
-                    Ok(r) => r.map_err(|e| e.to_string()),
-                    Err(_) => Err(format!(
-                        "no answer in {} s",
-                        crate::api_multi::MANUAL_DEADLINE.as_secs()
-                    )),
-                };
+            let result = within_deadline(on.direct_models()).await;
             Msg::LatestModels { id, result }
         }
-        // Issue 1283: the limits, within the deadline of a read the app makes by itself. The app shows the throttled runs alone, so it asks for
-        // them alone and the stage reads no account quota for it (review of issue 1283).
-        Effect::ReadLimits => Msg::Limits(
-            match tokio::time::timeout(crate::api_multi::MANUAL_DEADLINE, api.throttled_limits())
-                .await
-            {
-                Ok(r) => r.map_err(|e| e.to_string()),
-                Err(_) => Err(format!(
-                    "no answer in {} s",
-                    crate::api_multi::MANUAL_DEADLINE.as_secs()
-                )),
-            },
-        ),
+        // Issue 1283: the limits. The app shows the throttled runs and whether the stage updates, so it asks for no account quota.
+        Effect::ReadLimits => Msg::Limits(within_deadline(api.throttled_limits()).await),
         Effect::RefreshRuns(how) => {
             Msg::RunsIndexed(api.read_runs_indexed(how).await.map_err(|e| e.to_string()))
         }
@@ -312,6 +282,10 @@ pub async fn perform_with_env<P: ControlPlane>(
                 .map(Box::new)
                 .map_err(|e| e.to_string()),
         ),
+        Effect::ReadTests { run_id } => Msg::Tests {
+            words: crate::report::tests_of_blocked(api, &run_id).await,
+            run_id,
+        },
         // The name of a run is a label: a read that fails is no event, the schedule asks again (`run_name.rs`).
         Effect::ReadRunName { run_id } => {
             let name = api.run_name_of(&run_id).await.ok().flatten();

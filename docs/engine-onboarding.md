@@ -1,7 +1,7 @@
 # Adding an engine
 
-An engine is a coding-agent program that the harness starts for a run. Cline and OpenCode run today. Codex has a profile and is not selectable
-yet. This page lists the steps a new engine takes. Each step names the file it changes and the test that holds it, with Cline, OpenCode and Codex
+An engine is a coding-agent program that the harness starts for a run. Cline, OpenCode and Codex run today.
+This page lists the steps a new engine takes. Each step names the file it changes and the test that holds it, with Cline, OpenCode and Codex
 worked through as examples.
 
 The harness builds each protection and each tool once, for every engine. A new engine adds a profile and a template, and adds Rust code only
@@ -92,8 +92,7 @@ and the DOX starter in `crates/agentd/tests/i524h_codex_skills_dox.rs`. `PARITY_
 - Cline: every row is asserted except the command time limit by effect (the fork's own code) and three tools no engine has.
 - OpenCode: every row is asserted except the same three tools; the DOX starter reaches it as the second entry of `instructions` in its inline
   configuration.
-- Codex: every row is asserted except the command time limit (Codex 0.172.0 has no place for one), the delivery's list of engine
-  configuration, AWS data review and the same three tools.
+- Codex: every row is asserted except the command time limit (Codex 0.172.0 has no place for one), AWS data review and the same three tools.
 
 ## 8. Catalog rows
 
@@ -102,7 +101,7 @@ client lists the engine as not available until its row in `crates/ham-core/src/e
 
 - Cline: a row with no `engine` member is a Cline row.
 - OpenCode: its rows name `"engine": "opencode"`.
-- Codex: no row yet. The rows come with their smoke records, and the client keeps Codex as not available (`crates/ham-core/src/engines.rs`).
+- Codex: its rows name `"engine": "codex"` and the Mantle route `aws-mantle/<base id>`.
 
 ## 9. Display name
 

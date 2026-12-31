@@ -25,7 +25,7 @@ use ham_core::chat::{Block, BlockKind, ChatInputs, ChatModel, FinalMessage};
 use ham_core::command::PullArtifact;
 use ham_core::exit::exit_code;
 use ham_core::poll::PollPlan;
-use ham_core::render::{final_card, status_line, wait_text};
+use ham_core::render::{FinalCard, final_card, status_line, wait_text};
 use ham_core::state::{RunState, RunView};
 use harness_protocol::api::v1::RunDetail;
 use harness_protocol::goal::{GoalPhase, GoalStatus};
@@ -413,6 +413,17 @@ async fn insert_final_message<P: ControlPlane, E: Write>(
         Err(e) => {
             let _ = writeln!(err, "ham: reading the final message: {e}");
         }
+    }
+}
+
+/// Issue 864: `c` with the `Tests` line of a blocked run; every other card as it was.
+async fn with_blocked_tests<P: ControlPlane>(api: &Api<P>, v: &RunView, c: FinalCard) -> FinalCard {
+    if v.status != Some(GoalStatus::Blocked) || c.tests.is_some() {
+        return c;
+    }
+    FinalCard {
+        tests: crate::report::tests_of_blocked(api, &v.run_id).await,
+        ..c
     }
 }
 
@@ -1717,8 +1728,7 @@ async fn watch_inner<P: ControlPlane, O: Write, E: Write>(
                 .and_then(|d| d.summary.status_reason.as_deref()),
         )
         .with_uploads(detail.as_ref().map_or(uploads, |d| d.summary.uploads));
-    // The `Tests` line of the clean-checkout test report in the zip that was just downloaded, and under it the last lines of each
-    // failed step (issue 1475).
+    // The `Tests` line of the zip's test report and the last lines of each failed step (issue 1475).
     let mut c = crate::report::with_tests(
         card(detail.as_ref(), pulled.as_ref()),
         pulled.as_ref(),
@@ -1766,6 +1776,7 @@ async fn watch_inner<P: ControlPlane, O: Write, E: Write>(
         }
         writeln!(out, "{last}").map_err(out_err)?;
     } else if card_due(&view) {
+        let c = with_blocked_tests(api, &view, c).await;
         writeln!(out, "{}", final_card(&view, &c)).map_err(out_err)?;
         // Issue 763: the card names the newest decision on the run's risk report, when the run has one.
         if let Some(newest) = detail

@@ -5,16 +5,14 @@
 //! [`crate::sanitize::sanitize_line`]: no key reaches the terminal with a control character.
 //!
 //! The review of issue 21 adds [`CostsAnswer`]: the totals with what the stage says beside them, as members of the answer's object that an
-//! older client skips. `ranges` gives the low end of each row that is a range: a model with a long-context tier whose sessions passed the
-//! threshold in sum, priced at the tier (`usd`, the most it can cost) and at the base rate (the least), because the size of each request is
-//! not recorded yet. A stage that sends `ranges` (empty when no row is one) lets the table mark exactly those rows and say why only then;
+//! older client skips. `ranges` gives the low end of each row that is a range: requests of a model with a long-context tier that are
+//! known only as one total above the threshold, priced at the tier (`usd`, the most they can cost) and at the base rate (the least). A stage that sends `ranges` (empty when no row is one) lets the table mark exactly those rows and say why only then;
 //! without it the table says what the row of a model with a tier may be ([`TIER_NOTE`]). `sessionsWithoutUsage` and `runsWithoutUsage`
 //! count what no row holds. [`merge`] adds the answers of several backends.
 
 use crate::sanitize::sanitize_line;
 use crate::tables::group_digits;
 use harness_protocol::api::v1::{CostTotal, CostsResponse};
-use harness_protocol::common::Usage;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -67,7 +65,7 @@ pub const PRICES_NOTE: &str = "Prices from the stage's pinned price table; the B
 /// so only the rule can be said, for the rows of a model with a tier.
 pub const TIER_NOTE: &str = "The row of a model with a long-context price may be the high end of a range: a session whose prompts passed the threshold in sum is counted at that price, the most it can cost.";
 /// The sentence under a table with a row that is a range (`<low> to <high>`).
-pub const RANGE_NOTE: &str = "A row read <low> to <high> is a range: its sessions passed a model's long-context threshold in sum, and the size of each request is not recorded yet, so the base price is the least it can cost and the long-context price the most.";
+pub const RANGE_NOTE: &str = "A row read <low> to <high> is a range: some of its requests are known only as one total above a model's long-context threshold, so the size of each is not recorded: the base price is the least they can cost and the long-context price the most.";
 /// The sentence of a partial answer.
 pub const PARTIAL_NOTE: &str =
     "Some runs could not be read or priced, or were left out: these totals are lower bounds.";
@@ -75,14 +73,6 @@ pub const PARTIAL_NOTE: &str =
 pub const EMPTY_NOTE: &str = "no cost reported for your runs in this range";
 /// Issue 1335: the sentence under a table with a row marked `(active)` (`CostTotal.active`).
 pub const ACTIVE_NOTE: &str = "A row marked (active) holds a run that is still working: its tokens and dollars rise until its session ends.";
-
-fn tokens(t: &CostTotal) -> u64 {
-    let u = &t.usage;
-    u.input_tokens
-        .saturating_add(u.output_tokens)
-        .saturating_add(u.cache_read_input_tokens)
-        .saturating_add(u.cache_write_input_tokens)
-}
 
 fn usd(x: Option<f64>) -> String {
     x.map_or_else(|| "-".to_string(), |v| format!("{v:.2}"))
@@ -159,17 +149,7 @@ pub struct CostsAnswer {
 
 /// Adds `t` into `into`.
 fn add_total(into: &mut CostTotal, t: &CostTotal) {
-    let (a, b) = (&mut into.usage, &t.usage);
-    *a = Usage {
-        input_tokens: a.input_tokens.saturating_add(b.input_tokens),
-        output_tokens: a.output_tokens.saturating_add(b.output_tokens),
-        cache_read_input_tokens: a
-            .cache_read_input_tokens
-            .saturating_add(b.cache_read_input_tokens),
-        cache_write_input_tokens: a
-            .cache_write_input_tokens
-            .saturating_add(b.cache_write_input_tokens),
-    };
+    into.usage = into.usage.plus(t.usage);
     into.usd += t.usd;
     into.cache_write_usd = into
         .cache_write_usd
@@ -297,12 +277,12 @@ pub fn answer_lines(answer: &CostsAnswer, by: CostsBy) -> Vec<String> {
             };
             table.push([
                 key,
-                group_digits(tokens(r)),
+                group_digits(r.usage.total()),
                 usd_cell(low_of(r), r.usd),
                 usd(r.cache_write_usd),
                 usd(r.cache_read_usd),
             ]);
-            all = all.saturating_add(tokens(r));
+            all = all.saturating_add(r.usage.total());
             sum += r.usd;
             low += low_of(r).unwrap_or(r.usd);
             write += r.cache_write_usd.unwrap_or(0.0);

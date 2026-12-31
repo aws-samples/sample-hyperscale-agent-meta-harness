@@ -1917,14 +1917,46 @@ pub(crate) async fn check_direct_run<S: Store, B: Blobs, E: Execution>(
         let all: Vec<&str> = reasons.iter().map(|r| r.message.as_str()).collect();
         format!("start check for {word}: refused: {}", all.join(" | "))
     };
-    let answer = StartCheckResponse {
+    let machine = match reasons.is_empty() {
+        true => machine_words(&prepared.request, deps).await,
+        false => None,
+    };
+    let check = StartCheckResponse {
         target,
         admissible: reasons.is_empty(),
         reasons,
         as_repo,
     };
+    let answer = ham_core::rust_machine::StartCheckAnswer { check, machine };
     let (resp, _) = json(200, &answer);
     (resp, vec![line])
+}
+
+/// Issue 637: the sentence of a check about the machine of Rust work, `None` when the rule has nothing to say for this request: an explicit word,
+/// the rule switched off, or an empty start commit whose test command runs no `cargo`. The check reads no repository, so what only the start
+/// finds out stands in the sentence as its condition. A lookup of the stage that fails says nothing and refuses nothing.
+async fn machine_words<S: Store, B: Blobs, E: Execution>(
+    r: &StartDirectRunRequest,
+    deps: &Deps<S, B, E>,
+) -> Option<String> {
+    use ham_core::rust_machine::{WARNING, applies, runs_cargo, sent_container};
+    let cargo = runs_cargo(r.test_command.as_deref());
+    let starts_empty = !matches!(r.target, RunTarget::Repo { .. }) && r.continue_from.is_none();
+    if !applies(r.compute.as_ref()) || (starts_empty && !cargo) {
+        return None;
+    }
+    let instances = deps.execution.instances_available().await.ok()?;
+    let stays = match sent_container(r.compute.as_ref(), r.test_command.as_deref()) {
+        Some(f) => format!("{} matches the container signal \"{}\"", f.path, f.signal),
+        None if !instances => "the stage has no Instances machines".to_string(),
+        None => String::new(),
+    };
+    Some(match (stays.is_empty(), cargo) {
+        (true, true) => "A start would run on an Instances machine, because the test command runs cargo, unless the work needs containers, the stage is full or EC2 has no free capacity.".to_string(),
+        (true, false) => "A start would run on an Instances machine if its start commit holds a Cargo.toml, unless the work needs containers, the stage is full or EC2 has no free capacity.".to_string(),
+        (false, true) => format!("A start would run on the microVM, because {stays}, and the test command runs cargo: {WARNING}."),
+        (false, false) => format!("A start would run on the microVM, because {stays}; if its start commit holds a Cargo.toml, {WARNING}."),
+    })
 }
 
 /// Issue 1336: the code of a check whose base branch the repo-gateway could not be asked about (503).

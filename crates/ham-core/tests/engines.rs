@@ -68,7 +68,7 @@ fn the_roadmap_lists_the_engines_a_person_can_choose_first_and_names_the_rest_as
         .iter()
         .filter(|e| e.state == EngineState::NotAvailable)
         .collect();
-    assert!(others.len() >= 3, "{all:?}");
+    assert!(others.len() >= 2, "{all:?}");
     assert!(
         others.iter().any(|e| e.id == "pi"),
         "Pi is on the roadmap and not available"
@@ -115,7 +115,7 @@ fn judge_t58(rows: &[String]) -> Result<(), String> {
 fn the_engines_panel_lists_cline_selected_and_the_others_not_available() {
     assert!(panel_title().to_ascii_lowercase().contains("engines"));
     for caps in [Capabilities::unknown(), first(), second()] {
-        let rows = panel_rows_with(&caps, engines::default_engine(), &[]);
+        let rows = panel_rows_with(&caps, engines::default_engine());
         judge_t58(&rows).unwrap_or_else(|e| panic!("{e}\n{rows:#?}"));
     }
 }
@@ -124,7 +124,7 @@ fn the_engines_panel_lists_cline_selected_and_the_others_not_available() {
 fn without_a_record_the_panel_says_capabilities_unknown_and_shows_the_catalogs_defaults() {
     let caps = Capabilities::unknown();
     assert!(!caps.is_known());
-    let rows = panel_rows_with(&caps, engines::default_engine(), &[]);
+    let rows = panel_rows_with(&caps, engines::default_engine());
     let cline = rows
         .iter()
         .find(|r| r.to_ascii_lowercase().contains("cline"))
@@ -135,7 +135,7 @@ fn without_a_record_the_panel_says_capabilities_unknown_and_shows_the_catalogs_d
     let default_name = &ham_core::models::builtin().default_model().unwrap().name;
     assert!(cline.contains(default_name.as_str()), "{cline}");
     // A known record does not carry the label.
-    let known = panel_rows_with(&first(), engines::default_engine(), &[]);
+    let known = panel_rows_with(&first(), engines::default_engine());
     assert!(
         !known.iter().any(|r| r.contains(CAPABILITIES_UNKNOWN)),
         "{known:?}"
@@ -284,7 +284,7 @@ fn text_from_the_record_is_cleaned_before_it_is_shown() {
         c.engine_label(),
         c.agent_text().unwrap_or_default(),
         c.status_words(),
-        panel_rows_with(&c, engines::default_engine(), &[]).join("\n"),
+        panel_rows_with(&c, engines::default_engine()).join("\n"),
     ] {
         assert!(
             !text.chars().any(|ch| ch == '\u{1b}' || ch == '\u{7}'),

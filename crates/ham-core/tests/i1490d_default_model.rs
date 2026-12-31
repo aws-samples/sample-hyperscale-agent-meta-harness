@@ -3,7 +3,7 @@
 //! choices of `request::resolve_run_settings_with_stage_list`, the function behind every start.
 #![allow(clippy::unwrap_used)]
 
-use ham_core::command::{Command, DirectArgs, parse_with_preview};
+use ham_core::command::{Command, DirectArgs, parse};
 use ham_core::config::{Config, parse_config};
 use ham_core::models::{Catalog, DEFAULT_MODEL_ID, ModelList, ModelSource, builtin_catalog};
 use ham_core::request::{DirectInputs, ResolvedRun, resolve_run_settings_with_stage_list};
@@ -203,10 +203,7 @@ fn direct(engine: &str, extra: &[&str]) -> DirectArgs {
         engine,
     ];
     words.extend(extra);
-    match parse_with_preview(&words, &["codex".to_string()])
-        .unwrap()
-        .command
-    {
+    match parse(&words).unwrap().command {
         Command::StartDirect(a) => a,
         other => panic!("{other:?}"),
     }
@@ -226,7 +223,7 @@ fn config(model: Option<&str>, agrees: bool, extra: &str) -> Config {
         .map(|m| format!("default_model = \"{m}\"\n"))
         .unwrap_or_default();
     parse_config(&format!(
-        "{model}[run]\nprovider_sharing = {agrees}\n{extra}[engine]\npreview = [\"codex\"]\n"
+        "{model}[run]\nprovider_sharing = {agrees}\n{extra}"
     ))
     .unwrap()
 }

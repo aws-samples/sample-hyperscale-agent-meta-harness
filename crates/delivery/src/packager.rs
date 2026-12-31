@@ -39,6 +39,7 @@ use crate::git::EMPTY_TREE;
 use crate::git::Git;
 use crate::held_back::HeldBack;
 use crate::ports::{Artifacts, Blobs, PutMeta};
+use crate::risk_model::RecordRead;
 use crate::validator::{DeliveryTarget, Protected, protected};
 use ham_core::delivery_words::{quote, reason_sentence, wall_time};
 use harness_protocol::bundle_header::is_object_id;
@@ -164,11 +165,7 @@ fn cell(s: &str) -> String {
 /// card prints (control-api `total_tokens`) with the saturating addition agentd uses for the same counters. Plain digits: the live gate reads the
 /// row by its labels.
 fn tokens_row(u: &Usage) -> String {
-    let total = u
-        .input_tokens
-        .saturating_add(u.output_tokens)
-        .saturating_add(u.cache_read_input_tokens)
-        .saturating_add(u.cache_write_input_tokens);
+    let total = u.total();
     format!(
         "| Tokens | total {total} = input {} (not cached) + output {} + cache read {} + cache write {} |",
         u.input_tokens, u.output_tokens, u.cache_read_input_tokens, u.cache_write_input_tokens
@@ -1010,7 +1007,7 @@ pub struct Packaged {
 /// The plan's record as the zip names it (`runs/<run>/evidence/direct.json` in the bucket).
 const PLAN_RECORD: &str = "evidence/direct.json";
 /// The clean-checkout test report as the zip names it; the risk report reads the commands the harness ran from it.
-const TEST_REPORT: &str = "evidence/test-report.json";
+pub(crate) const TEST_REPORT: &str = "evidence/test-report.json";
 
 /// The member of the zip's copy of the plan's record that holds the sentence of `harness_protocol::direct::zip_holds`.
 pub const ZIP_HOLDS_MEMBER: &str = "zipHolds";
@@ -1460,7 +1457,7 @@ impl<B: Blobs, T: Artifacts> Packager<B, T> {
         let mut plan = PlanFacts::default();
         let mut record: Option<RecordFacts> = None;
         let mut report_bytes: Option<Vec<u8>> = None;
-        let mut model_record: Option<crate::risk_model::RecordRead> = None;
+        let mut model_record = RecordRead::Absent;
         let prefix = s3::evidence_prefix(&r.run_id);
         let mut keys = self.blobs.list(&prefix).await?;
         keys.sort();
@@ -1479,20 +1476,7 @@ impl<B: Blobs, T: Artifacts> Packager<B, T> {
                 }
                 // Issue 762: the utility model's record, merged into the risk report when it is bound to it.
                 if rel == crate::risk_model::RECORD {
-                    model_record = Some(match std::fs::metadata(&file) {
-                        Ok(m) if m.len() <= crate::risk_model::MAX_RECORD_BYTES => {
-                            std::fs::read(&file).map_or_else(
-                                |e| crate::risk_model::RecordRead::Unreadable(e.to_string()),
-                                |b| crate::risk_model::RecordRead::of_bytes(&b),
-                            )
-                        }
-                        Ok(m) => crate::risk_model::RecordRead::Unreadable(format!(
-                            "the record is {} bytes, over {}",
-                            m.len(),
-                            crate::risk_model::MAX_RECORD_BYTES
-                        )),
-                        Err(e) => crate::risk_model::RecordRead::Unreadable(e.to_string()),
-                    });
+                    model_record = RecordRead::of_file(&file);
                 }
                 // The zip's copy of the plan's record also says what the zip holds; every other evidence object, and the record
                 // of a zip with no such file, is copied as the bucket holds it.
@@ -1527,7 +1511,7 @@ impl<B: Blobs, T: Artifacts> Packager<B, T> {
                 &judged_base,
                 flat.as_ref(),
                 report_bytes.as_deref(),
-                model_record.as_ref(),
+                &model_record,
             )
             .await;
         if let Some((md, json)) = &risk {
@@ -1735,33 +1719,24 @@ impl<B: Blobs, T: Artifacts> Packager<B, T> {
         judged_base: &Option<String>,
         flat: Option<&Flattened>,
         test_report: Option<&[u8]>,
-        model_record: Option<&crate::risk_model::RecordRead>,
+        model_record: &RecordRead,
     ) -> Option<(Vec<u8>, Vec<u8>)> {
         let base = match flat {
             Some(_) => judged_base.as_deref(),
             None => r.judged_base_sha.as_deref().or(r.base_sha.as_deref()),
         };
-        // A report that was not there yet says nothing about the tests (issue 1527), so it is no report the harness read.
-        let not_ready = r.direct.test_report.as_ref().is_some_and(|s| s.not_ready());
-        let verification = test_report
-            .filter(|_| !not_ready)
-            .map(crate::risk::Verification::from_test_report)
-            .unwrap_or_default();
         match crate::risk::compute(
             &self.git,
             repo,
             &r.run_id,
             base,
             &r.head_sha,
-            &verification,
-            Some(0),
+            test_report,
+            model_record,
         )
         .await
         {
-            Ok(report) => report.map(|mut rep| {
-                rep.merge_model(model_record.unwrap_or(&crate::risk_model::RecordRead::Absent));
-                (rep.to_markdown().into_bytes(), rep.to_json())
-            }),
+            Ok(report) => report.map(|rep| (rep.to_markdown().into_bytes(), rep.to_json())),
             Err(e) => {
                 eprintln!(
                     "packager: run {}: the risk report was not computed, so its files say so: {e}",

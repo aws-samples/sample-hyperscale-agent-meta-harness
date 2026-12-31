@@ -110,9 +110,8 @@
 //! check result from its owner, sent as `checkWaitS` in seconds; unset and 0 hold for none and send no member, and `--check-wait` wins over
 //! it for one run.
 //!
-//! The row `engine.preview` lists the engines on their way that a person may choose
-//! before they are generally available; unset turns none on. It adds no member to a request: the client decides with it which engines it offers
-//! (`crate::engines::available_with`).
+//! The row `engine.preview` turns no engine on today: every engine that runs is a
+//! choice without it. It stays a key so that a file that lists one is read as before. It adds no member to a request.
 //!
 //! The rows `risk.gate_min_cases` and `risk.gate_min_agreement_percent`
 //! are the activation gate of `ham risk calibration`: a stated minimum of runs with a recorded risk decision (1 to
@@ -145,7 +144,10 @@
 //! The row `ui.failed_output_lines` (issue 1475, before `ui.decisions_days`) is the count of the last lines of each failed step that `ham pull`
 //! and `ham watch` print under the Tests line; it rides in no request (`config::failed_output_lines` is its one reader).
 //!
-//! The row `ui.decisions_days` (issue 1542, the last row) is how many days after its end a run's open decisions stay in the list of
+//! The row `run.rust_on_instances` sends Rust work of a run whose machine is `auto` to an Instances machine. On is the
+//! default and sends nothing; off puts the entry `rust_machine::OFF_ENTRY` behind the container signals of the request.
+//!
+//! The row `ui.decisions_days` (issue 1542) is how many days after its end a run's open decisions stay in the list of
 //! `ham decisions`; it rides in no request (`config::decisions_days` is its one reader).
 //!
 //! The row `aws_env_credentials` (issue 1472, after `customerContent`) says whether a complete pair of `AWS_*` environment credentials
@@ -272,6 +274,7 @@ pub enum Key {
     TagsMeaningSearch,
     UiFailedOutputLines,
     UiDecisionsDays,
+    RunRustOnInstances,
 }
 
 /// The table `[ui]` of `cfg`, made when it is absent.
@@ -286,7 +289,7 @@ fn run_of(cfg: &mut Config) -> &mut RunTable {
 
 impl Key {
     /// Every key, in registry order.
-    pub const ALL: [Key; 88] = [
+    pub const ALL: [Key; 89] = [
         Key::ApiEndpoint,
         Key::Region,
         Key::AwsProfile,
@@ -375,6 +378,7 @@ impl Key {
         Key::TagsMeaningSearch,
         Key::UiFailedOutputLines,
         Key::UiDecisionsDays,
+        Key::RunRustOnInstances,
     ];
 
     /// The row of this key.
@@ -401,9 +405,9 @@ impl Key {
             Key::InputWaitMinutes => Slot::Minutes(&mut cfg.input_wait_minutes),
             Key::Mouse => Slot::Mouse(&mut cfg.mouse),
             Key::ReportTests => Slot::Bool(&mut cfg.report_tests),
-            Key::RunGoal => Slot::Bool(&mut cfg.run.get_or_insert_with(RunTable::default).goal),
-            Key::RunRules => Slot::Bool(&mut cfg.run.get_or_insert_with(RunTable::default).rules),
-            Key::RunSkills => Slot::Bool(&mut cfg.run.get_or_insert_with(RunTable::default).skills),
+            Key::RunGoal => Slot::Bool(&mut run_of(cfg).goal),
+            Key::RunRules => Slot::Bool(&mut run_of(cfg).rules),
+            Key::RunSkills => Slot::Bool(&mut run_of(cfg).skills),
             Key::ResearchEnabled => Slot::Bool(
                 &mut cfg
                     .research
@@ -413,104 +417,39 @@ impl Key {
             Key::UiNotify => Slot::Bool(&mut ui(cfg).notify),
             Key::UiBell => Slot::Bool(&mut ui(cfg).bell),
             Key::UiMascot => Slot::Mascot(&mut ui(cfg).mascot),
-            Key::RunReportCommandMinutes => Slot::Minutes(
-                &mut cfg
-                    .run
-                    .get_or_insert_with(RunTable::default)
-                    .report_command_minutes,
-            ),
-            Key::RunStallCalls => {
-                Slot::Number(&mut cfg.run.get_or_insert_with(RunTable::default).stall_calls)
-            }
-            Key::RunStallWindowMinutes => Slot::Number(
-                &mut cfg
-                    .run
-                    .get_or_insert_with(RunTable::default)
-                    .stall_window_minutes,
-            ),
-            Key::RunStallMinCalls => Slot::Number(
-                &mut cfg
-                    .run
-                    .get_or_insert_with(RunTable::default)
-                    .stall_min_calls,
-            ),
-            Key::RunCommandGraceMinutes => Slot::Number(
-                &mut cfg
-                    .run
-                    .get_or_insert_with(RunTable::default)
-                    .command_grace_minutes,
-            ),
-            Key::RunFinalMessage => {
-                Slot::Bool(&mut cfg.run.get_or_insert_with(RunTable::default).final_message)
-            }
-            Key::RunLifecycleFlow => {
-                Slot::Flow(&mut cfg.run.get_or_insert_with(RunTable::default).lifecycle_flow)
-            }
-            Key::RunDox => Slot::Dox(&mut cfg.run.get_or_insert_with(RunTable::default).dox),
+            Key::RunReportCommandMinutes => Slot::Minutes(&mut run_of(cfg).report_command_minutes),
+            Key::RunStallCalls => Slot::Number(&mut run_of(cfg).stall_calls),
+            Key::RunStallWindowMinutes => Slot::Number(&mut run_of(cfg).stall_window_minutes),
+            Key::RunStallMinCalls => Slot::Number(&mut run_of(cfg).stall_min_calls),
+            Key::RunCommandGraceMinutes => Slot::Number(&mut run_of(cfg).command_grace_minutes),
+            Key::RunFinalMessage => Slot::Bool(&mut run_of(cfg).final_message),
+            Key::RunLifecycleFlow => Slot::Flow(&mut run_of(cfg).lifecycle_flow),
+            Key::RunDox => Slot::Dox(&mut run_of(cfg).dox),
             Key::ApiEndpointLookupWaitSeconds => {
                 Slot::Number(&mut cfg.api_endpoint_lookup_wait_seconds)
             }
-            Key::RunReviewRound => {
-                Slot::Review(&mut cfg.run.get_or_insert_with(RunTable::default).review_round)
-            }
-            Key::RunStallNewCalls => Slot::Number(
-                &mut cfg
-                    .run
-                    .get_or_insert_with(RunTable::default)
-                    .stall_new_calls,
-            ),
-            Key::RunCompute => {
-                Slot::Compute(&mut cfg.run.get_or_insert_with(RunTable::default).compute)
-            }
-            Key::RunCargoNoDebugInfo => Slot::Bool(
-                &mut cfg
-                    .run
-                    .get_or_insert_with(RunTable::default)
-                    .cargo_no_debug_info,
-            ),
-            Key::RunCargoNoIncremental => Slot::Bool(
-                &mut cfg
-                    .run
-                    .get_or_insert_with(RunTable::default)
-                    .cargo_no_incremental,
-            ),
-            Key::RunExcludeTargetDir => Slot::Bool(
-                &mut cfg
-                    .run
-                    .get_or_insert_with(RunTable::default)
-                    .exclude_target_dir,
-            ),
-            Key::RunOutsideCheckoutNote => Slot::Bool(
-                &mut cfg
-                    .run
-                    .get_or_insert_with(RunTable::default)
-                    .outside_checkout_note,
-            ),
+            Key::RunReviewRound => Slot::Review(&mut run_of(cfg).review_round),
+            Key::RunStallNewCalls => Slot::Number(&mut run_of(cfg).stall_new_calls),
+            Key::RunCompute => Slot::Compute(&mut run_of(cfg).compute),
+            Key::RunCargoNoDebugInfo => Slot::Bool(&mut run_of(cfg).cargo_no_debug_info),
+            Key::RunCargoNoIncremental => Slot::Bool(&mut run_of(cfg).cargo_no_incremental),
+            Key::RunExcludeTargetDir => Slot::Bool(&mut run_of(cfg).exclude_target_dir),
+            Key::RunOutsideCheckoutNote => Slot::Bool(&mut run_of(cfg).outside_checkout_note),
             Key::UiDeprecationNotices => Slot::Bool(&mut ui(cfg).deprecation_notices),
             Key::UiMascotMotion => Slot::Bool(&mut ui(cfg).mascot_motion),
             Key::UiKeyboardEnhancement => Slot::Bool(&mut ui(cfg).keyboard_enhancement),
             Key::UiNewRunLayout => Slot::NewRunLayout(&mut ui(cfg).new_run_layout),
-            Key::RunMaxRunHours => {
-                Slot::Number(&mut cfg.run.get_or_insert_with(RunTable::default).max_run_hours)
-            }
+            Key::RunMaxRunHours => Slot::Number(&mut run_of(cfg).max_run_hours),
             Key::DefaultBackend => Slot::Text(&mut cfg.default_backend),
             Key::CustomerContent => Slot::Bool(&mut cfg.customer_content),
             Key::AwsEnvCredentials => Slot::AwsEnv(&mut cfg.aws_env_credentials),
             Key::UiCopyLimitKib => Slot::Number(&mut ui(cfg).copy_limit_kib),
             Key::UiFailedOutputLines => Slot::Number(&mut ui(cfg).failed_output_lines),
             Key::UiDecisionsDays => Slot::Number(&mut ui(cfg).decisions_days),
-            Key::RunMaxInterrupts => {
-                Slot::Number(&mut cfg.run.get_or_insert_with(RunTable::default).max_interrupts)
-            }
-            Key::RunMaxQuestions => {
-                Slot::Number(&mut cfg.run.get_or_insert_with(RunTable::default).max_questions)
-            }
-            Key::RunMaxFreshSessions => Slot::Number(
-                &mut cfg
-                    .run
-                    .get_or_insert_with(RunTable::default)
-                    .max_fresh_sessions,
-            ),
+            Key::RunRustOnInstances => Slot::Bool(&mut run_of(cfg).rust_on_instances),
+            Key::RunMaxInterrupts => Slot::Number(&mut run_of(cfg).max_interrupts),
+            Key::RunMaxQuestions => Slot::Number(&mut run_of(cfg).max_questions),
+            Key::RunMaxFreshSessions => Slot::Number(&mut run_of(cfg).max_fresh_sessions),
             Key::ResearchMaxFileMib => Slot::Number(
                 &mut cfg
                     .research
@@ -529,144 +468,45 @@ impl Key {
                     .get_or_insert_with(ResearchTable::default)
                     .max_run_mib,
             ),
-            Key::RunContainerSignals => Slot::Text(
-                &mut cfg
-                    .run
-                    .get_or_insert_with(RunTable::default)
-                    .container_signals,
-            ),
+            Key::RunContainerSignals => Slot::Text(&mut run_of(cfg).container_signals),
             Key::DefaultEngine => Slot::Text(&mut cfg.default_engine),
             Key::UpdateSource => Slot::Text(&mut cfg.update_source),
-            Key::RunCopyEveryMinutes => Slot::Number(
-                &mut cfg
-                    .run
-                    .get_or_insert_with(RunTable::default)
-                    .copy_every_minutes,
-            ),
-            Key::RunCopyEverySeconds => Slot::Number(
-                &mut cfg
-                    .run
-                    .get_or_insert_with(RunTable::default)
-                    .copy_every_seconds,
-            ),
-            Key::RunDeliveryNote => {
-                Slot::Bool(&mut cfg.run.get_or_insert_with(RunTable::default).delivery_note)
+            Key::RunCopyEveryMinutes => Slot::Number(&mut run_of(cfg).copy_every_minutes),
+            Key::RunCopyEverySeconds => Slot::Number(&mut run_of(cfg).copy_every_seconds),
+            Key::RunDeliveryNote => Slot::Bool(&mut run_of(cfg).delivery_note),
+            Key::RunRecoverAfterStop => Slot::Bool(&mut run_of(cfg).recover_after_stop),
+            Key::RunRemoveEarlierRecords => Slot::Bool(&mut run_of(cfg).remove_earlier_records),
+            Key::RunPromptAsGoal => Slot::Bool(&mut run_of(cfg).prompt_as_goal),
+            Key::RunPromptHelp => Slot::Bool(&mut run_of(cfg).prompt_help),
+            Key::RunMemoryGuard => Slot::Bool(&mut run_of(cfg).memory_guard),
+            Key::RunMemoryGuardFloorMib => Slot::Number(&mut run_of(cfg).memory_guard_floor_mib),
+            Key::RunMemoryGuardEveryMs => Slot::Number(&mut run_of(cfg).memory_guard_every_ms),
+            Key::RunIdleTimeoutRetries => Slot::Number(&mut run_of(cfg).idle_timeout_retries),
+            Key::RunContentFilterSwitch => Slot::Bool(&mut run_of(cfg).content_filter_switch),
+            Key::RunContentFilterLowerEffort => {
+                Slot::Bool(&mut run_of(cfg).content_filter_lower_effort)
             }
-            Key::RunRecoverAfterStop => Slot::Bool(
-                &mut cfg
-                    .run
-                    .get_or_insert_with(RunTable::default)
-                    .recover_after_stop,
-            ),
-            Key::RunRemoveEarlierRecords => Slot::Bool(
-                &mut cfg
-                    .run
-                    .get_or_insert_with(RunTable::default)
-                    .remove_earlier_records,
-            ),
-            Key::RunPromptAsGoal => {
-                Slot::Bool(&mut cfg.run.get_or_insert_with(RunTable::default).prompt_as_goal)
+            Key::RunContentFilterOtherVendor => {
+                Slot::Bool(&mut run_of(cfg).content_filter_other_vendor)
             }
-            Key::RunPromptHelp => {
-                Slot::Bool(&mut cfg.run.get_or_insert_with(RunTable::default).prompt_help)
-            }
-            Key::RunMemoryGuard => {
-                Slot::Bool(&mut cfg.run.get_or_insert_with(RunTable::default).memory_guard)
-            }
-            Key::RunMemoryGuardFloorMib => Slot::Number(
-                &mut cfg
-                    .run
-                    .get_or_insert_with(RunTable::default)
-                    .memory_guard_floor_mib,
-            ),
-            Key::RunMemoryGuardEveryMs => Slot::Number(
-                &mut cfg
-                    .run
-                    .get_or_insert_with(RunTable::default)
-                    .memory_guard_every_ms,
-            ),
-            Key::RunIdleTimeoutRetries => Slot::Number(
-                &mut cfg
-                    .run
-                    .get_or_insert_with(RunTable::default)
-                    .idle_timeout_retries,
-            ),
-            Key::RunContentFilterSwitch => Slot::Bool(
-                &mut cfg
-                    .run
-                    .get_or_insert_with(RunTable::default)
-                    .content_filter_switch,
-            ),
-            Key::RunContentFilterLowerEffort => Slot::Bool(
-                &mut cfg
-                    .run
-                    .get_or_insert_with(RunTable::default)
-                    .content_filter_lower_effort,
-            ),
-            Key::RunContentFilterOtherVendor => Slot::Bool(
-                &mut cfg
-                    .run
-                    .get_or_insert_with(RunTable::default)
-                    .content_filter_other_vendor,
-            ),
-            Key::RunSecretRepair => {
-                Slot::Bool(&mut cfg.run.get_or_insert_with(RunTable::default).secret_repair)
-            }
-            Key::RunPrIntoBase => {
-                Slot::Bool(&mut cfg.run.get_or_insert_with(RunTable::default).pr_into_base)
-            }
+            Key::RunSecretRepair => Slot::Bool(&mut run_of(cfg).secret_repair),
+            Key::RunPrIntoBase => Slot::Bool(&mut run_of(cfg).pr_into_base),
             Key::RunWaitForStageUpdate => Slot::Bool(&mut run_of(cfg).wait_for_stage_update),
             Key::RunReportAfterDelivery => Slot::Bool(&mut run_of(cfg).report_after_delivery),
-            Key::RunKeepUploads => {
-                Slot::Bool(&mut cfg.run.get_or_insert_with(RunTable::default).keep_uploads)
-            }
-            Key::RunProviderSharing => Slot::Bool(
-                &mut cfg
-                    .run
-                    .get_or_insert_with(RunTable::default)
-                    .provider_sharing,
-            ),
+            Key::RunKeepUploads => Slot::Bool(&mut run_of(cfg).keep_uploads),
+            Key::RunProviderSharing => Slot::Bool(&mut run_of(cfg).provider_sharing),
             Key::UiUpdateNotice => Slot::Bool(&mut ui(cfg).update_notice),
             Key::UiSignedLinks => Slot::Bool(&mut ui(cfg).signed_links),
-            Key::RunRunwayAskHours => Slot::Number(
-                &mut cfg
-                    .run
-                    .get_or_insert_with(RunTable::default)
-                    .runway_ask_hours,
-            ),
-            Key::RunSameTicket => {
-                Slot::SameTicket(&mut cfg.run.get_or_insert_with(RunTable::default).same_ticket)
+            Key::RunRunwayAskHours => Slot::Number(&mut run_of(cfg).runway_ask_hours),
+            Key::RunSameTicket => Slot::SameTicket(&mut run_of(cfg).same_ticket),
+            Key::RunWatchSession => Slot::Text(&mut run_of(cfg).watch_session),
+            Key::RunWatchNoProgressAfterMinutes => {
+                Slot::Number(&mut run_of(cfg).watch_no_progress_after_minutes)
             }
-            Key::RunWatchSession => {
-                Slot::Text(&mut cfg.run.get_or_insert_with(RunTable::default).watch_session)
-            }
-            Key::RunWatchNoProgressAfterMinutes => Slot::Number(
-                &mut cfg
-                    .run
-                    .get_or_insert_with(RunTable::default)
-                    .watch_no_progress_after_minutes,
-            ),
-            Key::RunAllowedModels => {
-                Slot::Text(&mut cfg.run.get_or_insert_with(RunTable::default).allowed_models)
-            }
-            Key::RunDeliveryWorkflowFiles => Slot::Bool(
-                &mut cfg
-                    .run
-                    .get_or_insert_with(RunTable::default)
-                    .delivery_workflow_files,
-            ),
-            Key::RunSilenceMinutes => Slot::Number(
-                &mut cfg
-                    .run
-                    .get_or_insert_with(RunTable::default)
-                    .silence_minutes,
-            ),
-            Key::RunCheckWaitMinutes => Slot::Minutes(
-                &mut cfg
-                    .run
-                    .get_or_insert_with(RunTable::default)
-                    .check_wait_minutes,
-            ),
+            Key::RunAllowedModels => Slot::Text(&mut run_of(cfg).allowed_models),
+            Key::RunDeliveryWorkflowFiles => Slot::Bool(&mut run_of(cfg).delivery_workflow_files),
+            Key::RunSilenceMinutes => Slot::Number(&mut run_of(cfg).silence_minutes),
+            Key::RunCheckWaitMinutes => Slot::Minutes(&mut run_of(cfg).check_wait_minutes),
             Key::EnginePreview => {
                 Slot::List(&mut cfg.engine.get_or_insert_with(EngineTable::default).preview)
             }
@@ -682,15 +522,8 @@ impl Key {
                     .get_or_insert_with(RiskTable::default)
                     .gate_min_agreement_percent,
             ),
-            Key::RunCommandWindowMinutes => Slot::Number(
-                &mut cfg
-                    .run
-                    .get_or_insert_with(RunTable::default)
-                    .command_window_minutes,
-            ),
-            Key::RunTestAccount => {
-                Slot::Bool(&mut cfg.run.get_or_insert_with(RunTable::default).test_account)
-            }
+            Key::RunCommandWindowMinutes => Slot::Number(&mut run_of(cfg).command_window_minutes),
+            Key::RunTestAccount => Slot::Bool(&mut run_of(cfg).test_account),
             Key::TagsMeaningSearch => Slot::Bool(
                 &mut cfg
                     .tags
@@ -1069,7 +902,7 @@ const fn row(
 }
 
 /// The registry, in the order of [`Key`].
-pub static ROWS: [Row; 88] = [
+pub static ROWS: [Row; 89] = [
     Row {
         applies: Applies::Restart,
         security: true,
@@ -1469,7 +1302,7 @@ pub static ROWS: [Row; 88] = [
             "run.compute",
             Kind::Compute,
             "Machine",
-            "Which machine the session runs on: microvm (the normal session: 2 vCPU, up to 8 where the stage sets a V2 runtime size), instances (one EC2 machine per session with many CPUs and a large disk, where the stage has them) or auto (the stage decides). The first call of an instances session takes about a minute and a half longer.",
+            "Which machine the session runs on: microvm (the normal session: 2 vCPU, up to 8 where the stage sets a V2 runtime size), instances (one EC2 machine per session with many CPUs and a large disk, where the stage has them) or auto (the stage decides; Rust work gets an Instances machine unless run.rust_on_instances is off). The first call of an instances session takes about a minute and a half longer.",
         )
     },
     Row {
@@ -2336,7 +2169,7 @@ pub static ROWS: [Row; 88] = [
         )
     },
     Row {
-        // Issue 524: unset (the default) turns no engine on; the value adds no member to a request.
+        // Issue 524: the value turns no engine on and adds no member to a request.
         default_text: "none",
         since: 1,
         group: Group::Run,
@@ -2346,7 +2179,7 @@ pub static ROWS: [Row; 88] = [
             "engine.preview",
             Kind::Engines,
             "Preview engines",
-            "Engines on their way that you may choose before they are generally available: the ids of the engines the /engines panel says are not available yet, separated by commas. A listed engine can be chosen with --engine, default_engine, /engine and the Engine box of the New run screen, and every start on it says it is a preview. Unset, such an engine is refused. The setting never turns on an engine that is not on its way, and the stage's default engine never turns one on.",
+            "The engines you listed to try them before they were generally available, separated by commas. It turns no engine on today: every engine the /engines panel says is available can be chosen without it, and a file that lists one of them keeps working. Unset it at any time.",
         )
     },
     Row {
@@ -2551,6 +2384,21 @@ pub static ROWS: [Row; 88] = [
             },
             "Days of decisions",
             "How many days after a run ended ham decisions still lists its open decisions. The decisions of a run that works are always listed, and one line counts what is not listed; ham decisions --all lists every one. 0 sets no limit.",
+        )
+    },
+    Row {
+        default: DefaultValue::Bool(true),
+        default_text: "on",
+        wire: Some("compute"),
+        since: 1,
+        group: Group::Limits,
+        ..row(
+            Key::RunRustOnInstances,
+            ("run", "rust_on_instances"),
+            "run.rust_on_instances",
+            Kind::Bool,
+            "Rust machine",
+            "On, a run whose machine is auto goes to an Instances machine when its work is Rust: a Cargo.toml in the start commit, or a line of its --test-command file that runs cargo. A Rust build can fill the disk of a microVM. Where the stage has no Instances machine, already runs as many as it allows, EC2 has no free capacity at the start or the work needs containers, the run stays on the microVM with a warning. The run card and ham runs say which machine the run got and why. Off leaves such a run where every other run goes; --compute microvm or instances decides for one run whatever this says.",
         )
     },
 ];

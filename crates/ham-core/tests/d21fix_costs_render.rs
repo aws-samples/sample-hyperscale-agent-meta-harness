@@ -1,5 +1,5 @@
 //! The review of the cost totals (issues 21 and 845) in the table of `ham costs` and on the card. A row whose sessions passed a model's
-//! long-context threshold is a range, because the size of each request is not recorded: its USD reads `<low> to <high>`, the base price to
+//! long-context threshold is a range, when the size of a request is not recorded: its USD reads `<low> to <high>`, the base price to
 //! the tier price, and only a table with such a row says why. A stage that names its ranges (`ranges`, possibly empty) and has none gets no
 //! note; a stage before the member gets a note worded for a model with a tier. The sessions and runs that reported no usage are counted
 //! under the table. The answers of several backends merge: every run row, and added totals by model and by day; a backend that was not
@@ -186,4 +186,24 @@ fn d21fix_the_help_counts_a_run_on_the_utc_day_it_was_created() {
     assert!(help.contains("created"), "{help}");
     assert!(!help.contains("started on this UTC day"), "{help}");
     assert!(!help.contains("day of a run's start"), "{help}");
+}
+
+/// Issues 894 and 21: a range is left only for requests known as one total, and both texts say so.
+#[test]
+fn i894_a_range_says_that_only_the_total_is_known() {
+    let note = answer_lines(&sol_answer(), CostsBy::Model).join("\n");
+    let card = CardUsage {
+        tokens: 1_520_000,
+        usd: Some(0.88),
+        unreported_sessions: 0,
+        cost: CardCost {
+            range: true,
+            low_usd: Some(0.4625),
+            ..CardCost::default()
+        },
+    };
+    for text in [note, card.line()] {
+        assert!(text.contains("only as one total"), "{text}");
+        assert!(!text.contains("yet"), "{text}");
+    }
 }

@@ -10,13 +10,13 @@
 //! [`USAGE_BUDGET`] after the start of the call: the runs not read by then are left out with `partial`. The route writes nothing.
 //!
 //! Review of issue 21: the answer is a [`CostsAnswer`], the 1.84.0 `CostsResponse` with members beside it that an older client skips. A
-//! line at the `long-context` tier counts at the tier in `usd` (the most it can cost), and `ranges` names the low end of every row that
-//! holds such a line ([`crate::cost::line_low_usd`], the base rate: no record holds the size of one request); `ranges` is sent, possibly
+//! line that is a range counts at its high end in `usd`, and `ranges` names the low end of every row that holds such a line
+//! ([`crate::cost::line_low_usd`]: requests known only as one total); `ranges` is sent, possibly
 //! empty, so a client knows the other rows are exact. `sessionsWithoutUsage` counts the Turn items of the runs in the range that have
 //! no figure (no usage, and since issue 1335 no live figure either) and `runsWithoutUsage` the runs in the range that are in no row (no
 //! figure yet, or none at all). Issue 1335: a row that holds an active run whose live turn is still open says `active`.
 
-use crate::cost::{add_usage, line_low_usd, pinned, round_usd, run_cost};
+use crate::cost::{line_low_usd, pinned, round_usd, run_cost};
 use crate::handler::{
     Blobs, Deps, Execution, Reply, Store, StoreError, V1Request, error, json, unavailable,
 };
@@ -65,7 +65,7 @@ struct Sum {
 
 impl Sum {
     fn add(&mut self, l: &harness_protocol::api::v1::CostLine, low: f64) {
-        add_usage(&mut self.usage, &l.usage);
+        self.usage = self.usage.plus(l.usage);
         self.usd += l.usd;
         self.low += low;
         self.range |= low < l.usd;
@@ -100,7 +100,6 @@ pub fn active_run(run: &RunItem, turns: &[harness_protocol::store::TurnItem]) ->
 /// the sessions without usage of these runs counted. `partial` is set when a model has no price. Issue 1335: every row that holds a run
 /// whose `active` flag is set is marked `active`.
 pub fn totals_marked(runs: &[(RunItem, RunCost, bool)], prices_version: &str) -> CostsAnswer {
-    let prices = pinned();
     let mut out = CostsAnswer {
         totals: CostsResponse {
             prices_version: prices_version.to_string(),
@@ -125,7 +124,7 @@ pub fn totals_marked(runs: &[(RunItem, RunCost, bool)], prices_version: &str) ->
             ..Sum::default()
         };
         for l in &cost.lines {
-            let low = line_low_usd(l, prices);
+            let low = line_low_usd(l);
             sum.add(l, low);
             let model = by_model.entry(l.model_id.clone()).or_default();
             model.add(l, low);

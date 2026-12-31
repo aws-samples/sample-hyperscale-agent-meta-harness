@@ -182,9 +182,9 @@ fn i21_without_a_per_request_size_each_turn_is_judged_by_its_own_prompt_sum() {
 #[test]
 fn i21_a_run_without_a_long_request_costs_what_it_cost() {
     let p = pinned();
-    // The usage of `tests/cost.rs`: the line is 0.19093 USD as before, and a row without a tier names none.
+    // The usage of `tests/cost.rs`: the line is 0.170867 USD, and a row without a tier names none.
     let sonnet = line(SONNET, &[turn(1, 52, 200_632, 41_828, 4_613)], p);
-    assert!(close(sonnet.usd, 0.19093), "{sonnet:?}");
+    assert!(close(sonnet.usd, 0.170867), "{sonnet:?}");
     assert_eq!(sonnet.tier, None);
     // A tiered model below the threshold costs what the base rate gives for the sum of its usage.
     let turns = [
@@ -202,13 +202,13 @@ fn i21_a_run_without_a_long_request_costs_what_it_cost() {
 fn i21_a_priced_line_carries_what_the_cache_writes_and_reads_cost() {
     let p = pinned();
     let sonnet = line(SONNET, &[turn(1, 52, 200_632, 41_828, 4_613)], p);
-    // 41,828 x 2.50 and 200,632 x 0.20 per million tokens.
+    // 41,828 x 2.50 and 200,632 x 0.10 per million tokens.
     assert!(
         close(sonnet.cache_write_usd.unwrap(), 0.10457),
         "{sonnet:?}"
     );
     assert!(
-        close(sonnet.cache_read_usd.unwrap(), 0.040126),
+        close(sonnet.cache_read_usd.unwrap(), 0.020063),
         "{sonnet:?}"
     );
     assert!(sonnet.cache_write_usd.unwrap() + sonnet.cache_read_usd.unwrap() <= sonnet.usd);

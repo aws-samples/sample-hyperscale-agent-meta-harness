@@ -72,14 +72,15 @@ pub fn normalised_sha256_hex(bytes: &[u8]) -> String {
 }
 
 /// Names that never count, on either side of the comparison: licence texts (`LICENSE*`, `LICENCE*`, `COPYING*`,
-/// `NOTICE*`, `UNLICENSE`), `.gitignore`, `.editorconfig`, lockfiles and minified files. The test is on the last path segment, in any
-/// case. A licence-like stem counts only as a whole name or followed by `.` or `-` with no programming-language extension, so
+/// `NOTICE*`, `UNLICENSE`), `.gitignore`, `.editorconfig`, lockfiles, minified files and the wrappers that Maven and Gradle write
+/// themselves ([`BUILD_WRAPPERS`], issue 1547). The test is on the last path segment, in any case. A licence-like stem counts only as a whole name or followed by `.` or `-` with no programming-language extension, so
 /// `license_check.py` and `LICENSE-MIT.js` are ordinary code.
 pub fn is_exempt_path(path: &str) -> bool {
     let base = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
     base == ".gitignore"
         || base == ".editorconfig"
         || LOCKFILES.contains(&base.as_str())
+        || BUILD_WRAPPERS.contains(&base.as_str())
         || base.contains(".min.")
         || is_licence_name(&base)
 }
@@ -104,6 +105,21 @@ const LOCKFILES: [&str; 19] = [
     "packages.lock.json",
     "podfile.lock",
     "flake.lock",
+];
+
+/// The files of the Maven and the Gradle wrapper: the tool writes the same bytes into every project (issue 1547).
+const BUILD_WRAPPERS: [&str; 11] = [
+    "mvnw",
+    "mvnw.cmd",
+    "mvnwdebug",
+    "mvnwdebug.cmd",
+    "mavenwrapperdownloader.java",
+    "maven-wrapper.jar",
+    "maven-wrapper.properties",
+    "gradlew",
+    "gradlew.bat",
+    "gradle-wrapper.jar",
+    "gradle-wrapper.properties",
 ];
 
 const LICENCE_STEMS: [&str; 5] = ["license", "licence", "copying", "notice", "unlicense"];

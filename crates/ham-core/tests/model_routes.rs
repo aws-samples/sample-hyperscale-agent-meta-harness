@@ -214,8 +214,8 @@ fn astra_prefers_sol_then_the_anthropic_models() {
 
 /// The lists the release ships, id by id: the rule of `Models::failover_routes_for` on the shipped rows. A conversation was moved
 /// along every hop with a new model that these lists hold, through the pinned Cline, before the rows were added: each such pair passed.
-/// A pair that could not be measured is in no list: GLM 5.3 and Claude Fable 5.2 are no target of a new model, and a new model is no
-/// target of theirs. The rule leaves those pairs out itself (`NOT_MEASURED` and the tests after this one).
+/// A pair that could not be measured is in no list: GLM 5.3 is no target of a new model, and a new model is no target of GLM 5.3. The
+/// rule leaves those pairs out itself (`NOT_MEASURED` and the tests after this one).
 #[test]
 fn b862_the_real_lists_are_those_of_the_design() {
     let with_sharing = |chosen: &str, sharing: bool| -> Vec<String> {
@@ -301,15 +301,11 @@ fn b862_the_real_lists_are_those_of_the_design() {
     }
     let is_new = |id: &str| id.contains("gpt-6.2");
     for (home, routes) in lists {
-        let unmeasured = home == GLM || home == FABLE_GL;
         for r in routes {
             if is_new(home) {
-                assert!(
-                    r != GLM && !r.contains("fable"),
-                    "{home}: {r} is a pair that was not measured"
-                );
+                assert_ne!(r, GLM, "{home}: {r} is a pair that was not measured");
             }
-            if unmeasured {
+            if home == GLM {
                 assert!(!is_new(r), "{home}: {r} is a pair that was not measured");
             }
         }
@@ -325,22 +321,30 @@ fn b862_the_real_lists_are_those_of_the_design() {
 }
 
 /// The pairs of models the switch record of the release lists as not measured, the home first. When the record was made GLM 5.3
-/// answered no call (every call was throttled) and Claude Fable 5.2 answered none (the accounts of the record lacked the data retention mode
-/// it needs), so no conversation reached either model, to or from GPT-6.2 Sol and GPT-6.2 Astra. A pair names the two models by the ids of
-/// their rows and covers every route of both.
-const NOT_MEASURED: [(&str, &str); 10] = [
+/// answered no call (every call was throttled), so no conversation reached it, to or from GPT-6.2 Sol and GPT-6.2 Astra. A pair names the
+/// two models by the ids of their rows and covers every route of both.
+const NOT_MEASURED: [(&str, &str); 6] = [
     (GLM, NEW_SOL_US),
     (GLM, NEW_ASTRA_US),
-    (FABLE_GL, NEW_SOL_US),
-    (FABLE_GL, NEW_ASTRA_US),
     (NEW_SOL_US, GLM),
-    (NEW_SOL_US, FABLE_GL),
     (NEW_ASTRA_US, GLM),
-    (NEW_ASTRA_US, FABLE_GL),
     // Issue 1490: the switch record of Claude Opus 5.6 moved a conversation along every pair with it, both ways; GLM 5.3 answered no call.
     (GLM, OPUS_56),
     (OPUS_56, GLM),
 ];
+
+/// Issue 898: Claude Fable 5.2 and each GPT-6.2 model took over each other's conversation, in both directions, so the switch is offered.
+#[test]
+fn i898_claude_fable_5_2_and_the_gpt_6_2_models_are_measured_pairs() {
+    for (a, b) in [
+        (FABLE_GL, NEW_SOL_US),
+        (NEW_SOL_US, FABLE_GL),
+        (FABLE_GL, NEW_ASTRA_US),
+        (NEW_ASTRA_US, FABLE_GL),
+    ] {
+        assert!(!ham_core::models::switch_unmeasured(a, b), "{a} to {b}");
+    }
+}
 
 /// The lists the release ships for the other engine, id by id, beside the lists of the default engine above. Its rows have no
 /// second profile and it has no row of GLM 5.3. Every pair with a new model that these lists hold passed in the switch record, which moved
@@ -366,9 +370,18 @@ fn b862_the_lists_of_the_other_engine_are_those_of_the_design() {
             ASTRA_US,
             &[SOL_US, NEW_SOL_US, NEW_ASTRA_US, OPUS_US, SONNET_GL],
         ),
-        // The model that needs AWS data review keeps the list it had before the two models: its pairs with them were not measured. With
-        // sharing on it also has Claude Opus 5.6 (issue 1490; `with_sharing` below).
-        (FABLE_GL, &[OPUS_US, SONNET_GL, SOL_US, ASTRA_US]),
+        // With sharing on it also has Claude Opus 5.6 (issue 1490; `with_sharing` below).
+        (
+            FABLE_GL,
+            &[
+                OPUS_US,
+                SONNET_GL,
+                SOL_US,
+                ASTRA_US,
+                NEW_SOL_US,
+                NEW_ASTRA_US,
+            ],
+        ),
         (
             NEW_SOL_US,
             &[SOL_US, ASTRA_US, NEW_ASTRA_US, OPUS_US, SONNET_GL],
@@ -392,7 +405,18 @@ fn b862_the_lists_of_the_other_engine_are_those_of_the_design() {
     ];
     // The lists that sharing changes: a home that needs it may switch to the other model that needs it (issue 1490).
     let with_sharing: [(&str, &[&str]); 2] = [
-        (FABLE_GL, &[OPUS_US, SONNET_GL, OPUS_56, SOL_US, ASTRA_US]),
+        (
+            FABLE_GL,
+            &[
+                OPUS_US,
+                SONNET_GL,
+                OPUS_56,
+                SOL_US,
+                ASTRA_US,
+                NEW_SOL_US,
+                NEW_ASTRA_US,
+            ],
+        ),
         (
             OPUS_56,
             &[
@@ -477,11 +501,22 @@ fn b862_a_pair_that_was_not_measured_is_left_out_by_the_rule_and_not_by_the_cut(
             .map(|r| r.id)
             .collect()
     };
-    // GLM 5.3 has no other profile, Claude Fable 5.2 is no route of a run that is not on it, and the pairs with the new models were not measured.
+    // GLM 5.3 has no other profile, Claude Fable 5.2 is no route of a run that is not on it, and GLM 5.3 with the new models was not measured.
     assert_eq!(ids(GLM, false), strs(&[]));
-    // Claude Fable 5.2: its other profile and GLM 5.3, never a new model, with the agreement and without it.
-    assert_eq!(ids(FABLE_GL, true), strs(&[FABLE_US, GLM]));
-    assert_eq!(ids(FABLE_GL, false), strs(&[FABLE_US, GLM]));
+    // Claude Fable 5.2: its other profile, GLM 5.3 and the new models, with the agreement and without it.
+    for sharing in [false, true] {
+        assert_eq!(
+            ids(FABLE_GL, sharing),
+            strs(&[
+                FABLE_US,
+                GLM,
+                NEW_SOL_US,
+                NEW_SOL_GL,
+                NEW_ASTRA_US,
+                NEW_ASTRA_GL
+            ])
+        );
+    }
     // A new model: its other profile and the other new model, never GLM 5.3 and never Claude Fable 5.2.
     assert_eq!(
         ids(NEW_SOL_US, false),

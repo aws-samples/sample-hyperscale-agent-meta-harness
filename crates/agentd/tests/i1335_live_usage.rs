@@ -321,6 +321,29 @@ mod flusher {
         f.stop().await;
     }
 
+    /// Issue 894: a session that is lost sends no turn-complete, so its tokens by model come from its heartbeats.
+    #[tokio::test(start_paused = true)]
+    async fn i894_a_beat_with_the_figure_carries_the_tokens_by_model() {
+        let sums = |b: &HeartbeatRequest| serde_json::to_value(b).unwrap()["usageByModel"].clone();
+        for live in [true, false] {
+            let rec = EventRecorder::new("r1", "direct");
+            let sink = Arc::new(Sink::default());
+            if live {
+                rec.send_live_usage(Arc::new(|| None));
+            }
+            let f = flushing(&rec, &sink, None);
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            rec.note_session_usage(1, u(1));
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            let beats = sink.beats();
+            assert_eq!(sums(&beats[0]), serde_json::Value::Null);
+            let want = serde_json::json!([{"modelId": "", "size": "short", "usage": u(1)}]);
+            let want = if live { want } else { serde_json::Value::Null };
+            assert_eq!(sums(beats.last().unwrap()), want, "live {live}");
+            f.stop().await;
+        }
+    }
+
     #[tokio::test(start_paused = true)]
     async fn i1335_the_first_heartbeat_and_the_notice_of_an_end_never_carry_the_figure() {
         let rec = EventRecorder::new("r1", "direct");

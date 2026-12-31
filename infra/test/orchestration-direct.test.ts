@@ -62,7 +62,7 @@ describe("the stack", () => {
     // The utility model's row id (the catalog default), which the Lambda reads to decide whether to name a run
     expect(env.UTILITY_MODEL).toBe("us.anthropic.claude-haiku-5-5");
     // The purposes the stage runs (the catalog default is every purpose the row has a smoke record for)
-    expect(env.UTILITY_PURPOSES).toBe("run-name,run-tags,prompt-help");
+    expect(env.UTILITY_PURPOSES).toBe("run-name,run-tags,prompt-help,risk-score");
     expect(env.HAMH_STAGE).toBe("direct");
     expect(env.TABLE_NAME).toBe("hamh-direct-harness");
     expect(env.BUCKET_NAME).toBe(`hamh-direct-harness-${ACCOUNT}`);

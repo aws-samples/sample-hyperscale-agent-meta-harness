@@ -6,9 +6,13 @@
 //! ([`with_tests`] puts it on the card; the terminal app reads the zip once, when the download ends, and keeps the line). The line never
 //! changes the label or the exit code. A zip without the entry, an entry that is too large or not a report, or a zip that cannot be read
 //! gives nothing. The line counts the commands of the plan only when the worker that made the report lists them all, so the client also reads the
-//! worker's protocol from `<top>/evidence/direct.json` (issue 1516). When a command was stopped at its time limit the line also says which setting raises the limit.
+//! worker's protocol from `<top>/evidence/direct.json` (issue 1516). A blocked run has no zip: its line comes from the summary the service
+//! computed. When a command was stopped at its time limit the line also says which setting raises the limit.
 
+use crate::api::Api;
+use crate::http::ControlPlane;
 use crate::pull::Pulled;
+use ham_core::redact::redact_tokens;
 use ham_core::render::{FinalCard, TESTS_LABEL};
 use ham_core::sanitize::sanitize_line;
 use harness_protocol::direct::{
@@ -182,6 +186,17 @@ pub fn card_line(summary: &TestReportSummary) -> String {
 /// The words of the `Tests` line for `summary`, safe for a screen.
 pub(crate) fn screen_text(summary: &TestReportSummary) -> String {
     sanitize_line(&tests_text(summary))
+}
+
+/// Issue 864: the words of the `Tests` line of the blocked run `run_id`, from the report its stage stored: such a run has no zip. `None` for a
+/// run without a report, a stage before the route and a read that failed. The secret scan of a delivery never read this report, so
+/// token-shaped text is hidden here.
+pub(crate) async fn tests_of_blocked<P: ControlPlane>(
+    api: &Api<P>,
+    run_id: &str,
+) -> Option<String> {
+    let summary = api.test_report(run_id).await.ok()?;
+    Some(redact_tokens(&screen_text(&summary)))
 }
 
 /// The report in the zip `pulled` names, when it is the delivered zip and holds one: for a caller that needs the

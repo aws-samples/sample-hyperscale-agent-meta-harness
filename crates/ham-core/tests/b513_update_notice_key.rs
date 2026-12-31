@@ -65,13 +65,20 @@ fn b513_the_switch_is_a_row_of_the_registry() {
         Key::UpdateSource.row().help
     );
 
-    // The line `ham config docs` prints for it, which the guide holds between its two markers. The engine row follows the client rows:
-    // after it come the rows up to the same ticket, the watch session (issue 1304), the approved model list (issue 1281), the
-    // workflow files (issue 1319), the silence limit (issue 1355), the check hold (issue 1354), the preview engines, the two risk gate settings, the keyboard flags, the command window, the test account the no-progress watch (issue 1350) the DOX starter, the lookup wait (issue 1459), the search by meaning and the failed output lines (issue 1475), then the two
-    // engine rows.
+    // The line `ham config docs` prints for it, which the guide holds between its two markers, right after the row of its neighbour.
     let table = reference_markdown();
+    let lines: Vec<&str> = table.lines().collect();
+    let at = lines
+        .iter()
+        .position(|l| l.starts_with("| `ui.update_notice` |"))
+        .unwrap();
+    assert!(
+        lines[at - 1].starts_with("| `run.recover_after_stop` |"),
+        "{}",
+        lines[at - 1]
+    );
     assert_eq!(
-        table.lines().rev().nth(38).unwrap(),
+        lines[at],
         "| `ui.update_notice` | true or false | on | none | `HAMH_NO_UPDATE_NOTICE` (forces off) | now |"
     );
 }

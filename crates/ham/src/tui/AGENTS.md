@@ -237,7 +237,7 @@ image key (`scripts/image-key-guard.sh`).
   probe). A client with one backend sends one search and draws the rows and notes of before.
 - `engine_ui`: the capability record of the focused run
   (`App::caps`, read from its `session.capabilities` events after every poll) drives the popup (`engines::popup`: the built commands the session offers, then the engine's own commands named
-  `//word`; a typed `//` lists only those), the header's state words (`active · mode act`), `/engines` and the forwarding of a typed `//word` that the record
+  `//word`; a typed `//` lists only those), the header's state words (`active · mode act`), `/engines` (the panel of `engines::panel_rows_with`) and the forwarding of a typed `//word` that the record
   advertises (a message for after the turn with one slash; a pasted draft is refused). `/help` lists the engine's commands first. The `current_mode_update` and `available_commands_update` records of the stored conversation since
   the last `session` record are applied over the snapshot after every page (`StoredChat::capability_updates`, `Capabilities::apply_update`).
 - `ChatBox` (frozen for the modules that build against it; the in-house core and the `ratatui-textarea` core give the same behaviour):
@@ -432,14 +432,14 @@ image key (`scripts/image-key-guard.sh`).
   the bar and the match take two rows above the box (`draw_history_search`). The match row marks each occurrence of the query: `ReverseSearch::shown` gives the row text (each line break
   shown as ` ⏎ `) with the occurrences mapped through that change, `matchrow::cut` fits it to the width around the first occurrence, and `draw_history_search` draws a marked piece with
   `Modifier::REVERSED | BOLD`; letter case follows the search (`find_ranges`), and an empty query has no match, so nothing is marked.
-- The throttle warning (issue 1283; `ui.rs` `session_throttle` and `runs_throttle_words`, `app.rs` `Effect::ReadLimits`, `Msg::Limits`, `App.throttled` and
+- The throttle warning (issue 1283; `ui.rs` `session_throttle` and `runs_throttle_words`, `app.rs` `Effect::ReadLimits`, `Msg::Limits`, `App.limits` and
   `LIMITS_EVERY_S`, `mod.rs` `limits_due`; tests `crates/ham/tests/i1283_tui_throttle.rs`, at 80x24). On a run's screen, from the first throttled retry of the
   current session (`ham_core::limits::throttle_of` over the run's accepted events, worked out in `App::refresh` when they change and kept in
   `App.session_throttled`, so a draw reads no event and copies no view: `crates/ham/tests/i972_draw_allocations.rs`), the banner row under the header says `throttled, N retries on <model>: ...`
   while no connection overlay needs the row; a new session starts the count again and the header row keeps its words. On the Runs screen the title row names the
   caller's runs a throttled retry holds back (`ham_core::limits::throttle_banner`, in the room the version tag leaves). The event loop reads
-  `GET /v1/limits?only=throttled` (`Api::throttled_limits`: the throttled runs alone, no account read on the stage) beside each of its reads of the list, at most once per `LIMITS_EVERY_S` (30 s), so no key and no tick sends more effects than it sent; a failed read holds
-  nothing.
+  `GET /v1/limits?only=throttled` (`Api::throttled_limits`: the throttled runs and `updating`, no account read on the stage) beside each of its reads of the list, at most once per `LIMITS_EVERY_S` (30 s), so no key and no tick sends more effects than it sent; a failed read holds
+  nothing. While that answer says `updating`, the note row says `ham_core::update::UPDATING_WORDS` in front of the banners of the backends (`runs_error_text`); a notice holds the row until the next key.
 - Status line, reconnect banner and alerts. One `Link` per open run: `on_ok(now_ms)` or `on_err(now_ms)` after each poll, and `link_overlay()` is the banner text of `ChatFacts`, which clears on the next good read (the banner shows after 1 s, or 5 s before the first good read). One `Alerts` for the process: seeded by the first Runs read (no sound; whichever of `Msg::Runs`, `Msg::RunsRead` and `Msg::RunsIndexed` brings it), then `observe` with the ids of the runs that wait (the `needs_input` rows of the Runs list and the open run's open question) after every read; a batch rings `Effect::Bell` once, and an alert that
   carries the notification comes out as `Effect::Notify(Alert)` (its `bell` cleared) that `mod.rs` writes with `Alert::write_to` into the writer the `TerminalSession` owns (the OSC 9 notification only with `set_notify(true)`, `HAMH_NOTIFY=1|true|on`, and a window that is not focused: `set_focus` from `FocusGained` and `FocusLost`; `set_tmux` from `TMUX`). This replaced the one-bell-per-question effect of the dashboard. The notification and the bell have the config keys `ui.notify` (`HAMH_NOTIFY` wins when it is set) and `ui.bell` (`App::set_bell`, which silences the bell of a question on the run screen and of the Runs
   list; the notification does not depend on it), read by `cli::apply_ui_settings`, which also gives the ham mascot (`App::set_mascot`: `ui.mascot`, with `HAMH_NO_MASCOT` over it, and the look the environment asks for; `head.rs`) and whether its smoke moves (`App::set_mascot_motion`: `ui.mascot_motion`, on unless the file says `false`).

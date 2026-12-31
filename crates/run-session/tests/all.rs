@@ -384,3 +384,5 @@ mod i1525_every_end_is_told;
 mod i1527_report_after;
 
 mod i1504_not_started;
+
+mod i637_rust_machine;

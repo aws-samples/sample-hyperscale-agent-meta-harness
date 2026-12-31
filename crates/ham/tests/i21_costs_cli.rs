@@ -146,7 +146,7 @@ async fn i21_costs_prints_a_table_by_model_with_cache_usd_and_the_total() {
     for want in ["TOKENS", "USD", "CACHE WRITE", "CACHE READ"] {
         assert!(first.contains(want), "{want}\n{}", said(&o));
     }
-    // Claude Sonnet 5.5: 100,000 x 2.00 + 10,000 x 0.20 + 2,000 x 2.50 + 1,000 x 10.00 per million = 0.217 USD, 113,000 tokens.
+    // Claude Sonnet 5.5: 100,000 x 2.00 + 10,000 x 0.10 + 2,000 x 2.50 + 1,000 x 10.00 per million = 0.216 USD, 113,000 tokens.
     let sonnet = out
         .lines()
         .find(|l| l.starts_with(SONNET))

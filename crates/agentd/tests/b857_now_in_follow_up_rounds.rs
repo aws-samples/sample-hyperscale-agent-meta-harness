@@ -31,7 +31,9 @@ use agentd::direct::hooks::{DirectHook, TurnEnd, TurnVote};
 use agentd::direct::messages::{MemoryStore, MessagesHook, Mode, State};
 use common::plugin_folder;
 use direct_messages_world::*;
-use harness_protocol::direct::DirectOutcome;
+use harness_protocol::api::internal::PendingControl;
+use harness_protocol::common::Protocol;
+use harness_protocol::direct::{DirectModelSpec, DirectOutcome};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -691,4 +693,57 @@ async fn d1410id_only_the_prompt_to_a_busy_engine_carries_the_mark_of_its_messag
         ],
         "{log}"
     );
+}
+
+/// Issue 894: the message asks for another model while a round of the engine's own is open. The engine confirms the switch at once and builds
+/// the model of a run at the run's start, so that round stays on the first model, and its tokens count there.
+#[tokio::test(flavor = "multi_thread")]
+async fn i894_a_switch_inside_a_goal_round_counts_from_the_next_round() {
+    const OTHER: &str = "global.anthropic.claude-sonnet-5-5";
+    let opts = direct_support::Opts {
+        scenario: "goal_usage_switch_in_round",
+        timeout_s: 120,
+        failover: vec![DirectModelSpec {
+            id: OTHER.into(),
+            region: "us-east-1".into(),
+            protocol: Protocol::Converse,
+            context_tokens: 1_000_000,
+            max_output_tokens: 128_000,
+            default_reasoning_effort: None,
+        }],
+        ..Default::default()
+    };
+    let w = World::start_scenario_opts(opts, quick(), &pid_dir()).await;
+    let goal = GoalHook::for_engine("cline", goal_settings()).unwrap();
+    let feeder = Arc::new(Feeder {
+        at: At::LaterAsk,
+        hook: w.hook.clone(),
+        store: w.store.clone(),
+        engine_log: w.d.agent_data().join("data/fake-acp.log"),
+        asks: AtomicU32::new(0),
+        fed: AtomicBool::new(false),
+        fed_at_ask: AtomicU32::new(0),
+    });
+    let run = w.run_after(vec![goal as Arc<dyn DirectHook>, feeder]);
+    w.until("controls", 20, |w| w.canceller.ready()).await;
+    w.canceller.deliver(&[PendingControl::SwitchModel {
+        message_id: "m1".into(),
+        model: OTHER.into(),
+    }]);
+    w.send("m1", TEXT, Mode::Next).await;
+    run.await.unwrap();
+    let log = w.log();
+    assert!(log.contains("option set during a round"), "{log}");
+    assert_eq!(w.d.summary().switches.len(), 1);
+    let sums: Vec<(String, u64)> = w.d.aws.complete()[0]
+        .usage_by_model
+        .iter()
+        .map(|m| (m.model_id.clone(), m.usage.input_tokens))
+        .collect();
+    // The first model: the round open at the switch. The other: the message (3) and the last round (400).
+    let want = [
+        (OTHER.to_string(), 403),
+        (direct_support::MODEL.to_string(), 200),
+    ];
+    assert_eq!(sums, want, "each request at the model it ran on");
 }

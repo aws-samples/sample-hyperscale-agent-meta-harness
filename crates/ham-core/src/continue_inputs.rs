@@ -112,12 +112,12 @@ fn carry_in(
             carried.push(format!("--compute {}", mode.word()));
         }
         if args.container_signals.is_none() {
-            match &compute.container_signals {
+            match crate::rust_machine::without_switch(compute.container_signals.clone()) {
                 Some(signals) => {
                     args.container_signals = Some(signals.clone());
                     carried.push(format!(
                         "--container-signals {}",
-                        crate::container_signals::setting_text(signals)
+                        crate::container_signals::setting_text(&signals)
                     ));
                 }
                 None => signals_missing = omitted.container_signals,

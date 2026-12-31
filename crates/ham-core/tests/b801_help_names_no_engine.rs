@@ -22,7 +22,7 @@ fn b801_the_usage_screen_names_no_engine_outside_the_engine_list() {
     assert_eq!(offending(&text), Vec::<String>::new(), "{text}");
     // The engine list still names every engine a person can choose.
     assert!(text.contains("--engine <name>"), "{text}");
-    assert!(text.contains("cline, opencode"), "{text}");
+    assert!(text.contains("cline, opencode, codex"), "{text}");
 }
 
 #[test]

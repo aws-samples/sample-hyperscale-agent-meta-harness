@@ -150,27 +150,13 @@ impl UsageSum {
             return;
         }
         if let Some(u) = usage {
-            self.sum = Some(self.sum.map_or(u, |so_far| add_usage(so_far, u)));
+            self.sum = Some(self.sum.map_or(u, |so_far| so_far.plus(u)));
         }
     }
 
     /// The sum so far; `None` only when no prompt reported any: a total of zeros never stands for "not measured".
     pub fn total(&self) -> Option<Usage> {
         self.sum
-    }
-}
-
-/// The sum of two usages; a counter that would overflow stops at the largest value.
-pub(crate) fn add_usage(a: Usage, b: Usage) -> Usage {
-    Usage {
-        input_tokens: a.input_tokens.saturating_add(b.input_tokens),
-        output_tokens: a.output_tokens.saturating_add(b.output_tokens),
-        cache_read_input_tokens: a
-            .cache_read_input_tokens
-            .saturating_add(b.cache_read_input_tokens),
-        cache_write_input_tokens: a
-            .cache_write_input_tokens
-            .saturating_add(b.cache_write_input_tokens),
     }
 }
 

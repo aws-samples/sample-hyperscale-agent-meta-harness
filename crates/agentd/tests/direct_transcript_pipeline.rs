@@ -563,6 +563,32 @@ fn chunks_of_one_message_are_one_record_and_another_message_ends_it() {
     assert_eq!(rig.message_text(), want);
 }
 
+/// Issue 1531: the error of a failed turn, which the engine sends as a message, is kept in the conversation but is no message of the engine.
+#[test]
+fn i1531_the_error_of_a_failed_turn_is_no_message_of_the_engine() {
+    let status = |kind: &str| {
+        update(
+            json!({"sessionUpdate": "session_info_update", "_meta": {"codex": {"threadStatus": {"type": kind}}}}),
+        )
+    };
+    let mut rig = Rig::new(Settings::default());
+    rig.engine(chunk("Half of it is done."))
+        .engine(status("systemError"))
+        .engine(chunk("exceeded retry limit"))
+        .engine(status("active"))
+        .engine(chunk(" The rest too."))
+        .finish();
+    assert_eq!(rig.message_text(), "Half of it is done. The rest too.");
+    assert!(rig.all_bytes().contains("exceeded retry limit"));
+    // The next prompt starts over, as the collector does, also when no status came before its first words.
+    let mut rig = Rig::new(Settings::default());
+    rig.engine(status("systemError"))
+        .agentd(json!({"jsonrpc": "2.0", "id": 9, "method": "session/prompt", "params": {"sessionId": SID, "prompt": []}}))
+        .engine(chunk("Going on."))
+        .finish();
+    assert_eq!(rig.message_text(), "Going on.");
+}
+
 #[test]
 fn a_long_message_is_written_in_fragments_that_join_to_the_whole_text() {
     let mut rig = Rig::new(small());

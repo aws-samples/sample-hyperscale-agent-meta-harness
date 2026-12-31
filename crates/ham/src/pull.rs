@@ -746,13 +746,8 @@ pub async fn pull_with<P: ControlPlane>(
 /// table has no row for gives tokens and an unknown price.
 pub fn run_usage(d: &RunDetail) -> Option<CardUsage> {
     let cost = d.cost.as_ref()?;
-    let tokens = cost.lines.iter().fold(0u64, |sum, l| {
-        let u = &l.usage;
-        sum.saturating_add(u.input_tokens)
-            .saturating_add(u.output_tokens)
-            .saturating_add(u.cache_read_input_tokens)
-            .saturating_add(u.cache_write_input_tokens)
-    });
+    let lines = cost.lines.iter().map(|l| l.usage.total());
+    let tokens = lines.fold(0, u64::saturating_add);
     if tokens == 0 {
         return None;
     }
@@ -829,7 +824,7 @@ pub fn card_cost(cost: &harness_protocol::api::v1::RunCost) -> ham_core::render:
     }
 }
 
-/// The tier word of a cost line priced above a long-context threshold (`PriceTier.kind`, issue 21).
+/// The tier word of a cost line that is a range (`PriceTier.kind`, issue 21).
 pub const LONG_CONTEXT: &str = "long-context";
 
 /// The tokens the engine used outside the prompts that answered (the goal-check rounds, the prompts that failed), from the

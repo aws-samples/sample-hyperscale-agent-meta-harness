@@ -171,7 +171,7 @@ fn b787_the_flag_takes_one_available_engine_once_and_only_on_a_direct_start() {
     }
     let e = parsed(&["--engine", "pi"]).unwrap_err();
     assert!(
-        e.contains("cline, opencode"),
+        e.contains("cline, opencode, codex"),
         "the available engines are listed: {e}"
     );
     let e = parse(&[PROMPT, "--s3-only", "--engine", "opencode"])

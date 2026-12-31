@@ -790,6 +790,12 @@ pub const ROWS: &[Row] = &[
         controls: CONTROLS_1_90,
         ..row_with("1.94.0", INVOCATION_1_94, SLICE_1_90, REQUEST_1_90)
     },
+    // 1.95.0: `usageByModel` of a heartbeat, of turn-complete and of the Turn item, `lowUsd` of a cost line and
+    // `updating` of the limits answer are no member of the strict types, so every list is that of 1.94.0.
+    Row {
+        controls: CONTROLS_1_90,
+        ..row_with("1.95.0", INVOCATION_1_94, SLICE_1_90, REQUEST_1_90)
+    },
 ];
 
 /// The row of `protocol`; `None` for a version the table does not hold (older than [`OLDEST`], or newer than this build).

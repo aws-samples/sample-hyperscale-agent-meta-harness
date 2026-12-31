@@ -254,9 +254,9 @@ mod d1331fix_lone_dash_prompt;
 
 mod d1350pfix_watch_setting;
 
-mod d1390fix_exit_stalled_help;
-
 mod d135fix_region_notice;
+
+mod d1390fix_exit_stalled_help;
 
 mod d1399fix_continue_carry;
 
@@ -269,8 +269,6 @@ mod d1402fixfix_pause_words;
 mod d1402fixfixfix_paused_gap;
 
 mod d21fix_costs_render;
-
-mod d524pfix_panel_rows;
 
 mod d569qfix_synonym_spec_coverage;
 
@@ -454,8 +452,6 @@ mod i1324_unfinished_claim_card;
 
 mod i1331_prompt_reader;
 
-mod i1340_repair_words;
-
 mod i1331_prompt_source_box_help;
 
 mod i1331_prompt_source_conflicts;
@@ -466,6 +462,12 @@ mod i1332_codex_rows;
 
 mod i1332_unavailable_engine_rows;
 
+mod i1335_costs_active;
+
+mod i1339b_report_session_end;
+
+mod i1340_repair_words;
+
 mod i1349_review_group;
 
 mod i1350_watch_until;
@@ -473,8 +475,6 @@ mod i1350_watch_until;
 mod i1354_check_lines;
 
 mod i1355_silence_key;
-mod i1393_message_branch_words;
-mod i616_command_window_key;
 
 mod i1357_read_refusal_bound;
 
@@ -488,10 +488,6 @@ mod i1364_watch_events;
 
 mod i1365_base_pin_option;
 
-mod i1339b_report_session_end;
-
-mod i1400_allow_attached_secrets_option;
-
 mod i1368_session_list;
 
 mod i1369_memory_notices;
@@ -500,35 +496,59 @@ mod i1370_nonce_help;
 
 mod i1384_session_loaded_switch_notice;
 
+mod i1393_message_branch_words;
+
+mod i1396_acting_line;
+
 mod i1399_continue_carry;
+
+mod i1400_allow_attached_secrets_option;
 
 mod i1402_lost_sessions;
 
 mod i1410_answer_notes;
 
-mod i1396_acting_line;
-
 mod i1413_delivery_line;
-
-mod i16c_context_option;
 
 mod i1423_goal_card_resume;
 
+mod i1432_empty_attach_read;
+
 mod i1437_review_start;
+
+mod i1439_circle_card;
 
 mod i1459_lookup_wait_key;
 
 mod i1466_held_view;
 
-mod i1432_empty_attach_read;
-
 mod i1470_wording;
-
-mod i1475_failed_output_key;
 
 mod i1472_aws_env_credentials_key;
 
+mod i1475_failed_output_key;
+
 mod i1479_fetch_branch_option;
+
+mod i1490_opus_5_6;
+
+mod i1490d_default_model;
+
+mod i1494fix_cancel_card;
+
+mod i1495_aws_review;
+
+mod i1503_review_head_option;
+
+mod i1504_not_started;
+
+mod i1507_interrupts_per_session;
+
+mod i1510_closed_words;
+
+mod i1527_report_after_key;
+
+mod i16c_context_option;
 
 mod i21_costs_render;
 
@@ -566,9 +586,19 @@ mod i577_retry_request;
 
 mod i578_dox_setting;
 
+mod i590_report_tests_row;
+
 mod i600_code_search_rule;
 
 mod i603_harness_tools_texts;
+
+mod i616_command_window_key;
+
+mod i637_rust_setting;
+
+mod i637_rust_words;
+
+mod i686_card_files;
 
 mod i757_ticket_core;
 
@@ -763,29 +793,5 @@ mod utility_builtin;
 mod utility_purposes;
 
 mod utility_seams;
-
-mod i1335_costs_active;
-
-mod i590_report_tests_row;
-
-mod i686_card_files;
-
-mod i1490_opus_5_6;
-
-mod i1494fix_cancel_card;
-mod i1495_aws_review;
-
-mod i1490d_default_model;
-
-mod i1439_circle_card;
-mod i1503_review_head_option;
-
-mod i1507_interrupts_per_session;
-
-mod i1510_closed_words;
-
-mod i1527_report_after_key;
-
-mod i1504_not_started;
 
 mod i1544_pr_close_parse;

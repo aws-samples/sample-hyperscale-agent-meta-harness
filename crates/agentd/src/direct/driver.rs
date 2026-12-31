@@ -574,15 +574,6 @@ pub struct UsageTally {
     stale_streamed: Option<Usage>,
 }
 
-fn add_usage(a: Usage, b: Usage) -> Usage {
-    Usage {
-        input_tokens: a.input_tokens + b.input_tokens,
-        output_tokens: a.output_tokens + b.output_tokens,
-        cache_read_input_tokens: a.cache_read_input_tokens + b.cache_read_input_tokens,
-        cache_write_input_tokens: a.cache_write_input_tokens + b.cache_write_input_tokens,
-    }
-}
-
 impl UsageTally {
     /// A prompt of the live session was answered: `reported` is the usage its response carried, `streamed` the collector's latest figure.
     pub fn after_prompt(&mut self, reported: Option<Usage>, streamed: Option<Usage>) {
@@ -603,7 +594,7 @@ impl UsageTally {
         match (self.finished, self.session) {
             (None, s) => s,
             (f, None) => f,
-            (Some(f), Some(s)) => Some(add_usage(f, s)),
+            (Some(f), Some(s)) => Some(f.plus(s)),
         }
     }
 }
@@ -857,7 +848,7 @@ where
                 reviewed = Some((DirectReview::skipped(why), None));
             } else if let Watched::Done(Ok(done)) = &raw.watched {
                 let (prompt, started_round) =
-                    begin_round(rp, m, plan, &raw, done.clone(), stop.files, &inner, tree).await;
+                    begin_round(rp, m, plan, &raw, done, stop, collector, &inner, tree).await;
                 round = Some(started_round);
                 collector.set_prompt_origin(None);
                 stage = Some(Stage::Prompt(prompt));
@@ -1607,26 +1598,19 @@ where
         }));
     }
     // The modules and the recorder see the text as it was asked; the wire gets it through the engine's guard (none for most engines).
-    let wire = client.wire_text(text).into_owned();
+    let mut wire = client.wire_text(text).into_owned();
     // Issue 1511: the memory guard's sentences, behind the text the modules were told.
-    let wire = match collector.take_next_note() {
-        Some(n) => format!("{wire}\n\n{n}"),
-        None => wire,
-    };
+    let next_note = collector.take_next_note();
     // Issue 590: the harness notes of the first prompt (`DirectHook::first_prompt_note`) go behind it on the wire, until a prompt that carried
     // them is answered; the modules saw the prompt as asked.
     let first_notes = hooks.first_prompt_notes();
-    let wire = match &first_notes {
-        Some(n) => format!("{wire}\n\n{n}"),
-        None => wire,
-    };
     // Issue 1301: after an answer that reported a compaction, the prompt names the file that keeps the request, on the wire only: a
     // module knows its own prompt by its text.
     let note = collector.compaction_note();
-    let wire = match &note {
-        Some(n) => format!("{wire}\n\n{n}"),
-        None => wire,
-    };
+    for n in [&next_note, &first_notes, &note].into_iter().flatten() {
+        wire.push_str("\n\n");
+        wire.push_str(n);
+    }
     // Issue 1410: a module's mark of the prompt (the message module names the user's message a busy engine takes into a later run) is a text
     // block of its own after the text, so the first block is the text as before and the engine's run input ends with the mark.
     let mut blocks = vec![json!({ "type": "text", "text": wire })];
@@ -1645,6 +1629,7 @@ where
             collector,
         )
         .await;
+    let reply = collector.judged(reply);
     // The prompt is answered (or failed): the message ends, and what the 5 s spacing held back goes out.
     collector.message_ended();
     if !hooks.is_empty() {
@@ -1659,7 +1644,7 @@ where
             error: reply.as_ref().err(),
         }));
     }
-    let p = reply?;
+    let p = reply.inspect_err(|e| collector.note_failed(e))?;
     collector.prompt_answered(note.is_some());
     if first_notes.is_some() {
         hooks.first_prompt_notes_sent();
@@ -1669,6 +1654,9 @@ where
         collector.note_compaction();
     }
     let reported = read_usage(&p);
+    if let Some(u) = reported {
+        collector.note_answered(u);
+    }
     Ok((
         PromptDone {
             stop_reason: p
@@ -1897,14 +1885,15 @@ async fn begin_round(
     m: &Machine,
     plan: &PromptPlan,
     raw: &RawEnd,
-    done: PromptDone,
-    files: Option<u32>,
+    done: &PromptDone,
+    stop: Stop,
+    collector: &DirectCollector,
     inner: &Inner,
     tree: &dyn TreeProbe,
 ) -> (String, Round) {
     let (paths, total) = match m.w.tree.changed_files(FACTS_PATHS_ASKED).await {
         Some(c) => (c.paths, c.total),
-        None => (Vec::new(), files.unwrap_or(0)),
+        None => (Vec::new(), stop.files.unwrap_or(0)),
     };
     let top = rp.repo.base_top_level().await;
     // Issue 590: the base leg's report, when the run has one: under the engine's configuration root of the run whose stage loop keeps its
@@ -1922,10 +1911,10 @@ async fn begin_round(
     });
     let round = Round {
         started: Instant::now(),
-        usage_before: inner.usage.total(),
+        usage_before: collector.with_failed_usage(inner.usage.total()),
         fp_before: tree.fingerprint().await,
         head_before: rp.repo.head().await,
-        done,
+        done: done.clone(),
         message: raw.message.clone(),
     };
     let prompt = render(&rp.text, &rp.base, &facts);
@@ -1998,7 +1987,7 @@ async fn end_round(
     } else {
         Some(r.message)
     };
-    let after = inner.usage.total();
+    let after = collector.with_failed_usage(inner.usage.total());
     // Tokens only when the engine reported something for the round; a total that did not move says nothing, it is not zero.
     // The cache reads and writes are taken the same way as the input and the output (issue 1094).
     let (input_tokens, output_tokens, cache_read_input_tokens, cache_write_input_tokens) =

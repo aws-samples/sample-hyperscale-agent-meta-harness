@@ -159,6 +159,7 @@ pub const THROTTLED_RUNS_CHECK: &str = "throttled-runs";
 use crate::meters::tokens_text;
 use crate::render::model_name;
 use crate::sanitize::sanitize_line;
+use crate::update::{STAGE_UPDATING, UPDATING_WORDS};
 use harness_protocol::api::v1::QuotaState;
 use harness_protocol::limits::{LimitKind, UseState};
 
@@ -328,8 +329,16 @@ fn run_words(t: &ThrottledRun) -> String {
 /// The `session-limits` line (when the stage read a limit or a count) and the `throttled-runs` line (when the stage read a limit, holds a
 /// throttled run or could not read every active run) from the answer of `GET /v1/limits`; none for an answer with none of these.
 /// An unread limit, a run a throttled retry holds back and a look that did not read every active run make a WARN; neither line fails.
+/// Issue 864: the WARN `stage-updating` comes first while a deploy holds the stage.
 pub fn limits_lines(answer: &LimitsResponse) -> Vec<DoctorLine> {
     let mut out = Vec::new();
+    if answer.updating {
+        out.push(DoctorLine {
+            name: STAGE_UPDATING,
+            warn: true,
+            detail: UPDATING_WORDS.to_string(),
+        });
+    }
     // A stage that read no limit, holds no throttled run and read every active run has nothing to say (a stage whose role reads nothing, the
     // stand-in stages of the tests): no line, as `model-quotas` adds none for a list without quotas.
     if answer.limits.is_empty() && answer.throttled.is_empty() && !answer.partial {

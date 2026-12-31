@@ -515,7 +515,7 @@ async fn i1515_a_step_that_failed_is_done_by_the_next_try() {
 type Running<'a> = Pin<Box<dyn Future<Output = bool> + 'a>>;
 
 /// Polls `f` until it was suspended `n` times or ended: its answer, `None` when it did not end.
-async fn polls<F: Future + Unpin>(f: &mut F, n: usize) -> Option<F::Output> {
+pub async fn polls<F: Future + Unpin>(f: &mut F, n: usize) -> Option<F::Output> {
     let mut left = n;
     poll_fn(|cx| {
         while left > 0 {

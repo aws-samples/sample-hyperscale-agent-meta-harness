@@ -41,6 +41,7 @@ use crate::git::{Git, Remote};
 use crate::git_tries::within_operation;
 use crate::ports::{Allowlist, Blobs, FollowUpIntents, PutMeta};
 use crate::repo_names::RepoNames;
+use crate::risk_model::RecordRead;
 use crate::throttle;
 use harness_protocol::delivery_problem::{pushed_note, run_branch};
 use harness_protocol::direct::{
@@ -318,6 +319,9 @@ pub struct PushPrRequest {
     /// request without a base.
     #[serde(default)]
     pub workflow_base: Option<String>,
+    /// Issue 762: the commit the packager makes the risk report of this run from; absent from an earlier release, and then no line quotes it.
+    #[serde(default)]
+    pub risk_base: Option<String>,
 }
 
 /// Issue 1114: the branch a run started from (`refs/heads/<branch>`, a branch other than main) and the commit it had when the run started.
@@ -1936,7 +1940,7 @@ impl<C: CodeCommit, A: Allowlist + FollowUpIntents, B: Blobs, R: Remotes> Gatewa
         let downloaded =
             crate::bundle::download_verified(&self.blobs, &self.bucket, work.path(), &r.run_id)
                 .await?;
-        let (head, _) = crate::export::delivered_head(
+        let (head, export) = crate::export::delivered_head(
             &self.git,
             &downloaded,
             work.path(),
@@ -1944,15 +1948,13 @@ impl<C: CodeCommit, A: Allowlist + FollowUpIntents, B: Blobs, R: Remotes> Gatewa
             &r.head_sha,
         )
         .await?;
-        let flattened;
-        let r = if head != r.head_sha {
-            let mut copy = r.clone();
-            copy.head_sha = head;
-            flattened = copy;
-            &flattened
-        } else {
-            r
-        };
+        let mut r = r.clone();
+        r.head_sha = head;
+        // The report of a flattened export is made from its parent, as the packager makes it.
+        if let Some(crate::export::Delivered::Flattened(Some(parent))) = export {
+            r.risk_base = Some(parent);
+        }
+        let r = &r;
         let loaded = crate::bundle::load_downloaded(
             &self.git,
             &downloaded,
@@ -2001,10 +2003,12 @@ impl<C: CodeCommit, A: Allowlist + FollowUpIntents, B: Blobs, R: Remotes> Gatewa
         // Issue 1319: the description names what the run kept under `.ham/held-back/`, and the workflow files a pull request that takes
         // them holds; both read from the head before anything is pushed.
         let description = self.with_held_back(r, &loaded.repo, &description).await;
-        // Issue 301: then the lockfiles of the head that name the session's package proxy, as a text of its own.
+        // Issue 301: then the lockfiles of the head that name the session's package proxy. Issue 762: and the line of the risk report.
+        let repo = loaded.repo.as_path();
+        let description = self.with_proxy_lockfiles(r, repo, &description).await;
         let description = self
-            .with_proxy_lockfiles(r, &loaded.repo, &description)
-            .await;
+            .with_risk_line(r, repo, work.path(), description)
+            .await?;
         // Issue 457: after a squash merge of the earlier pull request the description says that the list repeats its changes; every input is
         // the request's or the aim's, so a retry that reads the same aim writes the same description.
         let description = match (&follow, &aim) {
@@ -2272,37 +2276,13 @@ impl<C: CodeCommit, A: Allowlist + FollowUpIntents, B: Blobs, R: Remotes> Gatewa
                 return r.description.clone();
             }
         };
-        // The paths are the engine's names: the section is scanned like the description, and a section the scan flags is left out whole.
-        let text = [crate::outgoing::Outgoing::text(
-            "pull request description",
+        self.with_text(
+            r,
+            &r.description,
             &section,
-        )];
-        match crate::outgoing::leave_out_flagged(&self.gitleaks_bin, &self.work_root, &text).await {
-            Ok(left) if left.iter().all(Option::is_none) => {}
-            Ok(_) => {
-                eprintln!(
-                    "repo-gateway: run {}: the scan flagged the section on what the end commit took in, so the description leaves it out",
-                    r.run_id
-                );
-                return r.description.clone();
-            }
-            Err(e) => {
-                eprintln!(
-                    "repo-gateway: run {}: the section on what the end commit took in was not scanned, so the description leaves it out: {e}",
-                    r.run_id
-                );
-                return r.description.clone();
-            }
-        }
-        let whole = format!("{}\n\n{section}", r.description);
-        if whole.chars().count() > PR_DESCRIPTION_MAX_CHARS {
-            eprintln!(
-                "repo-gateway: run {}: the section on what the end commit took in would make the description longer than CodeCommit allows, so it is left out",
-                r.run_id
-            );
-            return r.description.clone();
-        }
-        whole
+            "the section on what the end commit took in",
+        )
+        .await
     }
 
     /// Issue 1319: `description` with the sentence on the workflow files the pull request holds or removes (a run with `workflowFiles`) and the
@@ -2350,36 +2330,9 @@ impl<C: CodeCommit, A: Allowlist + FollowUpIntents, B: Blobs, R: Remotes> Gatewa
         if added.is_empty() {
             return description.to_string();
         }
-        let text: Vec<_> = added
-            .iter()
-            .map(|a| crate::outgoing::Outgoing::text("pull request description", a))
-            .collect();
-        match crate::outgoing::leave_out_flagged(&self.gitleaks_bin, &self.work_root, &text).await {
-            Ok(left) if left.iter().all(Option::is_none) => {}
-            Ok(_) => {
-                eprintln!(
-                    "repo-gateway: run {}: the scan flagged the text on what the run held back, so the description leaves it out",
-                    r.run_id
-                );
-                return description.to_string();
-            }
-            Err(e) => {
-                eprintln!(
-                    "repo-gateway: run {}: the text on what the run held back was not scanned, so the description leaves it out: {e}",
-                    r.run_id
-                );
-                return description.to_string();
-            }
-        }
-        let whole = format!("{description}\n\n{}", added.join("\n\n"));
-        if whole.chars().count() > PR_DESCRIPTION_MAX_CHARS {
-            eprintln!(
-                "repo-gateway: run {}: the text on what the run held back would make the description longer than CodeCommit allows, so it is left out",
-                r.run_id
-            );
-            return description.to_string();
-        }
-        whole
+        let what = "the text on what the run held back";
+        self.with_text(r, description, &added.join("\n\n"), what)
+            .await
     }
 
     /// Issue 301: `description` with the section on the lockfiles of the head that name the session's package proxy
@@ -2408,36 +2361,103 @@ impl<C: CodeCommit, A: Allowlist + FollowUpIntents, B: Blobs, R: Remotes> Gatewa
                 return description.to_string();
             }
         };
-        let text = [crate::outgoing::Outgoing::text(
-            "pull request description",
-            &section,
-        )];
-        match crate::outgoing::leave_out_flagged(&self.gitleaks_bin, &self.work_root, &text).await {
-            Ok(left) if left.iter().all(Option::is_none) => {}
-            Ok(_) => {
-                eprintln!(
-                    "repo-gateway: run {}: the scan flagged the section on the lockfiles that name the package proxy, so the description leaves it out",
-                    r.run_id
-                );
-                return description.to_string();
+        let what = "the section on the lockfiles that name the package proxy";
+        self.with_text(r, description, &section, what).await
+    }
+
+    /// Issue 762: `description` with the one line of the risk report ([`crate::risk::Report::line`]), made as the packager makes `RISK.md`:
+    /// from the same bundle, base, test report and model's record. No report (the policy switches it off, or it cannot be made) is no line.
+    /// A read of the bucket that can pass on a retry is the call's error, before the push: a retried request must send the same description.
+    async fn with_risk_line(
+        &self,
+        r: &PushPrRequest,
+        repo: &Path,
+        work: &Path,
+        description: String,
+    ) -> Result<String, DeliveryError> {
+        let Some(base) = r.risk_base.as_deref() else {
+            return Ok(description);
+        };
+        let report = self.evidence(r, work, crate::packager::TEST_REPORT).await?;
+        let report = report.map(std::fs::read).transpose()?;
+        let model = self.evidence(r, work, crate::risk_model::RECORD).await?;
+        let model = model.map_or(RecordRead::Absent, |f| RecordRead::of_file(&f));
+        let made = crate::risk::compute(
+            &self.git,
+            repo,
+            &r.run_id,
+            Some(base),
+            &r.head_sha,
+            report.as_deref(),
+            &model,
+        );
+        Ok(match made.await {
+            Ok(Some(report)) => {
+                self.with_text(
+                    r,
+                    &description,
+                    &report.line(),
+                    "the line on the risk report",
+                )
+                .await
             }
+            Ok(None) => description,
             Err(e) => {
                 eprintln!(
-                    "repo-gateway: run {}: the section on the lockfiles that name the package proxy was not scanned, so the description leaves it out: {e}",
+                    "repo-gateway: run {}: the risk report was not made, so the description has no line of it: {e}",
                     r.run_id
                 );
-                return description.to_string();
+                description
             }
+        })
+    }
+
+    /// The run's evidence object `rel` as a file in `work`; `None` when it is not there, for which S3 answers `AccessDenied`: the role may
+    /// not list the bucket.
+    async fn evidence(
+        &self,
+        r: &PushPrRequest,
+        work: &Path,
+        rel: &str,
+    ) -> Result<Option<PathBuf>, DeliveryError> {
+        let file = work.join(rel.replace('/', "-"));
+        let key = format!("runs/{}/{rel}", r.run_id);
+        match self.blobs.get_to_file(&key, &file).await {
+            Err(DeliveryError::AccessDenied(_)) => Ok(None),
+            read => Ok(read?.map(|_| file)),
         }
-        let whole = format!("{description}\n\n{section}");
-        if whole.chars().count() > PR_DESCRIPTION_MAX_CHARS {
-            eprintln!(
-                "repo-gateway: run {}: the section on the lockfiles that name the package proxy would make the description longer than CodeCommit allows, so it is left out",
-                r.run_id
-            );
-            return description.to_string();
-        }
-        whole
+    }
+
+    /// `description` with `text`, which `what` names in the log, after it. The text can hold the engine's names: it is scanned like the
+    /// description, and left out whole when the scan flags it or cannot run, or when it would pass CodeCommit's limit.
+    async fn with_text(
+        &self,
+        r: &PushPrRequest,
+        description: &str,
+        text: &str,
+        what: &str,
+    ) -> String {
+        let texts = [crate::outgoing::Outgoing::text(
+            "pull request description",
+            text,
+        )];
+        let scan = crate::outgoing::leave_out_flagged(&self.gitleaks_bin, &self.work_root, &texts);
+        let why = match scan.await {
+            Ok(left) if left.iter().any(Option::is_some) => "is flagged by the scan".to_string(),
+            Ok(_) => {
+                let whole = format!("{description}\n\n{text}");
+                if whole.chars().count() <= PR_DESCRIPTION_MAX_CHARS {
+                    return whole;
+                }
+                "would make the description longer than CodeCommit allows".to_string()
+            }
+            Err(e) => format!("was not scanned ({e})"),
+        };
+        eprintln!(
+            "repo-gateway: run {}: {what} {why}, so the description leaves it out",
+            r.run_id
+        );
+        description.to_string()
     }
 
     /// Whether the pull request already carries the check rule (`GetPullRequest`).

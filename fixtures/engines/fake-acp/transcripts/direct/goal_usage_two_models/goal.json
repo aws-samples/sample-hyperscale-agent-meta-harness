@@ -1,0 +1,58 @@
+{
+  "transcripts": "writes_files",
+  "session_usage": true,
+  "first": {
+    "text": "",
+    "status": "failed",
+    "reply": "timeout",
+    "error": "The operation timed out.",
+    "usage": {
+      "input": 100,
+      "output": 10,
+      "cacheRead": 1000,
+      "cacheWrite": 50
+    }
+  },
+  "rounds": [
+    {
+      "text": "",
+      "status": "failed",
+      "reply": "timeout",
+      "error": "The operation timed out.",
+      "usage": {
+        "input": 200,
+        "output": 20,
+        "cacheRead": 2000,
+        "cacheWrite": 60
+      }
+    },
+    {
+      "text": "I wrote the result on the other route.",
+      "edit": {
+        "path": "notes/result.txt",
+        "text": "the work after the switch\n"
+      },
+      "usage": {
+        "input": 300,
+        "output": 30,
+        "cacheRead": 3000,
+        "cacheWrite": 70
+      }
+    },
+    {
+      "text": "Goal marked complete.",
+      "complete": "all done",
+      "usage": {
+        "input": 400,
+        "output": 40,
+        "cacheRead": 300000,
+        "cacheWrite": 80
+      },
+      "delay_ms": 300
+    }
+  ],
+  "queued": {
+    "text": "I stopped before the result was written.",
+    "status": "completed"
+  }
+}

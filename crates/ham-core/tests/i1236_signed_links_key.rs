@@ -60,7 +60,15 @@ fn i1236_the_key_is_written_read_and_listed_in_the_user_guide() {
     assert!(set_key(&Default::default(), "ui.signed_links", "maybe").is_err());
 
     let line = "| `ui.signed_links` | true or false | on | none | `HAMH_NO_SIGNED_LINKS` (forces off) | now |";
-    assert_eq!(reference_markdown().lines().rev().nth(21), Some(line));
+    // It stands right after the row of its neighbour.
+    let table = reference_markdown();
+    let lines: Vec<&str> = table.lines().collect();
+    let at = lines.iter().position(|l| *l == line).unwrap();
+    assert!(
+        lines[at - 1].starts_with("| `ui.new_run_layout` |"),
+        "{}",
+        lines[at - 1]
+    );
     let guide = std::fs::read_to_string(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/user-guide.md"),
     )

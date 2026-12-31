@@ -102,7 +102,7 @@ When the user requests a durable behavior change, record it here or in the relev
 ## Purpose
 
 A serverless AWS service on Amazon Bedrock AgentCore. One prompt in the thin TUI `ham` starts a
-remote goal loop of coding agents (Cline, the default, and OpenCode run, Codex runs as a preview behind `engine.preview`, and each run uses the one you choose; Pi, etc. are the harnesses the engine adapter design is meant for) on any smoke-tested
+remote goal loop of coding agents (Cline, the default, OpenCode and Codex run, Codex with the GPT models only, and each run uses the one you choose; Pi, etc. are the harnesses the engine adapter design is meant for) on any smoke-tested
 Bedrock model. The run keeps going with the laptop closed and returns what you can use without a git host: an S3 zip of
 fully tested code (downloaded by `ham pull` or by the TUI), a local git clone of it on your machine through `ham clone` (built from the
 `repo.bundle` every zip carries), and, for the runs that target a CodeCommit repository, a CodeCommit pull request link.

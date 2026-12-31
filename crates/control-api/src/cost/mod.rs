@@ -1,11 +1,11 @@
 //! Per-run token cost: tokens times the pinned price table (`prices.json`,
 //! USD per 1M tokens for input, cache write, cache read and output). `GET /v1/runs/{runId}` shows
 //! the run's cost from its turns' engine-reported usage by model and engine; `ham` prints it on the final card.
-//! A row may carry a long-context tier (issue 21), which [`run_cost`] applies turn by turn; every priced line carries the part of
+//! A row may carry a long-context tier (issue 21), which [`run_cost`] applies request by request; every priced line carries the part of
 //! its USD that the prompt-cache writes and reads cost.
 
 use harness_protocol::api::v1::{CostLine, PriceTier, RunCost};
-use harness_protocol::common::{Engine, Usage};
+use harness_protocol::common::{CallSize, Engine, Usage};
 use harness_protocol::store::{AgentItem, TurnItem};
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -36,8 +36,10 @@ pub struct ModelPrice {
 
 /// The tier word of a request at or below a row's threshold (`PriceTier.kind`).
 pub const STANDARD_TIER: &str = "standard";
-/// The tier word of a request above it, and the one kind a row's `tier` may have.
+/// The one kind a row's `tier` may have, and the tier word of a line that holds a total above the threshold: a range.
 pub const LONG_CONTEXT_TIER: &str = "long-context";
+/// The tier word of a line with requests above the threshold, each priced at its own size.
+pub const PER_CALL_TIER: &str = "per-call";
 
 /// Issue 21: a long-context tier of a price row. A request whose input tokens (uncached input, cache reads and cache writes) are above
 /// `aboveInputTokens` is billed whole at these four prices, USD per 1M tokens.
@@ -102,13 +104,6 @@ impl Rates {
     }
 }
 
-/// The input tokens a tier judges: the whole prompt, uncached input plus cache reads plus cache writes.
-pub fn prompt_tokens(u: &Usage) -> u64 {
-    u.input_tokens
-        .saturating_add(u.cache_read_input_tokens)
-        .saturating_add(u.cache_write_input_tokens)
-}
-
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PriceTable {
@@ -168,7 +163,7 @@ impl PriceTable {
     }
 
     /// The USD cost of `usage` on `model_id` at the row's base rates; `None` for a model without a row. A tier is not applied: `usage`
-    /// may be the sum of many requests ([`run_cost`] judges each turn).
+    /// may be the sum of many requests ([`run_cost`] knows their sizes).
     pub fn usd(&self, model_id: &str, usage: &Usage) -> Option<f64> {
         self.price(model_id).map(|p| Rates::of_row(p).usd(usage))
     }
@@ -194,24 +189,38 @@ pub fn round_usd(x: f64) -> f64 {
     (x * 1_000_000.0).round() / 1_000_000.0
 }
 
-pub fn add_usage(total: &mut Usage, u: &Usage) {
-    total.input_tokens += u.input_tokens;
-    total.output_tokens += u.output_tokens;
-    total.cache_read_input_tokens += u.cache_read_input_tokens;
-    total.cache_write_input_tokens += u.cache_write_input_tokens;
-}
-
-/// `total` less `part`, a part of it.
-fn minus(total: &Usage, part: &Usage) -> Usage {
-    Usage {
-        input_tokens: total.input_tokens.saturating_sub(part.input_tokens),
-        output_tokens: total.output_tokens.saturating_sub(part.output_tokens),
-        cache_read_input_tokens: total
-            .cache_read_input_tokens
-            .saturating_sub(part.cache_read_input_tokens),
-        cache_write_input_tokens: total
-            .cache_write_input_tokens
-            .saturating_sub(part.cache_write_input_tokens),
+/// The line of a priced model: its short requests, its long ones and the totals that may hold either.
+fn priced_line(
+    row: &ModelPrice,
+    model_id: String,
+    engine: Engine,
+    [short, long, unsplit]: [Usage; 3],
+) -> CostLine {
+    let usage = short.plus(long).plus(unsplit);
+    let base = Rates::of_row(row);
+    let high = row.tier.as_ref().map_or(base, Rates::of_tier);
+    let above = long.plus(unsplit);
+    let most = |part: fn(Rates, &Usage) -> f64| part(base, &short) + part(high, &above);
+    let none = Usage::default();
+    let range = row.tier.is_some() && unsplit != none;
+    let least = base.usd(&short.plus(unsplit)) + high.usd(&long);
+    CostLine {
+        tier: row.tier.as_ref().map(|t| PriceTier {
+            kind: match (range, long != none) {
+                (true, _) => LONG_CONTEXT_TIER,
+                (false, true) => PER_CALL_TIER,
+                (false, false) => STANDARD_TIER,
+            }
+            .to_string(),
+            threshold_tokens: Some(t.above_input_tokens),
+        }),
+        model_id,
+        engine,
+        usage,
+        usd: round_usd(most(Rates::usd)),
+        low_usd: range.then(|| round_usd(least)),
+        cache_write_usd: Some(round_usd(most(Rates::cache_write_usd))),
+        cache_read_usd: Some(round_usd(most(Rates::cache_read_usd))),
     }
 }
 
@@ -223,12 +232,11 @@ fn minus(total: &Usage, part: &Usage) -> Usage {
 /// conversation summaries declare as the tokens of the prompts that answered
 /// ([`answered_of_turns`]); `answeredTokens` is their sum over the turns that are in the lines.
 ///
-/// Issue 21: a model whose row has a tier is priced turn by turn. A Turn item holds the sum of its requests and no record holds the
-/// size of one request, so a turn whose prompt ([`prompt_tokens`]) is at or below the threshold cannot hold a request above it and is
-/// priced at the base rate, exactly; a turn above it is priced at the tier, the most it can cost. The line's `tier` is `standard` when
-/// every turn was at or below the threshold, and `long-context` when one was above it: then `usd` is the high end of a range whose low
-/// end is the base rate. A row without a tier prices the line's sum as it always did, and its line names no tier. Issue 845: every
-/// priced line carries the part of `usd` that its cache writes and its cache reads cost, at the rates each turn was priced at.
+/// Issues 894, 21 and 1290: every request is priced at its own model and size, from the sums the worker sent (`usageByModel`): `short` at the
+/// row's base rates and `long` at its tier. An `unsplit` sum is a total above the threshold whose requests the engine did not tell apart: the
+/// tier is the most it can cost (`usd`) and the base rate the least (`lowUsd`). What a turn holds beyond its sums, and the whole turn of a worker
+/// without them, is one total of the run's own model: `short` at or below the threshold, since no request in it can be above, else `unsplit`.
+/// Issue 845: every priced line carries the part of `usd` that its cache writes and its cache reads cost.
 pub fn run_cost(
     agents: &[AgentItem],
     turns: &[TurnItem],
@@ -237,8 +245,13 @@ pub fn run_cost(
 ) -> Option<RunCost> {
     let by_agent: BTreeMap<&str, &AgentItem> =
         agents.iter().map(|a| (a.agent_id.as_str(), a)).collect();
-    // Per line: the usage of every turn, and the usage of the turns above the row's threshold.
-    let mut lines: BTreeMap<(String, Engine), (Usage, Usage)> = BTreeMap::new();
+    // Per line: the short requests, the long ones and the totals that may hold either.
+    let mut lines: BTreeMap<(String, Engine), [Usage; 3]> = BTreeMap::new();
+    let mut count = |model: &str, engine: Engine, size: CallSize, tokens: Usage| {
+        let line = lines.entry((model_of(model).to_string(), engine));
+        let sum = &mut line.or_default()[size as usize];
+        *sum = sum.plus(tokens);
+    };
     let mut without = 0u32;
     // The tokens of the prompts that answered, over exactly the turns whose usage goes into the lines. One of them without
     // a declared number, or a sum past the largest number, and there is no number.
@@ -246,17 +259,22 @@ pub fn run_cost(
     for t in turns {
         // Issue 1335: a turn counts what it reported at its end, else the newest live figure of its session.
         let counted = t.counted_usage();
-        match (counted.as_ref(), by_agent.get(t.agent_id.as_str())) {
+        match (counted, by_agent.get(t.agent_id.as_str())) {
             (Some(u), Some(a)) => {
-                let model = model_of(&a.model_id).to_string();
-                let long = prices
-                    .price(&model)
-                    .and_then(|p| p.tier.as_ref())
-                    .is_some_and(|tier| prompt_tokens(u) > tier.above_input_tokens);
-                let (all, above) = lines.entry((model, a.engine)).or_default();
-                add_usage(all, u);
-                if long {
-                    add_usage(above, u);
+                let mut rest = u;
+                for part in &t.usage_by_model {
+                    count(&part.model_id, a.engine, part.size, part.usage);
+                    rest = rest.less(part.usage);
+                }
+                if rest != Usage::default() || t.usage_by_model.is_empty() {
+                    let tier = prices.price(&a.model_id).and_then(|p| p.tier.as_ref());
+                    let above = tier.is_some_and(|t| rest.prompt_tokens() > t.above_input_tokens);
+                    let size = if above {
+                        CallSize::Unsplit
+                    } else {
+                        CallSize::Short
+                    };
+                    count(&a.model_id, a.engine, size, rest);
                 }
                 answered_sum = answered_sum.and_then(|sum| {
                     answered
@@ -273,7 +291,7 @@ pub fn run_cost(
     let mut unpriced: Vec<String> = Vec::new();
     let lines = lines
         .into_iter()
-        .map(|((model_id, engine), (usage, above))| {
+        .map(|((model_id, engine), [short, long, unsplit])| {
             let Some(row) = prices.price(&model_id) else {
                 if !unpriced.contains(&model_id) {
                     unpriced.push(model_id.clone());
@@ -281,48 +299,15 @@ pub fn run_cost(
                 return CostLine {
                     model_id,
                     engine,
-                    usage,
+                    usage: short.plus(long).plus(unsplit),
                     usd: 0.0,
                     tier: None,
+                    low_usd: None,
                     cache_write_usd: None,
                     cache_read_usd: None,
                 };
             };
-            let base = Rates::of_row(row);
-            let (usd, cache_write, cache_read) = match &row.tier {
-                Some(tier) if above != Usage::default() => {
-                    let rest = minus(&usage, &above);
-                    let high = Rates::of_tier(tier);
-                    (
-                        base.usd(&rest) + high.usd(&above),
-                        base.cache_write_usd(&rest) + high.cache_write_usd(&above),
-                        base.cache_read_usd(&rest) + high.cache_read_usd(&above),
-                    )
-                }
-                // Every turn at the base rate: the sum priced as it always was.
-                _ => (
-                    base.usd(&usage),
-                    base.cache_write_usd(&usage),
-                    base.cache_read_usd(&usage),
-                ),
-            };
-            CostLine {
-                tier: row.tier.as_ref().map(|t| PriceTier {
-                    kind: if above == Usage::default() {
-                        STANDARD_TIER
-                    } else {
-                        LONG_CONTEXT_TIER
-                    }
-                    .to_string(),
-                    threshold_tokens: Some(t.above_input_tokens),
-                }),
-                model_id,
-                engine,
-                usage,
-                usd: round_usd(usd),
-                cache_write_usd: Some(round_usd(cache_write)),
-                cache_read_usd: Some(round_usd(cache_read)),
-            }
+            priced_line(row, model_id, engine, [short, long, unsplit])
         })
         .collect();
     Some(RunCost {
@@ -345,29 +330,15 @@ pub fn counted_sum(turns: &[TurnItem]) -> Option<Usage> {
     turns
         .iter()
         .filter_map(TurnItem::counted_usage)
-        .reduce(|a, b| Usage {
-            input_tokens: a.input_tokens.saturating_add(b.input_tokens),
-            output_tokens: a.output_tokens.saturating_add(b.output_tokens),
-            cache_read_input_tokens: a
-                .cache_read_input_tokens
-                .saturating_add(b.cache_read_input_tokens),
-            cache_write_input_tokens: a
-                .cache_write_input_tokens
-                .saturating_add(b.cache_write_input_tokens),
-        })
+        .reduce(Usage::plus)
 }
 
 /// The tokens a run's turns reported: the four kinds of token on every line of its cost (`RunDetail.tokensUsed`). The sum the delivery card
 /// prints; 0 until a turn reports usage.
 pub fn total_tokens(cost: Option<&RunCost>) -> u64 {
     cost.map_or(0, |c| {
-        c.lines.iter().fold(0u64, |sum, l| {
-            let u = &l.usage;
-            sum.saturating_add(u.input_tokens)
-                .saturating_add(u.output_tokens)
-                .saturating_add(u.cache_read_input_tokens)
-                .saturating_add(u.cache_write_input_tokens)
-        })
+        let lines = c.lines.iter().map(|l| l.usage.total());
+        lines.fold(0, u64::saturating_add)
     })
 }
 
@@ -376,24 +347,14 @@ pub fn total_usd(cost: &RunCost) -> f64 {
     round_usd(cost.lines.iter().map(|l| l.usd).sum())
 }
 
-/// Review of issue 21: the least one cost line can cost. A `long-context` line's sessions passed the threshold in sum, and no record says
-/// whether one request did: every request may have been short, so the line's usage at the row's base rates is its low end. Every other line
-/// has one price, its `usd`.
-pub fn line_low_usd(line: &CostLine, prices: &PriceTable) -> f64 {
-    let long = line
-        .tier
-        .as_ref()
-        .is_some_and(|t| t.kind == LONG_CONTEXT_TIER);
-    match prices.price(&line.model_id) {
-        Some(row) if long => round_usd(Rates::of_row(row).usd(&line.usage)),
-        _ => line.usd,
-    }
+/// The least one cost line can cost: `usd` for a line that is exact.
+pub fn line_low_usd(line: &CostLine) -> f64 {
+    line.low_usd.unwrap_or(line.usd)
 }
 
-/// The least a run can cost (`RunDetail.costUsd`): the sum of [`line_low_usd`]. It equals [`total_usd`] for a run with no `long-context`
-/// line; for one with such a line it is the low end of the range whose high end the lines' `usd` give.
-pub fn total_low_usd(cost: &RunCost, prices: &PriceTable) -> f64 {
-    round_usd(cost.lines.iter().map(|l| line_low_usd(l, prices)).sum())
+/// The least a run can cost (`RunDetail.costUsd`): [`total_usd`] for a run whose every line is exact.
+pub fn total_low_usd(cost: &RunCost) -> f64 {
+    round_usd(cost.lines.iter().map(line_low_usd).sum())
 }
 
 /// What the Turn items of a run (raw attributes) declare as the tokens of the prompts that answered: the member

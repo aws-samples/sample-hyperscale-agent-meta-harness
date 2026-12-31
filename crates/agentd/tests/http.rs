@@ -372,6 +372,7 @@ async fn events_and_heartbeats_are_signed_posts_to_the_internal_api() {
     assert_eq!(resp.accepted, 0);
     assert_eq!(resp.pending.len(), 1);
     sink.heartbeat(HeartbeatRequest {
+        usage_by_model: Vec::new(),
         run_id: "run1".into(),
         agent_id: "a1".into(),
         turn: 1,

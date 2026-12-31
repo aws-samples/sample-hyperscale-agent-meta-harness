@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 
 /// A `codex` profile of the test's own (the engine's profile is another change): the fake engine in place of the adapter, its model reported
 /// through `FAKE_ACP_MODEL`.
-fn codex_profile() -> String {
+pub(crate) fn codex_profile() -> String {
     let transcripts = common::repo_root().join("fixtures/engines/fake-acp/transcripts");
     format!(
         "schemaVersion = 1\nname = \"codex\"\nversion = \"2.13.0\"\nhiddenPaths = [\".fake-acp\"]\nenvRemove = [\"AWS_BEARER_TOKEN_BEDROCK\"]\n\n\

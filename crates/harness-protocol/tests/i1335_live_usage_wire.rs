@@ -180,6 +180,24 @@ fn i1335_the_counted_usage_is_the_reported_usage_else_the_live_figure() {
     );
 }
 
+/// Issue 894: the sums by model can hold requests that no answer reported; the turn counts them.
+#[test]
+fn i894_the_counted_usage_is_never_less_than_the_sums_by_model() {
+    let sum = |size: &str| json!({"modelId": "m", "size": size, "usage": usage(10)});
+    let sums = json!([sum("short"), sum("long")]);
+    let both = usage(10).plus(usage(10));
+    for (members, want) in [
+        (json!({"usageByModel": sums}), both),
+        (json!({"usage": usage(5), "usageByModel": sums}), both),
+        (
+            json!({"liveUsage": usage(50), "usageByModel": sums}),
+            usage(50),
+        ),
+    ] {
+        assert_eq!(turn_with(members).counted_usage(), Some(want));
+    }
+}
+
 #[test]
 fn i1335_only_a_turn_with_a_live_figure_and_no_end_is_live_open() {
     let live = serde_json::to_value(usage(10)).unwrap();

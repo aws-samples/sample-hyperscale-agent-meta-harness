@@ -15,7 +15,7 @@ fn rows(text: &str) -> Vec<&str> {
 #[test]
 fn i892_each_row_of_a_list_of_two_engines_names_its_engine() {
     let list = builtin_catalog().list();
-    let text = render_models_with(&list, None, harness_protocol::common::Engine::DEFAULT, &[]);
+    let text = render_models_with(&list, None, harness_protocol::common::Engine::DEFAULT);
     let header = text.lines().next().unwrap();
     assert!(
         header.contains("engine"),
@@ -43,7 +43,6 @@ fn i892_the_next_run_mark_stands_on_the_row_of_the_runs_engine_only() {
         &list,
         Some((SONNET, ModelSource::BuiltIn)),
         harness_protocol::common::Engine::DEFAULT,
-        &[],
     );
     let marked: Vec<&str> = rows(&text)
         .into_iter()
@@ -61,7 +60,7 @@ fn i892_the_next_run_mark_stands_on_the_row_of_the_runs_engine_only() {
 #[test]
 fn i892_the_notes_of_a_list_of_two_engines_name_the_engine() {
     let list = builtin_catalog().list();
-    let text = render_models_with(&list, None, harness_protocol::common::Engine::DEFAULT, &[]);
+    let text = render_models_with(&list, None, harness_protocol::common::Engine::DEFAULT);
     let notes: Vec<&str> = text
         .split("\nNotes:\n")
         .nth(1)
@@ -88,7 +87,6 @@ fn i892_a_list_of_one_engine_prints_as_before() {
         &builtin().list(),
         Some((SONNET, ModelSource::BuiltIn)),
         harness_protocol::common::Engine::DEFAULT,
-        &[],
     );
     assert_eq!(
         text.lines().next().unwrap(),

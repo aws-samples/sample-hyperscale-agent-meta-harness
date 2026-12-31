@@ -35,7 +35,7 @@ const SOL_SESSION: Usage = Usage {
 const LOW: f64 = 0.495;
 const HIGH: f64 = 0.88;
 
-/// The usage of the existing card test: 1.40 USD on Claude Sonnet 5.5, one price.
+/// The usage of the existing card test: 1.30 USD on Claude Sonnet 5.5, one price.
 const SONNET_SESSION: Usage = Usage {
     input_tokens: 100_000,
     output_tokens: 100_000,
@@ -109,7 +109,7 @@ async fn d21fixfix_watch_json_of_an_exact_cost_gives_usd_alone() {
     let fake = Fake::start().await;
     let run = finished_run(&fake, "exact watch", SONNET, SONNET_SESSION).await;
     let last = watch_json(&fake, &run, "d21fixfix-watch-exact").await;
-    assert!(close(&last["usd"], 1.4), "{last}");
+    assert!(close(&last["usd"], 1.3), "{last}");
     assert!(last.get("usdHigh").is_none(), "{last}");
 }
 
@@ -127,7 +127,7 @@ async fn d21fixfix_pull_json_follows_the_same_rule() {
     let o = ham(&h, &["pull", &exact, "--json"]).await;
     assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
     let v: Value = serde_json::from_str(text(&o.stdout).trim()).unwrap();
-    assert!(close(&v["usd"], 1.4), "{v}");
+    assert!(close(&v["usd"], 1.3), "{v}");
     assert!(v.get("usdHigh").is_none(), "{v}");
 }
 

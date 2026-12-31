@@ -65,6 +65,7 @@ pub fn turn_complete_request(resp: &InvocationResponse) -> TurnCompleteRequest {
         bundle_uri: resp.bundle_uri.clone(),
         snapshot_uri: None,
         usage: resp.usage,
+        usage_by_model: Vec::new(),
         outcome: Some(resp.outcome),
         error: resp.error.clone(),
         rules_digest: resp.rules_digest.clone(),
@@ -151,17 +152,8 @@ pub fn prompt_usage(
     streamed: Option<Usage>,
 ) -> Option<Usage> {
     match reported {
-        Some(u) => Some(add_usage(so_far.unwrap_or_default(), u)),
+        Some(u) => Some(so_far.unwrap_or_default().plus(u)),
         None => streamed,
-    }
-}
-
-fn add_usage(a: Usage, b: Usage) -> Usage {
-    Usage {
-        input_tokens: a.input_tokens + b.input_tokens,
-        output_tokens: a.output_tokens + b.output_tokens,
-        cache_read_input_tokens: a.cache_read_input_tokens + b.cache_read_input_tokens,
-        cache_write_input_tokens: a.cache_write_input_tokens + b.cache_write_input_tokens,
     }
 }
 

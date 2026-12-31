@@ -3,9 +3,10 @@
 //!
 //! What a message becomes: a `session/update` becomes a record named by its update word; `session/prompt` and its reply are `prompt` and
 //! `prompt_result`; the reply of `session/new` or `session/load` is a `session` record that carries the `initialize` result; a cancel,
-//! a permission request and agentd's answer have records of their own; anything else is an `opaque` record (name, size, a payload cut at
-//! 4 KiB). Never stored: thoughts, history the engine replays while a session loads, messages of an abandoned session, a configuration
-//! update that did not change, binary output (replaced by its size) and the output of a tool that read a credential file.
+//! a permission request and agentd's answer have records of their own; the error of a failed turn and anything else is an `opaque`
+//! record (name, size, a payload cut at 4 KiB). Never stored: thoughts, history the engine replays while a session loads, messages of
+//! an abandoned session, a configuration update that did not change, binary output (replaced by its size) and the output of a tool that
+//! read a credential file.
 //!
 //! Message text is coalesced: the chunks of one message gather and are written as a fragment at 8 KiB, at 2 s, when another message
 //! follows and at the end. Each write goes through a [`Stream`] that holds back a window, so a secret split across two fragments never
@@ -161,6 +162,8 @@ pub struct Pipeline {
     tool_order: VecDeque<String>,
     msg: Option<Message>,
     msg_seq: u64,
+    /// Issue 1531: the turn failed (`crate::engine::faults::turn_failed`), so a message is the text of its error.
+    turn_failed: bool,
     /// Prompts sent and not answered, oldest first.
     open: Vec<OpenPrompt>,
     /// The prompt the message being interpreted belongs to.
@@ -233,6 +236,7 @@ impl Pipeline {
             tool_order: VecDeque::new(),
             msg: None,
             msg_seq: 0,
+            turn_failed: false,
             open: Vec::new(),
             cur_turn: Turn::Closed,
         }
@@ -294,6 +298,7 @@ impl Pipeline {
                 Turn::Closed
             }
             (Dir::ToEngine, Some("session/prompt"), Some(id), _) => {
+                self.turn_failed = false;
                 self.open.retain(|o| o.key != id_key(id));
                 self.open.push(OpenPrompt {
                     key: id_key(id),
@@ -714,7 +719,12 @@ impl Pipeline {
             out.push(self.opaque("in", ("variant", &label), None, upd));
             return;
         }
+        self.turn_failed = crate::engine::faults::turn_failed(upd).unwrap_or(self.turn_failed);
         match word {
+            "agent_message_chunk" if self.turn_failed => {
+                self.end_message(r, now, out);
+                out.push(self.opaque("in", ("variant", "turn_error"), None, upd));
+            }
             "agent_thought_chunk" => {
                 // Thoughts are stored nowhere: not in a record, not in the message in progress.
                 self.stats.excluded += 1;

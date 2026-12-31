@@ -561,3 +561,26 @@ async fn i1271_tui_form_models_one_backend_reads_nothing_from_the_form() {
     assert_eq!(model_reads(&l), 0);
     let _ = Engine::DEFAULT;
 }
+
+/// Issue 524: the line about a backend whose models could not be read does not hide the one that names a replaced pick.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn i524_a_replaced_pick_is_named_beside_a_failed_read_of_the_backend() {
+    let mut s = setup(Err(403)).await;
+    compose_on_spare(&mut s).await;
+    pick_model(&mut s.app, 1);
+    // Backend, options, base ref, repository, target.
+    for _ in 0..5 {
+        press(&mut s.app, KeyCode::BackTab);
+    }
+    press(&mut s.app, KeyCode::Up);
+    assert_eq!(s.app.composer_engine(), "codex", "{}", screen(&s.app));
+    let said = "does not list Claude Sonnet 5.5, the model you picked";
+    assert!(flat(&s.app).contains(said), "{}", screen(&s.app));
+    // The next key brings the backend's line back.
+    press(&mut s.app, KeyCode::Tab);
+    assert!(
+        flat(&s.app).contains("its models could not be read"),
+        "{}",
+        screen(&s.app)
+    );
+}

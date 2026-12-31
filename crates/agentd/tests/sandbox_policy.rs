@@ -46,6 +46,17 @@ fn the_system_trees_are_read_and_execute_and_none_is_writable() {
     assert!(!rx.contains(&Path::new("/etc")), "never the whole of /etc");
 }
 
+/// Issue 524: Codex reads its lock layer from here at each start and answers no session without it. The file is the image's own, holds no secret and
+/// belongs to root.
+#[test]
+fn i524_the_lock_layer_of_codex_is_read_and_never_written() {
+    let p = base();
+    let file = Path::new("/etc/codex/requirements.toml");
+    assert!(paths(&p.read_only).contains(&file), "{:?}", p.read_only);
+    assert!(!paths(&p.read_exec).contains(&file));
+    assert!(!paths(&p.read_write).contains(&file));
+}
+
 #[test]
 fn every_system_path_is_optional_so_a_machine_without_one_still_launches() {
     let p = base();

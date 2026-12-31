@@ -7,7 +7,7 @@
 # API themselves, so no runtime interface client is needed.
 # checkov:skip=CKV_DOCKER_2:a Lambda container image, Lambda starts and replaces its execution environments itself and the image runs no listening service for a HEALTHCHECK to probe
 # checkov:skip=CKV_DOCKER_3:Lambda starts a container image as its own least-privileged default Linux user, so the image needs no USER instruction, as the AWS Lambda developer guide describes for container images
-FROM public.ecr.aws/amazonlinux/amazonlinux:2023@sha256:381352c430f36d8aa6b8b670de06e7e4e5642fe0cb9dbd463bb8d1e79aefc0c7
+FROM public.ecr.aws/amazonlinux/amazonlinux:2023@sha256:9e9af0f7601231ecd771b27e649d6a6e857f3b527d269950c648cc5eaf4cfa1f
 
 ARG REPO_GATEWAY_SHA256
 ARG BUNDLE_VALIDATOR_SHA256

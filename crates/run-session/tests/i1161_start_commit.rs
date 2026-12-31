@@ -60,7 +60,7 @@ async fn i1161_a_staged_base_that_is_no_commit_id_is_not_recorded() {
 async fn i1161_a_failed_write_of_the_search_item_does_not_stop_the_start() {
     let mem = seeded();
     mem.fail(
-        "put_run_base_sha",
+        "put_run_fact",
         RunSessionError::Unavailable("throttled".into()),
     );
     start(&mem, staged()).await.unwrap();

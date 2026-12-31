@@ -124,7 +124,8 @@ async fn json_rows(page: Value) -> Vec<Value> {
     let (p, plane) = ham_runs(page, &["--json"]).await;
     assert_eq!(p.code, 0, "{}", p.out);
     let calls = plane.calls.lock().unwrap().clone();
-    assert_eq!(calls.len(), 1, "{calls:?}");
+    // Issue 864: the read of whether the stage updates follows the list.
+    assert_eq!(calls[1..], ["/v1/limits?only=throttled"], "{calls:?}");
     assert!(
         calls[0] == "/v1/runs" || calls[0].starts_with("/v1/runs?"),
         "one read of the list: {calls:?}"

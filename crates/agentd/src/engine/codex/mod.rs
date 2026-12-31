@@ -32,6 +32,10 @@ pub fn home(data_dir: &Path) -> PathBuf {
     data_dir.join(HOME_DIR)
 }
 
+/// The lock layer the image installs (`images/worker-python/codex/requirements.toml`), root's and read-only: Codex reads it at each start and answers
+/// no session when it cannot. It holds switches and no secret.
+pub const LOCK_LAYER: &str = "/etc/codex/requirements.toml";
+
 /// The Codex binary the adapter starts when the profile names none (`CODEX_PATH`; the adapter's own default is `codex` on `PATH`).
 pub const DEFAULT_CODEX_PATH: &str = "/opt/harness/bin/codex";
 

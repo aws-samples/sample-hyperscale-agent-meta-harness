@@ -573,5 +573,6 @@ pub async fn turn_complete(
         complete.output_pins = Some(pins);
     }
     complete.report_follows = report_follows;
+    complete.usage_by_model = hook_env.rec.usage_by_model();
     complete
 }

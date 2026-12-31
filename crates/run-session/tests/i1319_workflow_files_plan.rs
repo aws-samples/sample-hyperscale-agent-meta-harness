@@ -76,6 +76,18 @@ async fn i1319_a_run_whose_stored_request_takes_workflow_files_tells_the_validat
     );
 }
 
+/// Issue 762: the gateway makes the risk report of its one line from the commit the packager makes `RISK.md` from.
+#[tokio::test]
+async fn i762_the_gateway_is_told_the_base_of_the_packagers_risk_report() {
+    for extra in [json!({}), json!({"deliveryWorkflowFiles": true})] {
+        let p = plan_of(repo_target(), extra).await;
+        let of = &p["package"];
+        let base = of.get("judgedBaseSha").unwrap_or(&of["baseSha"]);
+        assert!(base.is_string(), "TRIGGER PRESENT: {p}");
+        assert_eq!(&p["pushPr"]["riskBase"], base, "{p}");
+    }
+}
+
 /// Guard: a run without the member sends the payloads of the release before.
 #[tokio::test]
 async fn i1319_a_run_without_the_member_sends_no_member() {

@@ -254,6 +254,8 @@ pub struct World {
     pub instances_down: AtomicBool,
     /// The stage's deploy lock: what `Execution::deploy_lock` answers. `None` is a stage without the parameter.
     pub deploy_lock: Mutex<Option<Result<control_api::handler::DeployLock, StoreError>>>,
+    /// The read of the deploy lock never answers.
+    pub lock_hangs: AtomicBool,
     /// The end of the stage's queue of starts that wait for an update (`Store::queue_for_update`).
     pub update_tail: Mutex<Option<String>>,
     /// The queue write is refused like a role without the grant.
@@ -1796,6 +1798,9 @@ impl Execution for &World {
     }
     async fn deploy_lock(&self) -> Result<Option<control_api::handler::DeployLock>, StoreError> {
         self.log("deploy_lock");
+        if self.lock_hangs.load(Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
         self.deploy_lock.lock().unwrap().clone().transpose()
     }
     async fn tpm_use(

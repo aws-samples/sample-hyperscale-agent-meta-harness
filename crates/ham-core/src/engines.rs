@@ -1,8 +1,7 @@
 //! The engine-neutral surface of the chat client.
 //!
 //! This is the one module of the client that names an engine: the display names of the engines this build knows about, the table of
-//! which of them a person can choose (Cline and OpenCode; the others are "not available in this release", and a choice of an engine on its way, Codex,
-//! says it is "not available yet"), the engine each run is on and
+//! which of them a person can choose (Cline, OpenCode and Codex; the others are "not available in this release"), the engine each run is on and
 //! the texts that say so. The table is data: a new engine is one more row, and the chooser, the flag, the setting, the panel and the
 //! sentences read it. Everything else in `ham` reads the
 //! **capability record** of a session instead: one `session.capabilities` event per session that agentd writes from the engine's own
@@ -27,11 +26,6 @@ use std::sync::{Mutex, OnceLock};
 
 /// What the panel and the popup say of an engine this release does not run.
 pub const NOT_AVAILABLE: &str = "not available in this release";
-/// What a choice of an engine on its way says: a template of the engine's display
-/// name and the ids a person can choose. Read it with [`not_yet_words`].
-pub const NOT_YET: &str = "{engine} is not available yet; the engines you can choose are {choices}";
-/// What the panel row of an engine on its way says ([`Engine::coming`], X21): the words of [`NOT_YET`] without the engine's name.
-pub const NOT_YET_SHORT: &str = "not available yet";
 /// The label of a run whose capability record has not arrived (or never will: a run on an older image).
 pub const CAPABILITIES_UNKNOWN: &str = "capabilities unknown";
 /// What the box says when the run cannot take a message (an image without message control, or a run that is ending). A template: read it
@@ -89,10 +83,6 @@ pub struct Engine {
     pub id: &'static str,
     pub name: &'static str,
     pub state: EngineState,
-    /// Issue 524: the engine is on its way. Its row stays [`EngineState::NotAvailable`] until the release whose gate for it passed, and a choice of
-    /// it says it is not available yet ([`NOT_YET`]) in place of "not available in this release"; its panel row says the same
-    /// ([`NOT_YET_SHORT`]).
-    pub coming: bool,
 }
 
 impl Engine {
@@ -163,33 +153,26 @@ const ROADMAP: [Engine; 5] = [
         id: "cline",
         name: "Cline",
         state: EngineState::Available,
-        coming: false,
     },
     Engine {
         id: "opencode",
         name: "OpenCode",
         state: EngineState::Available,
-        coming: false,
     },
     Engine {
         id: "pi",
         name: "Pi",
         state: EngineState::NotAvailable,
-        coming: false,
     },
     Engine {
         id: "codex",
         name: "Codex",
-        state: EngineState::NotAvailable,
-        // Issue 524 (the GPT models on Bedrock only): the row moves to `Available` in the release whose Codex gate passed, when its
-        // catalog rows carry their smoke records. Until then a stage that lists smoked Codex rows still gets the sentence of `NOT_YET` from this ham.
-        coming: true,
+        state: EngineState::Available,
     },
     Engine {
         id: "kiro",
         name: "Kiro CLI",
         state: EngineState::NotAvailable,
-        coming: false,
     },
 ];
 
@@ -206,8 +189,8 @@ pub fn available() -> Vec<&'static Engine> {
         .collect()
 }
 
-/// Issue 1332: whether `id` names an engine a person can choose ([`available`]). A catalog row of any other engine (Codex, on its way) is no row a
-/// person can pick: `ham doctor` does not count it and the model table says it is not available yet ([`NOT_YET_SHORT`]).
+/// Issue 1332: whether `id` names an engine a person can choose ([`available`]). A catalog row of any other engine (one a newer stage lists) is no
+/// row a person can pick: `ham doctor` does not count it and the model table says [`NOT_AVAILABLE`].
 pub fn is_available(id: &str) -> bool {
     available().iter().any(|e| e.id == id)
 }
@@ -222,7 +205,7 @@ pub fn find(id: &str) -> Option<&'static Engine> {
     ROADMAP.iter().find(|e| e.id == id)
 }
 
-/// The ids of the engines a person can choose, joined for a message: `cline, opencode`.
+/// The ids of the engines a person can choose, joined for a message: `cline, opencode, codex`.
 pub fn choices_text() -> String {
     available()
         .iter()
@@ -238,14 +221,6 @@ pub enum ChoiceError {
     Unknown { word: String, choices: String },
     #[error("{id} is not available in this release; the engines are {choices}")]
     NotAvailable { id: &'static str, choices: String },
-    /// Issue 524: an engine on its way ([`Engine::coming`]); the words are [`not_yet_words`].
-    #[error("{words}")]
-    NotYet { id: &'static str, words: String },
-}
-
-/// What a choice of `e`, an engine on its way, says: [`NOT_YET`] with its display name and the ids a person can choose.
-pub fn not_yet_words(e: &Engine) -> String {
-    e.say(NOT_YET).replace("{choices}", &choices_text())
 }
 
 /// A choice that is wrong, with the layer that made it (`--engine`, `default_engine in config.toml`).
@@ -265,10 +240,6 @@ pub fn choose(word: &str) -> Result<&'static Engine, ChoiceError> {
     let id = word.trim().to_ascii_lowercase();
     match find(&id) {
         Some(e) if e.state == EngineState::Available => Ok(e),
-        Some(e) if e.coming => Err(ChoiceError::NotYet {
-            id: e.id,
-            words: not_yet_words(e),
-        }),
         Some(e) => Err(ChoiceError::NotAvailable {
             id: e.id,
             choices: choices_text(),
@@ -280,94 +251,23 @@ pub fn choose(word: &str) -> Result<&'static Engine, ChoiceError> {
     }
 }
 
-// ---- the preview switch --------------------------------------------------------------------------------------------------
-//
-// An engine on its way ([`Engine::coming`]) stays [`EngineState::NotAvailable`], and [`available`], [`choose`], [`resolve`] and
-// [`resolve_with_stage`] keep refusing it: control-api reads [`available`] for the stage's default engine. The client setting `engine.preview`
-// (a list of engine ids) lets a person choose such an engine before it is generally available; the functions below take that list. An empty
-// list is the default and behaves exactly as the functions above. The preview never unlocks an engine that is not on its way.
+/// The note a start prints once on standard error, and the New run form shows, when the model of `default_model` or `HAMH_MODEL` (`{source}`) is
+/// not a row of the engine's own list ([`crate::models::own_list`]): the start uses the engine's default row instead (a template of the display
+/// names).
+pub const MODEL_NOTE: &str = "{source} names {model}, which {engine} does not list; this run on {engine} uses {default}, the default model of {engine}.";
 
-/// What every start on a preview engine prints once on standard error, and what `/engine` says of it (a template of the display name).
-pub const PREVIEW_LINE: &str = "{engine} is a preview engine in this release; engine.preview in config.toml turned it on. {engine} has not passed this release's gate yet and its behaviour may change.";
-/// The note a start on a preview engine prints once on standard error when the model of `default_model` or `HAMH_MODEL` (`{source}`) is not a row of
-/// that engine's own list: the start uses the engine's default row instead (a template of the display names).
-pub const PREVIEW_MODEL_NOTE: &str = "{source} names {model}, which {engine} does not list; this run on {engine} uses {default}, the default model of {engine}.";
-/// The note of a preview engine in the Engine box of the New run screen and in the model table.
-pub const PREVIEW_NOTE: &str = "preview";
-/// The clause a person reads after the refusal of an engine on its way, which names the setting (a template of the engine id).
-pub const PREVIEW_CLAUSE: &str = "to try it as a preview, run ham config set engine.preview {id}";
-
-/// The engines on their way, the only ones `engine.preview` takes, in the table's order.
-pub fn previewable() -> Vec<&'static Engine> {
-    ROADMAP.iter().filter(|e| e.coming).collect()
-}
-
-/// One word of `engine.preview`: the id of an engine on its way, in any case and with blanks around it. Every other word is refused in one
-/// sentence that names the engines the setting takes.
-pub fn preview_word(word: &str) -> Result<&'static Engine, String> {
-    let id = word.trim().to_ascii_lowercase();
-    let takes = previewable()
-        .iter()
-        .map(|e| e.id)
-        .collect::<Vec<_>>()
-        .join(", ");
-    match find(&id) {
-        Some(e) if e.coming => Ok(e),
-        Some(e) => Err(format!(
-            "takes only an engine on its way ({takes}); {} is not one",
-            e.id
-        )),
-        None => Err(format!(
-            "takes only an engine on its way ({takes}); {:?} is no engine",
-            word.trim().chars().take(WORD_MAX).collect::<String>()
-        )),
-    }
-}
-
-/// Whether `id` is an engine on its way that `preview` (the ids of `engine.preview`) turns on.
-pub fn is_preview(id: &str, preview: &[String]) -> bool {
-    find(id).is_some_and(|e| e.coming && preview.iter().any(|p| p == e.id))
-}
-
-/// The engines a person can choose with `preview` on: [`available`], then each engine on its way that `preview` lists, in the table's order.
-pub fn available_with(preview: &[String]) -> Vec<&'static Engine> {
-    ROADMAP
-        .iter()
-        .filter(|e| e.state == EngineState::Available || is_preview(e.id, preview))
-        .collect()
-}
-
-/// Whether `id` names an engine a person can choose with `preview` on ([`available_with`]).
-pub fn is_available_with(id: &str, preview: &[String]) -> bool {
-    available_with(preview).iter().any(|e| e.id == id)
-}
-
-/// [`choose`] with `preview` on: an engine on its way that `preview` lists is a choice too. With an empty list this is [`choose`].
-pub fn choose_with(word: &str, preview: &[String]) -> Result<&'static Engine, ChoiceError> {
-    match choose(word) {
-        Err(ChoiceError::NotYet { id, .. }) if is_preview(id, preview) => {
-            find(id).ok_or_else(|| ChoiceError::Unknown {
-                word: id.to_string(),
-                choices: choices_text(),
-            })
-        }
-        other => other,
-    }
-}
-
-/// The words a person reads for a refused choice: the error, and for an engine on its way the clause that names the setting after it.
-pub fn refusal_words(e: &ChoiceError) -> String {
-    match e {
-        ChoiceError::NotYet { id, words } => {
-            format!("{words}; {}", PREVIEW_CLAUSE.replace("{id}", id))
-        }
-        other => other.to_string(),
-    }
-}
-
-/// [`refusal_words`] of a choice of a layer: `--engine: <words>`.
-pub fn layer_refusal_words(e: &LayerError) -> String {
-    format!("{}: {}", e.layer, refusal_words(&e.source))
+/// [`MODEL_NOTE`] for a run on `engine`, whose list does not hold the model `named` of the layer `from` and which uses `default` instead.
+pub fn model_note(
+    engine: &Engine,
+    from: crate::models::ModelSource,
+    named: &str,
+    default: &str,
+) -> String {
+    engine
+        .say(MODEL_NOTE)
+        .replace("{default}", default)
+        .replace("{source}", from.label())
+        .replace("{model}", &crate::render::model_name(named))
 }
 
 /// Where a run's engine came from.
@@ -439,54 +339,6 @@ pub fn resolve_with_stage(
     }
 }
 
-/// [`resolve_with_stage`] with `preview` on: the flag and `default_engine` may name an engine `preview` lists. The stage's default engine is read as
-/// before, so a stage alone never turns a preview on. With an empty list this is [`resolve_with_stage`].
-pub fn resolve_with_preview(
-    flag: Option<&str>,
-    file: Option<&str>,
-    stage: Option<&str>,
-    preview: &[String],
-) -> Result<(&'static Engine, Layer), LayerError> {
-    if let Some(word) = flag {
-        let e = choose_with(word, preview).map_err(|source| LayerError {
-            layer: "--engine",
-            source,
-        })?;
-        return Ok((e, Layer::Flag));
-    }
-    if let Some(word) = file {
-        let e = choose_with(word, preview).map_err(|source| LayerError {
-            layer: "default_engine in config.toml",
-            source,
-        })?;
-        return Ok((e, Layer::File));
-    }
-    resolve_with_stage(None, None, stage)
-}
-
-/// What `ham engine <name>` says, with `preview` on: [`describe`], with the clause for an engine on its way that the list does not turn on, and
-/// the ways to choose it for one that it does.
-pub fn describe_with(e: &Engine, preview: &[String]) -> String {
-    let out = describe(e);
-    if !e.coming {
-        return out;
-    }
-    if is_preview(e.id, preview) {
-        return format!(
-            "{} ({}) is a preview engine in this release, turned on by engine.preview in config.toml. Choose it for one run with --engine {id}, \
-             for the runs of a TUI session with /engine {id}, or for good with `ham config set default_engine {id}`.",
-            e.name,
-            e.id,
-            id = e.id
-        );
-    }
-    format!(
-        "{}; {}.",
-        out.trim_end_matches('.'),
-        PREVIEW_CLAUSE.replace("{id}", e.id)
-    )
-}
-
 /// The engine a harness-written `session.started` event names, if the event is one and the engine is in the table.
 pub fn engine_in(e: &Envelope) -> Option<&'static Engine> {
     if e.event_type != EventType::SessionStarted || e.authority != Authority::Harness {
@@ -553,9 +405,6 @@ pub fn describe(e: &Engine) -> String {
              or for good with `ham config set default_engine {id}`.",
             id = e.id
         )),
-        EngineState::NotAvailable if e.coming => {
-            format!("{}.", not_yet_words(e)).replacen(e.name, &format!("{} ({})", e.name, e.id), 1)
-        }
         EngineState::NotAvailable => format!("{} ({}) is {NOT_AVAILABLE}.", e.name, e.id),
     };
     if e.state == EngineState::Available {
@@ -1075,19 +924,12 @@ pub fn panel_title() -> &'static str {
 
 /// The rows of the `/engines` panel: a heading, then one row for each engine of the table. Every row but the heading is an engine. The row of
 /// `current`, the engine the run is on, is `selected` and carries what the session said (or [`CAPABILITIES_UNKNOWN`] and the catalog's
-/// defaults); another engine a person can choose says `available`; an engine on its way says [`NOT_YET_SHORT`]; the rest say [`NOT_AVAILABLE`].
-/// An engine on its way that `preview` lists says [`PREVIEW_NOTE`] in that place, and `selected` after it when the run is on it.
+/// defaults); another engine a person can choose says `available`; the rest say [`NOT_AVAILABLE`].
 /// Rows are short enough not to wrap in a 76-column panel.
-pub fn panel_rows_with(caps: &Capabilities, current: &Engine, preview: &[String]) -> Vec<String> {
+pub fn panel_rows_with(caps: &Capabilities, current: &Engine) -> Vec<String> {
     let mut rows = vec!["Engines of this release:".to_string()];
     for e in roadmap() {
         match e.state {
-            EngineState::NotAvailable if is_preview(e.id, preview) && e.id == current.id => {
-                rows.push(format!("{:<10} {PREVIEW_NOTE} \u{b7} selected", e.id));
-            }
-            EngineState::NotAvailable if is_preview(e.id, preview) => {
-                rows.push(format!("{:<10} {PREVIEW_NOTE}", e.id));
-            }
             EngineState::Available if e.id != current.id => {
                 rows.push(format!(
                     "{:<10} available \u{b7} choose it with --engine {}",
@@ -1112,10 +954,6 @@ pub fn panel_rows_with(caps: &Capabilities, current: &Engine, preview: &[String]
                     format!("{CAPABILITIES_UNKNOWN} \u{b7} {defaults}")
                 };
                 rows.push(format!("{:<10} selected \u{b7} {detail}", e.id));
-            }
-            // X21: an engine on its way reads as its chooser does.
-            EngineState::NotAvailable if e.coming => {
-                rows.push(format!("{:<10} {NOT_YET_SHORT}", e.id));
             }
             EngineState::NotAvailable => rows.push(format!("{:<10} {NOT_AVAILABLE}", e.id)),
         }

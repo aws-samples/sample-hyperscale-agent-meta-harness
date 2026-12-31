@@ -105,7 +105,7 @@ where
     // What the session before used is final from here on, whatever happens next.
     // Issue 1335: the heartbeats' figure seals what it holds as the base of the next session's figures, under the number that session
     // will get (`inner.sessions += 1` below gives it to the collector); a late figure of the session before is ignored from now on.
-    collector.note_session_start(inner.sessions.saturating_add(1));
+    collector.note_session_start(inner.sessions.saturating_add(1), &plan.model);
     inner.usage.new_session(collector.usage());
     collector.note_tally(inner.usage.total());
     let initialized = if spec.restart {
@@ -413,6 +413,7 @@ where
     inner.failover.effort = crate::direct::driver::session_effort(&loaded);
     let on = model.unwrap_or_else(|| plan.model.clone());
     inner.pinned = Some(on.clone());
+    collector.note_model(&on);
     // Issue 1384: a session on a route of the run that the record does not name is a switch the record has not seen.
     let switch = loaded_switch(&inner.failover, &plan.model, &on);
     // The ladder starts the resume on the model the session is on: the launch model unless the answer names a route.

@@ -22,7 +22,7 @@ const FOLLOW_UP_ON_WORK: &str = "01M9H00000000000000000W303";
 const STARTED: &str = "01M9H00000000000000000S300";
 
 /// The reason run-session writes for a start that found no EC2 capacity (its `CAPACITY_REASON`, then the service's words).
-const CAPACITY: &str = "EC2 had no free capacity for the machine this --compute instances run asked for. Start the run again later, or start it without --compute instances to run in the standard session. The service said: InvokeAgentRuntime: service error: RuntimeClientError: Insufficient EC2 capacity";
+const CAPACITY: &str = "EC2 had no free capacity for the machine this --compute instances run asked for. Start the run again later, or start it with --compute microvm and it runs in the standard session. The service said: InvokeAgentRuntime: service error: RuntimeClientError: Insufficient EC2 capacity";
 const OTHER_BLOCK: &str = "the session ended before any work was saved (no heartbeat for 600 s).";
 
 const QUOTA_MESSAGE: &str = "GLM 5.3 (us.zai.glm-5.3) cannot run on this stage: its tokens-per-minute quota L-4A544964 is 0 in account 111111111111 (us-east-1), so every call of the model would be throttled. The run was not started. The account owner can raise the quota in Service Quotas (service Amazon Bedrock, quota code L-4A544964), or you can pick another model.";

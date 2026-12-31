@@ -80,6 +80,7 @@ pub mod runname;
 pub mod runsearch;
 pub mod runtag;
 pub mod runway;
+pub mod rust_machine;
 pub mod sanitize;
 pub mod saved_copy;
 pub mod search;

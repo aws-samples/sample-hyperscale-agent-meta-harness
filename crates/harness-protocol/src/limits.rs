@@ -178,4 +178,7 @@ pub struct LimitsResponse {
     /// Some of the caller's active runs were not looked at (a time or page limit, a read that failed): `throttled` may lack some. Left out when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub partial: bool,
+    /// Protocol 1.95.0: a deploy holds the stage's deploy lock, the mark a start reads. Left out when false and when the lock could not be read.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub updating: bool,
 }

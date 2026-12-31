@@ -55,17 +55,16 @@ fn engines_lists_cline_selected_and_every_other_engine_as_not_available() {
         others += 1;
     }
     assert_eq!(others, 2);
-    // Codex is on its way: its row reads as its chooser does.
-    let row = first_row(&text, "codex");
-    assert!(row.contains("not available yet"), "{row}");
-    // OpenCode can be chosen: its row says so and names the flag.
-    let row = first_row(&text, "opencode");
-    assert!(
-        row.contains("available")
-            && !row.contains("not available")
-            && row.contains("--engine opencode"),
-        "{row}"
-    );
+    // OpenCode and Codex can be chosen: each row says so and names the flag.
+    for engine in ["opencode", "codex"] {
+        let row = first_row(&text, engine);
+        assert!(
+            row.contains("available")
+                && !row.contains("not available")
+                && row.contains(&format!("--engine {engine}")),
+            "{row}"
+        );
+    }
     // The box is emptied: the line was sent.
     assert_eq!(app.chat_text().as_deref(), Some(""));
 }

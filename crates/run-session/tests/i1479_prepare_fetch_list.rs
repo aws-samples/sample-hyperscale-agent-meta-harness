@@ -15,8 +15,9 @@ use support::fakes::*;
 
 const KEY: &str = "runs/01M4X3Q7R9S0V1W2X3Y4Z5A6B7/input/fetch-branches.json";
 
-/// The stage payload of a repository run without branches, as the base wrote it (captured once from prepare at the base commit).
-const BASE_STAGE: &str = r#"{"operation":"stage","runId":"01M4X3Q7R9S0V1W2X3Y4Z5A6B7","target":"cc:hamh-e2e-python-calc"}"#;
+/// The stage payload of a repository run without branches, as the base wrote it (captured once from prepare at the base commit), with the
+/// question whether the work is Rust.
+const BASE_STAGE: &str = r#"{"operation":"stage","runId":"01M4X3Q7R9S0V1W2X3Y4Z5A6B7","target":"cc:hamh-e2e-python-calc","containerSignals":["rust-repository","default","rust-repository"]}"#;
 
 async fn prepare(mem: &Mem) -> Result<Value, RunSessionError> {
     let op: Op = serde_json::from_value(json!({"op": "prepare", "runId": RUN})).unwrap();

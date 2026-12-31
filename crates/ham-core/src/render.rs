@@ -29,8 +29,8 @@ pub struct CardCost {
     pub cache_write_usd: Option<f64>,
     /// The part of the USD that prompt-cache reads cost (`cacheReadUsd`).
     pub cache_read_usd: Option<f64>,
-    /// A line is priced at a long-context tier (`tier.kind` `long-context`): a turn's prompt passed the threshold, and the USD is the most
-    /// the run can cost, the high end of a range whose low end is the base rate.
+    /// A line is a range (`tier.kind` `long-context`): requests known only as one total above the threshold, and the USD is the most they can
+    /// cost.
     pub range: bool,
     /// Review of issue 21: the low end of that range, the least the run can cost (every request at the base rate), when the stage gave it
     /// (`RunDetail.costUsd` below the lines' sum). `None`: the card names the high end only.
@@ -47,7 +47,7 @@ impl CardUsage {
         let head = match self.usd {
             Some(usd) if self.cost.range => match self.cost.low_usd {
                 Some(low) => format!(
-                    "Tokens    {}  USD at most {usd:.2}, at least {low:.2} (a session passed a long-context threshold in sum; the size of each request is not recorded yet)",
+                    "Tokens    {}  USD at most {usd:.2}, at least {low:.2} (some requests are known only as one total above a long-context threshold)",
                     self.tokens
                 ),
                 None => format!(
@@ -91,7 +91,7 @@ pub struct FinalCard {
     pub label_missing_after: Option<Duration>,
     /// The one sentence about the clean-checkout test report of the delivered zip, already clean for a screen: what the repository's
     /// own test commands did in a clean copy of the delivered head. `None` when the zip holds no report or has not been read; the card then has
-    /// no `Tests` line. The line never changes the label.
+    /// no `Tests` line. The line never changes the label. Issue 864: for a blocked run, of the report the stage stored.
     pub tests: Option<String>,
     /// The word of the flow the run declared: `quick`, `full` or `none`, read from `evidence/direct.json` of the delivered zip. `None` when
     /// the zip has no record or has not been read; the card then has no `Flow` row. The row never changes the label.
@@ -319,6 +319,7 @@ pub fn model_name(id: &str) -> String {
     models
         .find(id)
         .or_else(|| models.find_route(id))
+        .or_else(|| models.find_other_route(id))
         .map_or_else(|| id.to_string(), |m| m.name.clone())
 }
 
@@ -330,7 +331,10 @@ pub fn model_text(id: &str) -> String {
     if let Some(m) = models.find(id) {
         return format!("{} ({})", m.name, m.id);
     }
-    match models.find_route(id) {
+    match models
+        .find_route(id)
+        .or_else(|| models.find_other_route(id))
+    {
         Some(m) => format!("{} ({id})", m.name),
         None => id.to_string(),
     }
@@ -643,9 +647,9 @@ fn card_text(v: &RunView, card: &FinalCard, on_screen: bool) -> String {
         lines.push(v.ended_as_it_went(ended).card_row());
     }
     // Issue 470: the run's one repair attempt after a refusal for secret findings alone, and whose outcome the label is.
-    if let Some(repair) = &v.secret_repair {
-        lines.push(repair.card_row());
-    }
+    lines.extend(v.secret_repair.iter().map(|r| r.card_row()));
+    let machine = v.machine.iter().filter(|_| !on_screen); // issue 637: there the status card has it
+    lines.extend(machine.map(|m| format!("Machine   {m}")));
     lines.push(format!("PR        {}", v.pr_url.clone().unwrap_or_else(na)));
     // Issue 1413: a run whose repository delivery failed says so, after the PR row; every other card is the card it was.
     lines.extend(crate::delivery_problem::card_row(v));

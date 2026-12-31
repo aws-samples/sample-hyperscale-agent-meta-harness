@@ -1,7 +1,7 @@
 //! What the engine spent outside every answered prompt.
 //!
 //! A turn's final usage takes the pinned engine's report only from the answer of a `session/prompt`: the difference of its session total across
-//! that prompt; the session figure it streams after each model call feeds the live figure only. A prompt
+//! that prompt; the session figure it streams after each model call feeds the live figure and the sums by model only. A prompt
 //! that ends in an error has no answer to carry it, and the follow-up rounds the engine's goal plugin queues have no prompt at all, so their
 //! tokens were not in the run's usage (the run of 2026-11-11 showed 67.6% of the metered cost). The observer writes each engine run's own
 //! counts on its end line ([`super::rounds::parse_usage`]); this part adds up what the runs spent outside every prompt whose answer reported
@@ -26,7 +26,6 @@
 //! The rounds log is the engine user's to write: each line is bounded ([`super::rounds::MAX_RUN_TOKENS`]) and what it adds is only ever added
 //! on top of what the prompts reported: what an answer holds is taken off the log's part only. No outcome, label, limit or delivery depends on it.
 
-use crate::direct::summary::add_usage;
 use harness_protocol::common::Usage;
 use std::collections::BTreeMap;
 
@@ -71,20 +70,6 @@ impl Window {
         span.began_ms <= self.to
             && run.t_ms >= self.from
             && span.before_ms.is_none_or(|before| before < self.from)
-    }
-}
-
-/// `a` less `b`, each count by itself and never below zero.
-fn less(a: Usage, b: Usage) -> Usage {
-    Usage {
-        input_tokens: a.input_tokens.saturating_sub(b.input_tokens),
-        output_tokens: a.output_tokens.saturating_sub(b.output_tokens),
-        cache_read_input_tokens: a
-            .cache_read_input_tokens
-            .saturating_sub(b.cache_read_input_tokens),
-        cache_write_input_tokens: a
-            .cache_write_input_tokens
-            .saturating_sub(b.cache_write_input_tokens),
     }
 }
 
@@ -164,10 +149,10 @@ impl OutsideUsage {
                 .runs
                 .iter()
                 .filter(|r| w.covers(r))
-                .fold(w.usage, |left, r| less(left, r.usage));
+                .fold(w.usage, |left, r| left.less(r.usage));
             for run in sharing {
-                let rest = less(run.usage, held);
-                held = less(held, run.usage);
+                let rest = run.usage.less(held);
+                held = held.less(run.usage);
                 run.usage = rest;
             }
         }
@@ -175,6 +160,6 @@ impl OutsideUsage {
             .into_iter()
             .map(|r| r.usage)
             .filter(|u| *u != Usage::default())
-            .reduce(add_usage)
+            .reduce(Usage::plus)
     }
 }

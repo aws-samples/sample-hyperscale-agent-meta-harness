@@ -50,7 +50,7 @@ pub struct DirectInputs {
 /// the `--model` flag, `prefs.env` (`HAMH_MODEL`), `prefs.config` (`default_model`) and the built-in default, Claude Opus 5.5
 /// (`crate::models`); an explicit model always wins, and a value that is set and wrong stops the request. The wire always
 /// carries the full model id, so control-api sees an explicit choice either way.
-/// `models` is the list of the run's engine: the rows of a run on a preview engine are its own.
+/// `models` is the list of the run's engine: an engine that serves only some models has its own ([`models::own_list`]).
 pub fn direct_run_request_in(
     models: &Models,
     args: &DirectArgs,
@@ -288,8 +288,7 @@ pub enum SettingsError {
     #[error("run.container_signals: {0}")]
     ContainerSignals(String),
     /// `--engine` or `default_engine` names no engine a person can choose; the layer is named.
-    /// Issue 524: an engine on its way adds the clause that names `engine.preview` ([`engines::layer_refusal_words`]).
-    #[error("{}", engines::layer_refusal_words(.0))]
+    #[error(transparent)]
     Engine(#[from] engines::LayerError),
     /// `--stall-window-minutes` on a run whose goal loop is off: the window belongs to the loop's stall rule, so the flag would change
     /// nothing. The words name the layer that switched the loop off.
@@ -325,7 +324,7 @@ pub struct ResolvedRun {
     /// only what the user's review file says.
     pub review_round: Option<ReviewMode>,
     /// The machine kind of this run: `--compute` over `run.compute` of the file. `Microvm` and `Instances` reach the request as the `compute`
-    /// member; `Auto` and unset send none, so the stage's own policy decides and the request is the one an older client sends.
+    /// member; `Auto` and unset send none, so the stage decides and the request is the one an older client sends.
     pub compute: Option<ComputeMode>,
     /// `--container-signals` over `run.container_signals` of the file (issue 1165) as the entries of the list: they reach the request inside
     /// `compute`, also when the mode is `auto`.
@@ -412,8 +411,8 @@ pub struct ResolvedRun {
     /// Issue 518: the model was named `latest` (`--model latest` or `default_model = "latest"`): `args.model` holds the concrete id it resolved to,
     /// and [`ResolvedRun::resend_pins`] names that id, since another `ham` can resolve the word to another model.
     pub model_named_latest: bool,
-    /// Issue 524: the note a start prints once on standard error when the model of `default_model` or `HAMH_MODEL` is not a row of the preview
-    /// engine's own list and the run takes that engine's default row instead ([`engines::PREVIEW_MODEL_NOTE`]); `None` otherwise.
+    /// Issue 524: the note a start prints once on standard error when the model of `default_model` or `HAMH_MODEL` is not a row of the
+    /// engine's own list and the run takes that engine's default row instead ([`engines::MODEL_NOTE`]); `None` otherwise.
     pub model_note: Option<String>,
     /// Issue 1490: the line a start says on a terminal when the agreement to AWS data review would have given another default model
     /// ([`models::review_hint`]); `None` for every other run, a follow-up and a run of a series among them.
@@ -468,7 +467,8 @@ impl ResolvedRun {
     /// The request for `inputs` (what the caller read from disk), with the report switch applied (only `false` is sent) and the stall limits
     /// of the file laid into the `goal` member.
     pub fn request(&self, inputs: DirectInputs) -> Result<StartDirectRunRequest, ModelError> {
-        direct_run_request_in(preview_models(self.engine), &self.args, inputs, &self.prefs)
+        let list = models::own_list(self.engine.id).unwrap_or_else(models::builtin);
+        direct_run_request_in(list, &self.args, inputs, &self.prefs)
             .map(|r| {
                 let mut r = with_report_setting(r, self.report_tests);
                 r.report_step_s = self.report_step_s;
@@ -692,13 +692,10 @@ fn resolve_run_settings_of(
     };
     // Each engine's stage default decides only a run on that engine. A word that names no engine is refused below,
     // with its layer named; the model is then chosen as it was before the stage had defaults.
-    // Issue 524: `engine.preview` of the file lets `--engine` and `default_engine` name an engine on its way; a run on it takes a model of its own rows.
-    let preview = crate::config::preview_engines(cfg);
-    let resolved_engine = engines::resolve_with_preview(
+    let resolved_engine = engines::resolve_with_stage(
         args.engine.as_deref(),
         cfg.default_engine.as_deref(),
         stage_engine,
-        &preview,
     )
     .ok()
     .map(|(e, _)| e);
@@ -713,51 +710,19 @@ fn resolve_run_settings_of(
         .filter(|id| args.model.is_none() && !id.trim().is_empty())
         .zip(run_engine)
         .map(|(id, engine)| models::resolve_continued(engine, id));
-    // Issue 524, the review of the preview switch: a model that `default_model` or `HAMH_MODEL` names and the preview engine's own list does not
-    // hold gives way to that engine's default row, with one note; an explicit `--model` it does not list is refused as before.
     let mut model_note = None;
-    let chosen = match (kept, resolved_engine, run_engine) {
-        (Some(kept), _, _) => kept?,
-        (None, Some(e), Some(engine)) if e.state != engines::EngineState::Available => {
-            let own = preview_models(e);
-            match models::choose(
-                own,
-                engine,
-                args.model.as_deref(),
-                &prefs,
-                stage,
-                provider_sharing,
-            ) {
-                Err(ModelError::Unknown {
-                    input,
-                    from: from @ (ModelSource::Env | ModelSource::Config),
-                    ..
-                }) if args.model.is_none() => {
-                    let model = own.default_model().ok_or(ModelError::NoDefault)?;
-                    let named = models.find(&input).map_or(input, |m| m.name.clone());
-                    model_note = Some(
-                        e.say(engines::PREVIEW_MODEL_NOTE)
-                            .replace("{default}", &model.name)
-                            .replace("{source}", from.label())
-                            .replace("{model}", &named),
-                    );
-                    models::Resolved {
-                        model,
-                        source: ModelSource::BuiltIn,
-                    }
-                }
-                other => other?,
-            }
+    let chosen = match (kept, run_engine) {
+        (Some(kept), _) => kept?,
+        (None, Some(engine)) => {
+            let flag = args.model.as_deref();
+            let (chosen, gave_way) =
+                models::choose_for_run(models, engine, flag, &prefs, stage, provider_sharing)?;
+            model_note = gave_way
+                .zip(resolved_engine)
+                .map(|((from, named), e)| engines::model_note(e, from, &named, &chosen.model.name));
+            chosen
         }
-        (None, _, Some(engine)) => models::choose(
-            models,
-            engine,
-            args.model.as_deref(),
-            &prefs,
-            stage,
-            provider_sharing,
-        )?,
-        (None, _, None) => resolve(models, args.model.as_deref(), &prefs)?,
+        (None, None) => resolve(models, args.model.as_deref(), &prefs)?,
     };
     let allowed_models = crate::config::allowed_models(cfg);
     check_choice(&chosen, provider_sharing, &allowed_models)?;
@@ -943,14 +908,14 @@ fn resolve_run_settings_of(
         layer(args.compute.is_some(), run.compute.is_some()),
     ));
     // Issue 1165: `--container-signals` sets the list of this run and wins over `run.container_signals` of the file; the file stays as it is.
-    let file_signals = match run.container_signals.as_deref() {
-        Some(text) => Some(
-            crate::container_signals::parse_setting(text)
-                .map_err(SettingsError::ContainerSignals)?,
-        ),
-        None => None,
-    };
-    let container_signals = args.container_signals.clone().or(file_signals);
+    let of_file = run.container_signals.as_deref();
+    let of_file = of_file.map(crate::container_signals::parse_setting);
+    let bad = SettingsError::ContainerSignals;
+    let of_file = of_file.transpose().map_err(bad)?;
+    let signals = args.container_signals.clone().or(of_file);
+    let (rust, key) = (run.rust_on_instances, Key::RunRustOnInstances);
+    let container_signals = crate::rust_machine::signals_sent(signals, compute, rust);
+    origins.push((key, layer(false, rust.is_some())));
     origins.push((
         Key::RunContainerSignals,
         layer(
@@ -964,11 +929,10 @@ fn resolve_run_settings_of(
         layer(args.max_run_hours.is_some(), run.max_run_hours.is_some()),
     ));
     // Issue 1065: the stage's own default engine is the layer after `default_engine`.
-    let (engine, engine_layer) = engines::resolve_with_preview(
+    let (engine, engine_layer) = engines::resolve_with_stage(
         args.engine.as_deref(),
         cfg.default_engine.as_deref(),
         stage_engine,
-        &preview,
     )?;
     out.engine = Some(engine.id.to_string());
     // Issue 16: `--context` of this run is checked against the run's engine and model now, before any request exists.
@@ -1337,19 +1301,6 @@ pub fn context_refusal(
         )),
         _ => None,
     }
-}
-
-/// The model list a start on `engine` resolves its model in: the built-in list (the default engine's), except for an engine on its way that
-/// `engine.preview` turned on, whose rows are its own (an engine that serves only some models has a list of its own). An engine of the table that has
-/// no list of its own keeps the built-in one.
-fn preview_models(engine: &Engine) -> &'static Models {
-    if engine.state == engines::EngineState::Available {
-        return models::builtin();
-    }
-    WireEngine::new(engine.id)
-        .ok()
-        .and_then(|e| models::builtin_catalog().for_engine(e))
-        .unwrap_or_else(models::builtin)
 }
 
 /// `request` with the engine of the run: the `engine` member of the protocol names it when the run is on an engine other than the default,

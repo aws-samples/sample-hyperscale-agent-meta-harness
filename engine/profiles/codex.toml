@@ -1,5 +1,4 @@
-# Codex through its ACP adapter, not selectable yet: no run can choose it until engine/catalog/models.json has a Codex row with a passing
-# smoke record, and the model rows of Codex are the GPT models on Bedrock only. Two pinned artifacts move as a pair (engine/lock.toml, the pair rule):
+# Codex through its ACP adapter. The model rows of Codex in engine/catalog/models.json are the GPT models on Bedrock only. Two pinned artifacts move as a pair (engine/lock.toml, the pair rule):
 # the adapter codex-acp 2.13.0, one JavaScript bundle at /opt/harness/engine/codex-acp/index.js (mode 0444) that the image's pinned Node runs, and the
 # Codex 0.172.0 binary at /opt/harness/bin/codex, which the adapter starts as its App Server through CODEX_PATH. [binary] pins the bundle; the binary's
 # hash is pinned in engine/lock.toml [codex] and the image's sha256sum line (crates/harness-core/tests/i524c_codex_profile.rs holds all of them together).

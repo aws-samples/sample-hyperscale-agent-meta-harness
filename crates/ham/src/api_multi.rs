@@ -15,6 +15,16 @@ pub const TIMER_DEADLINE: Duration = Duration::from_secs(5);
 /// How long one backend has for one page of a read the person asked for (`r`, `ham runs`).
 pub const MANUAL_DEADLINE: Duration = Duration::from_secs(15);
 
+/// `read` within [`MANUAL_DEADLINE`], or why it gave nothing.
+pub(crate) async fn within_deadline<T>(
+    read: impl Future<Output = Result<T, ApiError>>,
+) -> Result<T, String> {
+    match tokio::time::timeout(MANUAL_DEADLINE, read).await {
+        Ok(r) => r.map_err(|e| e.to_string()),
+        Err(_) => Err(format!("no answer in {} s", MANUAL_DEADLINE.as_secs())),
+    }
+}
+
 /// The rows kept for a backend after a read of its newest page that says more follow: the page, then the rows of the earlier read that are
 /// not in the page and are not newer than the page's oldest row (to the second, as the list orders them). Rows of the earlier read inside the
 /// range the page covers are replaced by the page; the older ones stay until a read of every page replaces them. One row for each run id,

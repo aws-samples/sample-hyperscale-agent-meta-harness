@@ -18,7 +18,7 @@ use harness_protocol::api::v1::{
     RepoAdminResponse, RepoAllowView, RunControlResponse, RunDetail, RunSummary,
     StartDirectRunRequest, StartRunResponse, WhoAmIResponse,
 };
-use harness_protocol::api::v1::{PromptHelpRequest, PromptHelpResponse, StartCheckResponse};
+use harness_protocol::api::v1::{PromptHelpRequest, PromptHelpResponse};
 use harness_protocol::direct::{AttachmentError, AttachmentProblem};
 use harness_protocol::envelope::{Envelope, EventType};
 use harness_protocol::store::EVENT_SHARDS;
@@ -2519,6 +2519,17 @@ impl<P: ControlPlane> Api<P> {
             .await
     }
 
+    /// `GET /v1/runs/{runId}/test-report`: the summary of the run's test report; 404 for a run without one and on a stage
+    /// before the route.
+    pub async fn test_report(
+        &self,
+        run_id: &str,
+    ) -> Result<harness_protocol::direct::TestReportSummary, ApiError> {
+        let path = format!("/v1/runs/{run_id}/test-report");
+        self.retried("TestReportSummary", "GET", &path, &[], &[])
+            .await
+    }
+
     /// Issue 1245: every event of one shard from its start, page after page: what a session watch reads of a run's harness shard on each
     /// read (EVT1: a cursor cannot return an event committed later with a smaller id). Each page is retried like [`Api::get_run`].
     pub async fn events_all(&self, run_id: &str, shard: u8) -> Result<Vec<Envelope>, ApiError> {
@@ -2939,7 +2950,7 @@ impl<P: ControlPlane> Api<P> {
     pub async fn check_direct_run(
         &self,
         req: &StartDirectRunRequest,
-    ) -> Result<StartCheckResponse, ApiError> {
+    ) -> Result<ham_core::rust_machine::StartCheckAnswer, ApiError> {
         let body = serde_json::to_vec(req).map_err(|e| ApiError::Decode {
             what: "StartDirectRunRequest".into(),
             msg: e.to_string(),
@@ -3003,7 +3014,7 @@ impl<P: ControlPlane> Api<P> {
             .await
     }
 
-    /// `GET /v1/limits?only=throttled` (review of issue 1283, the terminal app): the caller's active runs a throttled retry holds back, alone; the
+    /// `GET /v1/limits?only=throttled` (review of issue 1283, the terminal app): the caller's active runs a throttled retry holds back and `updating`; the
     /// stage reads no account quota and no metric for it. A stage that predates the route answers 404 `no such route`.
     pub async fn throttled_limits(
         &self,

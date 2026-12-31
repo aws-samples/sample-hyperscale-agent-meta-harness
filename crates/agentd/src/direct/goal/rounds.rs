@@ -299,6 +299,12 @@ struct OpenRuns {
     newest_ms: Option<u64>,
     /// The newest start in the stretch before the one the newest start is in.
     before_ms: Option<u64>,
+    /// The run of the round that is open: the run begun when none was. A run begun beside it is a helper agent's and can outlive it.
+    round: Option<String>,
+    /// The rounds begun, over every engine process.
+    rounds: u64,
+    /// The runs begun, those of helper agents too, over every engine process.
+    runs: u64,
 }
 
 impl OpenRuns {
@@ -306,11 +312,20 @@ impl OpenRuns {
     /// has ended with it.
     fn began(&mut self, line: &str, start: RoundStart) {
         if start.n == 1 {
-            *self = Self::default();
+            *self = Self {
+                rounds: self.rounds,
+                runs: self.runs,
+                ..Self::default()
+            };
         }
         let (Some(id), Some(began_ms)) = (run_id(line), start.t_ms) else {
             return;
         };
+        self.runs += 1;
+        if self.round.is_none() {
+            self.round = Some(id.clone());
+            self.rounds += 1;
+        }
         if self.open.is_empty() {
             self.before_ms = self.newest_ms;
         }
@@ -329,7 +344,9 @@ impl OpenRuns {
 
     /// The line is an end, with or without counts: the run is open no longer.
     fn ended(&mut self, line: &str) -> Option<RunSpan> {
-        self.open.remove(&run_id(line)?)
+        let id = run_id(line)?;
+        self.round.take_if(|round| *round == id);
+        self.open.remove(&id)
     }
 }
 
@@ -929,6 +946,26 @@ impl RoundsReader {
 
     pub fn path(&self) -> &std::path::Path {
         &self.path
+    }
+
+    /// Issue 894: the rounds begun in what was read so far, the run of a prompt too.
+    pub fn rounds_begun(&self) -> u64 {
+        self.open.rounds
+    }
+
+    /// Issue 894: the runs begun in what was read so far, those of helper agents too.
+    pub fn runs_begun(&self) -> u64 {
+        self.open.runs
+    }
+
+    /// Issue 894: a round begun in what was read so far has not ended.
+    pub fn round_open(&self) -> bool {
+        self.open.round.is_some()
+    }
+
+    /// Issue 894: the open round is of a session that is over: the next run that begins is a round.
+    pub fn leave_round(&mut self) {
+        self.open.round = None;
     }
 
     /// How far the file has been read, in bytes.

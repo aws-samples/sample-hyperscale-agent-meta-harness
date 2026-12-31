@@ -5,7 +5,7 @@
 //! Every mutable item carries `version` for optimistic locking.
 
 use crate::api::internal::PendingControl;
-use crate::common::{BudgetLimit, Engine, Transport, Usage};
+use crate::common::{BudgetLimit, Engine, ModelUsage, Transport, Usage};
 use crate::envelope::{Authority, Envelope};
 use crate::goal::{GoalPhase, GoalStatus, VerdictRef};
 use crate::messages::{MessageCtlItem, MessageItem, OwnerRateItem};
@@ -743,7 +743,7 @@ impl CredsBinding {
 }
 
 /// `RUN#<runId>` / `TURN#<agentId>#<n>`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TurnItem {
     pub run_id: String,
@@ -777,6 +777,10 @@ pub struct TurnItem {
     /// it for every reader ([`TurnItem::counted_usage`]). Absent while no heartbeat carried a figure and on an item from before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live_usage: Option<Usage>,
+    /// Protocol 1.95.0: the turn's tokens by model and size of request (`usageByModel` of its turn-complete, or of the
+    /// newest heartbeat while it is open). Absent on an item of an earlier worker.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub usage_by_model: Vec<ModelUsage>,
     /// Protocol 1.94.0 (issue 1527): KMS ciphertext of the task token of the state that waits for the report after the delivery.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report_token_ciphertext: Option<String>,
@@ -869,9 +873,14 @@ pub struct TurnItem {
 
 impl TurnItem {
     /// Issue 1335: the tokens every reader counts for this turn: the usage the turn reported at its end, else the newest live figure a
-    /// heartbeat of its session reported (`liveUsage`). `None` while neither is stored. One reader, so no route counts a turn differently.
+    /// heartbeat of its session reported (`liveUsage`), and never less than its sums by model. `None` while none is stored. One reader, so no
+    /// route counts a turn differently.
     pub fn counted_usage(&self) -> Option<Usage> {
-        self.usage.or(self.live_usage)
+        let sums = self.usage_by_model.iter().map(|s| s.usage);
+        let told = self.usage.or(self.live_usage);
+        told.into_iter()
+            .chain(sums.reduce(Usage::plus))
+            .reduce(Usage::most)
     }
 
     /// Issue 1335: the turn is still open and its tokens are a live figure: no `usage`, a `liveUsage`, and neither `endedAt` nor `lostAt`.

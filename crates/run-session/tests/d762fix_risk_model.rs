@@ -33,7 +33,7 @@ fn record_key() -> String {
     format!("runs/{RUN}/evidence/risk-model.json")
 }
 
-/// The shipped catalog's row with a smoke record for risk scoring, as the maintainers add one.
+/// The shipped catalog's row with a fixture's smoke record for risk scoring.
 fn row_with_record() -> UtilityModel {
     let mut v: Value = serde_json::from_str(CATALOG).unwrap();
     v["models"][0]["purposes"]["risk-score"] = json!({

@@ -190,3 +190,40 @@ async fn b632_start_session_reads_the_exact_shape_the_gateway_serializes() {
     let message = invalid(start(&mem, wire).await);
     assert!(message.contains("svc/go.mod"), "{message}");
 }
+
+/// Issue 637: the built-in list holds no podman line, so a repository that is not Rust work and runs `podman` starts where its word says.
+#[tokio::test]
+async fn i637_podman_with_an_explicit_instances_word_starts() {
+    use ham_core::container_signals::{Check, find_in, resolve};
+    let files = [".ham/test-command".to_string()];
+    let mut read = |p: &[&str]| Ok::<_, String>(vec![b"podman run x\npytest\n".to_vec(); p.len()]);
+    let list = ["default".to_string()];
+    let found = find_in(&resolve(Some(&list)).unwrap(), &files, &mut read).unwrap();
+    let mem = seeded(Some(json!({"mode": "instances"})), ComputePolicy::Microvm);
+    let check = serde_json::to_value(Check { found }).unwrap();
+    start(&mem, staged_with(Some(check))).await.unwrap();
+    assert_eq!(mem.invoke_targets()[0].0, INSTANCES);
+}
+
+/// Issue 637: a first session that died before its Agent item leaves the record of the machine; the next session ends the run with the real
+/// reason, and is no "other attempt" that starts again for a day.
+#[tokio::test]
+async fn i637_a_second_session_without_an_agent_item_ends_the_run() {
+    let mem = Mem::default();
+    mem.seed_with_members(
+        repo_target(),
+        "p",
+        MODEL,
+        json!({"testCommand": "cargo test"}),
+    );
+    mem.instances_stage(ComputePolicy::Microvm, Some(4));
+    mem.fail("encrypt", RunSessionError::Unavailable("KMS".into()));
+    start(&mem, staged_with(Some(json!({})))).await.unwrap_err();
+    let op: Op = serde_json::from_value(
+        json!({"op": "start-session", "runId": RUN, "taskToken": "t",
+        "staged": staged_with(Some(json!({}))), "slice": 2}),
+    )
+    .unwrap();
+    let e = handle(&mem.deps(), &op).await.unwrap_err();
+    assert_eq!(e.error_type(), "RunSessionInvalid", "{e}");
+}

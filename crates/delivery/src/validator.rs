@@ -159,11 +159,11 @@ pub use harness_protocol::research::ThirdPartyMode;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum EngineConfigMode {
-    /// All of `.cline/**`, `.clinerules/**`, `opencode.json` and `.opencode/**`.
+    /// All of `.cline/**`, `.clinerules/**`, `opencode.json`, `.opencode/**` and `.codex/**`.
     #[default]
     All,
     /// Only what an engine would execute: `.cline/hooks/`, `.cline/plugins/`, `.cline/agents/`, `.clinerules/hooks/`,
-    /// `opencode.json` and `.opencode/`. Rule files such as `.clinerules/*.md` are ordinary project files.
+    /// `opencode.json`, `.opencode/` and `.codex/`. Rule files such as `.clinerules/*.md` are ordinary project files.
     ExecutableOnly,
 }
 
@@ -253,7 +253,7 @@ pub enum Protected {
     Workflow,
     /// The root `buildspec.yml` the PR check runs.
     Buildspec,
-    /// `.cline/**`, `.clinerules/**`, `opencode.json`, `.opencode/**`.
+    /// `.cline/**`, `.clinerules/**`, `opencode.json`, `.opencode/**`, `.codex/**`.
     EngineConfig,
 }
 
@@ -285,6 +285,7 @@ fn engine_config_path(mode: EngineConfigMode, path: &str) -> bool {
                 || path == "opencode.json"
                 || path == "opencode.jsonc"
                 || path.starts_with(".opencode/")
+                || path.starts_with(".codex/")
         }
         EngineConfigMode::ExecutableOnly => {
             path.starts_with(".cline/hooks/")
@@ -294,6 +295,7 @@ fn engine_config_path(mode: EngineConfigMode, path: &str) -> bool {
                 || path == "opencode.json"
                 || path == "opencode.jsonc"
                 || path.starts_with(".opencode/")
+                || path.starts_with(".codex/")
         }
     }
 }

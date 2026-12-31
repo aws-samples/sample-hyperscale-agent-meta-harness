@@ -1,0 +1,91 @@
+{
+ "model": "Claude Haiku 5.5",
+ "vendor": "Anthropic",
+ "bedrockBaseModelId": "anthropic.claude-haiku-5-5",
+ "profileId": "us.anthropic.claude-haiku-5-5",
+ "protocol": "converse",
+ "purpose": "utility model: risk scoring (U4)",
+ "purposeKey": "risk-score",
+ "region": "us-east-1",
+ "profileRegions": [
+  "us-east-1",
+  "us-east-2",
+  "us-west-2"
+ ],
+ "date": "2026-12-30",
+ "startedAt": "2026-12-30T19:23:17Z",
+ "endedAt": "2026-12-30T19:23:54Z",
+ "smokeRecordId": "s6:us.anthropic.claude-haiku-5-5:us-east-1:converse+u4:2026-12-30/smoke-utility-risk-score-us.anthropic.claude-haiku-5-5.json",
+ "systemTextSha256": "d6cbeffb518c602740fd7dbf2faab93755b6e41af60fd0c8765daf9d7a17bbd9",
+ "requestShape": {
+  "maxTokens": 1500,
+  "stopSequences": [
+   "</scores>"
+  ],
+  "attempts": 2,
+  "attemptTimeoutS": 20,
+  "additionalModelRequestFields": {
+   "thinking": {
+    "type": "disabled"
+   }
+  }
+ },
+ "contract": {
+  "temperature": {
+   "accepted": false,
+   "status": 400,
+   "errorClass": "ValidationException",
+   "message": "The model returned the following errors: `temperature` is deprecated for this model."
+  },
+  "bareId": {
+   "accepted": false,
+   "status": 400,
+   "errorClass": "ValidationException",
+   "message": "Invocation of model ID anthropic.claude-haiku-5-5 with on-demand throughput isn’t supported. Retry your request with the ID or ARN of an inference profile that contains this model."
+  }
+ },
+ "s6": {
+  "status": "pass",
+  "route": "us.anthropic.claude-haiku-5-5",
+  "region": "us-east-1",
+  "protocol": "converse",
+  "routesPassing": [
+   "global.anthropic.claude-haiku-5-5",
+   "us.anthropic.claude-haiku-5-5"
+  ],
+  "checkedAt": "2026-12-30T19:27:25Z",
+  "source": "probes/smoke.py --only anthropic.claude-haiku-5-5 --all-candidates"
+ },
+ "u4": {
+  "calls": 12,
+  "cases": 6,
+  "failed": 0,
+  "allowedFailures": 0,
+  "failures": []
+ },
+ "gate": {
+  "1": {
+   "pass": true,
+   "detail": "validationErrors=0 temperatureRefused=True bareIdRefused=True"
+  },
+  "2": {
+   "pass": true,
+   "detail": "failed=0/12 allowed=0 (1 of 20)"
+  }
+ },
+ "latency": {
+  "p50": 3013,
+  "p95": 4079,
+  "p99": 4079,
+  "worst": 4079
+ },
+ "tokens": {
+  "inputMax": 950,
+  "outputMax": 795
+ },
+ "inputs": {
+  "corpusSha256": "f489bbba7a512b40cdf571e288f39545900ffcde28e50954d368a322c2fcebeb",
+  "repliesSha256": "ffc2a41690d9b74df9847a52082e028a2268a86f74de1039346af83ca5c5d707"
+ },
+ "result": "pass"
+}

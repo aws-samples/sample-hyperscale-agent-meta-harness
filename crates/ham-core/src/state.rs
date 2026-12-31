@@ -470,6 +470,8 @@ pub struct RunView {
     /// Issue 470: the run's one repair attempt after a refusal for secret findings alone, as the service announced it (its `run.waiting`
     /// event of kind `secret-repair`). It changes no status and no label.
     pub secret_repair: Option<crate::secret_repair::SecretRepair>,
+    /// Issue 637: which machine a Rust run got and why, in the service's sentence; `None` for every other run.
+    pub machine: Option<String>,
     /// Issue 1413: why the repository part of the run's delivery failed, as its `delivery.ready` event names it (`deliveryProblem`); `None`
     /// for a run whose pull request opened, a run without one by design and an event from a stage that predates the member.
     pub delivery_problem: Option<harness_protocol::delivery_problem::DeliveryProblem>,
@@ -1455,6 +1457,7 @@ impl RunState {
             end_work_saved: None,
             cancel: None,
             secret_repair: None,
+            machine: crate::rust_machine::from_events(self.events.values()),
             delivery_problem: None,
             session_word: SessionWord::default(),
         };

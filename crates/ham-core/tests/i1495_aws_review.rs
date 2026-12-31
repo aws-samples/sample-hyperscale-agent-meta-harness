@@ -186,7 +186,6 @@ fn i1495_ham_models_marks_the_model_and_says_what_the_review_means() {
         &builtin().list(),
         None,
         harness_protocol::common::Engine::DEFAULT,
-        &[],
     );
     let line = text.lines().find(|l| l.contains(ID)).unwrap();
     assert!(line.contains("needs AWS data review"), "{line}");
@@ -214,7 +213,6 @@ fn i1495_no_text_a_user_reads_says_that_content_goes_to_the_provider() {
             &builtin().list(),
             None,
             harness_protocol::common::Engine::DEFAULT,
-            &[],
         ),
     ));
     texts.push(("refusal of ham".into(), refusal().to_string()));

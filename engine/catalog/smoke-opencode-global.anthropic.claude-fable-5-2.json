@@ -15,14 +15,19 @@
   "region": "us-east-1"
  },
  "schemaVersion": 1,
- "smokeRecordId": "smoke-opencode:2.2.6:global.anthropic.claude-fable-5-2:us-east-1:converse:20261110",
- "smokedAt": "2026-11-10T03:48:03Z",
+ "smokeRecordId": "smoke-opencode:2.2.6:global.anthropic.claude-fable-5-2:us-east-1:converse:20261230",
+ "smokedAt": "2026-12-30T19:42:25Z",
  "turn": {
   "cachedReadTokens": [
-   16430,
-   16830
+   16390,
+   16744
   ],
+  "declaredLimit": {
+   "context": 1000000,
+   "output": 128000
+  },
   "fileOk": true,
+  "modelConfirmed": "amazon-bedrock/global.anthropic.claude-fable-5-2",
   "turns": [
    {
     "finalMessage": "The command `cat hello.txt` printed `hello-from-the-recording`.",
@@ -34,11 +39,11 @@
      "execute"
     ],
     "usage": {
-     "cachedReadTokens": 16430,
-     "cachedWriteTokens": 8354,
+     "cachedReadTokens": 16390,
+     "cachedWriteTokens": 8311,
      "inputTokens": 8,
-     "outputTokens": 204,
-     "totalTokens": 24996
+     "outputTokens": 158,
+     "totalTokens": 24867
     }
    },
    {
@@ -51,11 +56,11 @@
      "execute"
     ],
     "usage": {
-     "cachedReadTokens": 16830,
-     "cachedWriteTokens": 427,
+     "cachedReadTokens": 16744,
+     "cachedWriteTokens": 381,
      "inputTokens": 6,
-     "outputTokens": 259,
-     "totalTokens": 17522
+     "outputTokens": 213,
+     "totalTokens": 17344
     }
    }
   ]

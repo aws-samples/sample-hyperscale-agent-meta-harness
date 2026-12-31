@@ -20,7 +20,7 @@ use ham_core::config_write::{Plan, PlanError, door_note, plan_set, plan_unset};
 use ham_core::envnames::answered_by;
 use ham_core::exit::ERROR;
 use ham_core::models::{
-    DEFAULT_MODEL_ID, ModelError, ModelList, ModelPrefs, ModelSource, builtin, render_models_with,
+    ModelError, ModelList, ModelPrefs, ModelSource, builtin, render_models_with,
 };
 use ham_core::request::Origin;
 use ham_core::sanitize::sanitize_line;
@@ -432,17 +432,17 @@ pub fn effective(cfg: &Config, env: Env<'_>, key: Key) -> Effective {
             .and_then(|m| m.parse::<u64>().ok())
             .map(|m| (format!("{} seconds ({minutes})", m * 60), Origin::File))
     };
-    // Issue 1490: the default model of a run that agrees to AWS data review is another one than the row's own text names.
-    let with_review = || {
+    // The default model of a run that agrees to AWS data review (issue 1490) or runs on an engine with a list of its own is another one than the row's own text
+    // names.
+    let default_model = || {
         (key == Key::DefaultModel)
             .then(|| selected(env, cfg).ok())
             .flatten()
-            .filter(|(_, source)| *source == ModelSource::Review)
             .map(|(id, _)| (ham_core::render::model_name(&id), Origin::Default))
     };
     let (value, origin) = picked
         .or_else(from_minutes)
-        .or_else(with_review)
+        .or_else(default_model)
         .unwrap_or_else(|| (row.default_text.to_string(), Origin::Default));
     Effective {
         key,
@@ -886,18 +886,7 @@ pub fn run_config(
                         }
                         None => {
                             let note = if name == "default_model" {
-                                let n = builtin().default_model().map_or("", |m| m.name.as_str());
-                                let own = format!(
-                                    "default_model is not set; the built-in default is {DEFAULT_MODEL_ID} ({n})"
-                                );
-                                // Issue 1490: with the agreement on, a stage that offers it gives another default.
-                                match selected(env, &loaded.read.config) {
-                                    Ok((id, ModelSource::Review)) => format!(
-                                        "{own}; run.provider_sharing is on, so a run that names no model uses {id} ({}) where the stage offers it",
-                                        ham_core::render::model_name(&id)
-                                    ),
-                                    _ => own,
-                                }
+                                default_model_unset(env, &loaded.read.config)
                             } else if let Some(e) = stage_engine
                                 .filter(|_| name == DEFAULT_ENGINE_KEY)
                                 .and_then(|id| ham_core::engines::choose(id).ok())
@@ -940,15 +929,50 @@ pub fn run_config(
 /// Issue 1490: no stage is asked here, so the choice is the one a start makes on a stage that serves this build's own list: a stage whose operator
 /// chose a default model, or an older one, can choose otherwise, and `ham models --server` and `ham doctor` name what that stage gives.
 pub fn selected(env: Env<'_>, cfg: &Config) -> Result<(String, ModelSource), ModelError> {
-    ham_core::models::choose(
-        builtin(),
-        harness_protocol::common::Engine::DEFAULT,
+    let (engine, models) = file_list(cfg);
+    ham_core::models::choose_for_run(
+        models,
+        engine,
         None,
         &model_prefs(env, cfg),
-        &ham_core::models::StageModels::of_list(&builtin().list()),
+        &ham_core::models::StageModels::of_list(&models.list()),
         sharing_agreed(cfg),
     )
-    .map(|r| (r.model.id.clone(), r.source))
+    .map(|(r, _)| (r.model.id.clone(), r.source))
+}
+
+/// The note of `ham config get default_model` with the key unset: the default row of the engine `default_engine` names, which a start uses,
+/// and, with the agreement to AWS data review on, the other default a stage that offers it gives (issue 1490).
+fn default_model_unset(env: Env<'_>, cfg: &Config) -> String {
+    let (id, name) = file_list(cfg)
+        .1
+        .default_model()
+        .map_or(("", ""), |m| (&m.id, &m.name));
+    let own = format!("default_model is not set; the built-in default is {id} ({name})");
+    match selected(env, cfg) {
+        Ok((id, ModelSource::Review)) => format!(
+            "{own}; run.provider_sharing is on, so a run that names no model uses {id} ({}) where the stage offers it",
+            ham_core::render::model_name(&id)
+        ),
+        _ => own,
+    }
+}
+
+/// The list `ham models` prints and the engine of its rows: the own list of the engine `default_engine` names, when it has one, else the
+/// default engine's.
+fn file_list(
+    cfg: &Config,
+) -> (
+    harness_protocol::common::Engine,
+    &'static ham_core::models::Models,
+) {
+    ham_core::engines::resolve(None, cfg.default_engine.as_deref())
+        .ok()
+        .and_then(|(e, _)| {
+            let engine = harness_protocol::common::Engine::new(e.id).ok()?;
+            Some((engine, ham_core::models::own_list(e.id)?))
+        })
+        .unwrap_or((harness_protocol::common::Engine::DEFAULT, builtin()))
 }
 
 /// Whether `run.provider_sharing` of the file agrees to AWS data review for every run.
@@ -973,11 +997,10 @@ pub fn stage_choice(
     // stage's own default engine.
     let stage_engine = list.default_engine.map(|e| e.as_str().to_string());
     // A word that names no engine is refused at a start; here it takes no stage default, as before the stage had defaults.
-    let run_engine = ham_core::engines::resolve_with_preview(
+    let run_engine = ham_core::engines::resolve_with_stage(
         None,
         cfg.default_engine.as_deref(),
         stage_engine.as_deref(),
-        &ham_core::config::preview_engines(cfg),
     )
     .ok()
     .and_then(|(e, _)| harness_protocol::common::Engine::new(e.id).ok());
@@ -985,46 +1008,19 @@ pub fn stage_choice(
         .map(|_| ham_core::models::StageModels::of_list(list))
         .unwrap_or_default();
     let engine = run_engine.unwrap_or(harness_protocol::common::Engine::DEFAULT);
-    // An engine `engine.preview` turned on has a list of its own, as at a start.
-    let models = ham_core::engines::find(engine.as_str())
-        .filter(|e| e.state != ham_core::engines::EngineState::Available)
-        .and_then(|_| ham_core::models::builtin_catalog().for_engine(engine))
-        .unwrap_or_else(builtin);
-    let choice = ham_core::models::choose(
-        models,
+    let choice = ham_core::models::choose_for_run(
+        builtin(),
         engine,
         None,
         &model_prefs(env, cfg),
         &stage,
         sharing_agreed(cfg),
-    );
+    )
+    .map(|(r, _)| r);
     (engine, choice)
 }
 
-/// What `ham models` prints for `list`, with the selection computed from `env` and `cfg`. Returns the exit code.
-pub fn print_models(
-    list: &ModelList,
-    env: Env<'_>,
-    cfg: &Config,
-    json_out: bool,
-    out: &mut dyn Write,
-    err: &mut dyn Write,
-) -> i32 {
-    print_models_choosing(
-        list,
-        selected(env, cfg),
-        (
-            harness_protocol::common::Engine::DEFAULT,
-            &ham_core::config::preview_engines(cfg),
-        ),
-        json_out,
-        false,
-        out,
-        err,
-    )
-}
-
-/// [`print_models`] for the list a stage serves (`ham models --server`): the selection takes the stage's own default model as the layer after
+/// What `ham models --server` prints for the list a stage serves: the selection takes the stage's own default model as the layer after
 /// `default_model` (issue 1065), as a start does.
 pub fn print_stage_models(
     list: &ModelList,
@@ -1036,15 +1032,7 @@ pub fn print_stage_models(
 ) -> i32 {
     let (engine, choice) = stage_choice(list, env, cfg);
     let choice = choice.map(|r| (r.model.id.clone(), r.source));
-    let code = print_models_choosing(
-        list,
-        choice,
-        (engine, &ham_core::config::preview_engines(cfg)),
-        json_out,
-        true,
-        out,
-        err,
-    );
+    let code = print_models_choosing(list, choice, engine, json_out, true, out, err);
     if !json_out && let Some(line) = stage_engine_line(list, cfg) {
         let _ = writeln!(out, "\n{line}");
     }
@@ -1076,8 +1064,8 @@ pub fn stage_engine_line(list: &ModelList, cfg: &Config) -> Option<String> {
 fn print_models_choosing(
     list: &ModelList,
     choice: Result<(String, ModelSource), ModelError>,
-    // The engine of the next run and the engines `engine.preview` turns on.
-    (engine, preview): (harness_protocol::common::Engine, &[String]),
+    // The engine of the next run.
+    engine: harness_protocol::common::Engine,
     json_out: bool,
     routes: bool,
     out: &mut dyn Write,
@@ -1106,7 +1094,7 @@ fn print_models_choosing(
         let _ = writeln!(out, "{v}");
     } else {
         // Issue 892: the stage's list holds a row of the same model for each engine; the mark goes on the row of the next run's engine.
-        let _ = write!(out, "{}", render_models_with(list, sel, engine, preview));
+        let _ = write!(out, "{}", render_models_with(list, sel, engine));
         if routes {
             let _ = write!(out, "{}", ham_core::route_list::routes_block(list));
         }
@@ -1197,13 +1185,16 @@ pub fn run_models(env: Env<'_>, json_out: bool, out: &mut dyn Write, err: &mut d
             return ERROR;
         }
     };
-    // Issue 524: with `engine.preview` on, the rows of the engines it turns on are listed too, with the note `preview`.
-    let list = if ham_core::config::preview_engines(&cfg).is_empty() {
-        builtin().list()
-    } else {
-        ham_core::models::builtin_catalog().list()
-    };
-    print_models(&list, env, &cfg, json_out, out, err)
+    let (engine, models) = file_list(&cfg);
+    print_models_choosing(
+        &models.list(),
+        selected(env, &cfg),
+        engine,
+        json_out,
+        false,
+        out,
+        err,
+    )
 }
 
 // ---- ham config migrate ----------------------------------------------------------------------------------------------------------------

@@ -1,7 +1,7 @@
 //! The stage's Parameter Store reads of a run start, tried again and kept (issue 1329).
 //!
 //! A start reads up to three SSM parameters through [`Execution`]: the deployment ([`Execution::deployment`]: digest, source tree and release
-//! label in one GetParameters), the Instances runtime parameter ([`Execution::instances_available`], only for `compute: instances`) and the
+//! label in one GetParameters), the Instances runtime parameter ([`Execution::instances_available`], for `compute: instances`, and for the check of an `auto` start) and the
 //! deploy lock ([`Execution::deploy_lock`]). Parameter Store's read throughput is shared by the account and Region, so a burst of a few hundred
 //! starts in the same seconds is throttled, and before this module every start whose read was throttled answered 503 `unavailable`.
 //! [`StageReads`] wraps the real adapter, passes every other call through unchanged, and changes only these three reads:

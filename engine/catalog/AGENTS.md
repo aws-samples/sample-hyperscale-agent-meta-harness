@@ -123,9 +123,8 @@ Owned by `engine/AGENTS.md`. `crates/ham-core/src/models.rs` compiles `models.js
   and such a run says nothing about the model of the record. Record a model that the engine's own list lacks with `--context-tokens` and
   `--max-output-tokens` set to the values its row will carry; the engine asks that many output tokens, so the smoke also proves the row's output limit.
   The members outside `turn` are unchanged, and a record file is never edited: a model is smoked again and the new file replaces the old one.
-- The records of Claude Opus 5.5, Claude Sonnet 5.5, GPT-6.1 Sol and GPT-6 Astra are records of that recorder, with the row's window and output limit of that time declared: each names its own model in `modelConfirmed` and passes, and the turns ran on the
-  linux-arm64 binary of the pin (the binary of the worker image) in place of the build host's linux-x64 binary, so `engineBinarySha256` is one of the two `member_sha256` values of `engine/sources/opencode.toml`. The Claude Fable 5.2 record still predates
-  the check and names no model: that session could not call the model.
+- The records of Claude Opus 5.5, Claude Sonnet 5.5, GPT-6.1 Sol, GPT-6 Astra and Claude Fable 5.2 are records of that recorder, with the row's window and output limit of that time declared: each names its own model in `modelConfirmed` and passes, and the
+  turns ran on the linux-arm64 binary of the pin (the binary of the worker image) in place of the build host's linux-x64 binary, so `engineBinarySha256` is one of the two `member_sha256` values of `engine/sources/opencode.toml`.
 - To add a route, copy a passing row and its smoke id; do not invent either.
 - Codex rows are `engine: "codex"` with `protocol` `mantle-responses` (the Responses API on
   Mantle). The parser refuses a Codex row whose vendor is not `openai` or whose model is no `openai.gpt-` model, and a Codex alias that holds the word of
@@ -135,7 +134,7 @@ Owned by `engine/AGENTS.md`. `crates/ham-core/src/models.rs` compiles `models.js
   back (`agentd::engine::codex::launch`), so the parser refuses another form (`ham_core::models::names_mantle_route`). Codex rows carry their own smoke records and quota codes. The parser and control-api hold the rules on a test catalog, the shipped list without its Codex rows plus
   rows of their own (`crates/ham-core/tests/i524g_codex_catalog.rs`, `crates/control-api/tests/i524g_codex_catalog.rs`, with a stand-in quota code of the right form):
   a row without a smoke record is pending and refused (`model-not-smoked`), a smoked one is a choice of the Codex list only (the Codex profile ships, so a smoked Codex row
-  passes control-api; `ham` refuses Codex until its row in the client's table of engines, `crates/ham-core/src/engines.rs`, is `Available`), and no Codex row is a
+  passes control-api, and the client's table of engines, `crates/ham-core/src/engines.rs`, offers Codex), and no Codex row is a
   failover target of a Cline or OpenCode run.
 - The Codex rows of `models.json` (issue 1332) follow the OpenCode rows: GPT-6.2 Sol (alias `sol`, the Codex default) and GPT-6.2 Astra (alias `astra`), each with the id `aws-mantle/<base id>` and `baseModelId` the bare id (`openai.gpt-6.2-sol`,
   `openai.gpt-6.2-astra`), `protocol` `mantle-responses`, `us-east-1`. A record is evidence and is never edited. Each row's `smokeRecordId` and `smokedAt` are the record's; the record's `engineVersion` and `engineBinarySha256` are the release and

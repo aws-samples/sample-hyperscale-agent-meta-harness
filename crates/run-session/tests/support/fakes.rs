@@ -116,6 +116,12 @@ pub struct Inner {
     pub provider_lookups: Mutex<u32>,
     /// The endpoints of the Instances runtime, by name; empty: it has none and a run uses `DEFAULT`.
     pub instances_endpoints: Mutex<BTreeMap<String, EndpointState>>,
+    /// EC2 has no machine for the Instances runtime, however often it is asked.
+    pub no_capacity: Mutex<bool>,
+    /// An Instances machine was started and not deleted since.
+    pub machine_lives: Mutex<bool>,
+    /// The runtimes whose session was stopped.
+    pub stopped_on: Mutex<Vec<String>>,
     /// The compute stage of the config `Mem::config` builds; `None` is the default stage.
     pub compute_cfg: Mutex<Option<ComputeStage>>,
     /// Every invoke as (runtime ARN, qualifier, session id).
@@ -1724,6 +1730,7 @@ impl Store for Mem {
         Ok(self.0.agents.lock().unwrap().get(agent_id).cloned())
     }
     async fn put_agent(&self, agent: &AgentItem) -> Res<()> {
+        self.step().await;
         self.failing("put_agent")?;
         // Create-only, as the DynamoDB adapter: an Agent item that exists is left as it is.
         self.0
@@ -1749,6 +1756,7 @@ impl Store for Mem {
         from_generation: u32,
         from_version: u64,
     ) -> Res<bool> {
+        self.step().await;
         self.failing("rotate_agent")?;
         let mut agents = self.0.agents.lock().unwrap();
         let Some(stored) = agents.get_mut(&next.agent_id) else {
@@ -1889,6 +1897,7 @@ impl Store for Mem {
             .map_err(|e| RunSessionError::Unavailable(e.to_string()))
     }
     async fn claim_instances_slot(&self, run_id: &str, max: u32) -> Res<bool> {
+        self.step().await;
         self.failing("claim_instances_slot")?;
         self.0
             .slot_calls
@@ -1976,6 +1985,7 @@ impl Store for Mem {
         Ok(())
     }
     async fn pin_runtime(&self, run_id: &str, pin: &Pin, protocol: Option<&str>) -> Res<Pin> {
+        self.step().await;
         let mut runs = self.0.runs.lock().unwrap();
         let run = runs.get_mut(run_id).unwrap();
         if let Some(e) = &run.runtime_endpoint {
@@ -2000,14 +2010,17 @@ impl Store for Mem {
         Ok(())
     }
     async fn image_protocol_of_run(&self, _run_id: &str) -> Res<Option<String>> {
+        self.step().await;
         Ok(self.0.run_image_protocol.lock().unwrap().clone())
     }
     async fn repin_runtime(&self, run_id: &str, from: &str, pin: &Pin) -> Res<Pin> {
+        self.step().await;
         let mut runs = self.0.runs.lock().unwrap();
         let run = runs.get_mut(run_id).unwrap();
         if run.runtime_endpoint.as_deref() == Some(from) {
             run.runtime_version = Some(pin.version.clone());
             run.runtime_endpoint = Some(pin.endpoint.clone());
+            *self.0.run_image_protocol.lock().unwrap() = None;
             return Ok(pin.clone());
         }
         Ok(Pin {
@@ -2311,17 +2324,17 @@ impl Store for Mem {
         )
     }
 
-    /// Issue 1161: the adapter's `UpdateItem`: `runId` and `createdAt` where the item is new, `baseSha` only where it is not set, nothing else.
-    async fn put_run_base_sha(&self, run: &RunItem, base_sha: &str) -> Res<()> {
-        self.failing("put_run_base_sha")?;
+    /// Issues 1161 and 637: the adapter's `UpdateItem`: `runId` and `createdAt` where the item is new, the fact only where it is not set.
+    async fn put_run_fact(&self, run: &RunItem, attribute: &str, value: &str) -> Res<()> {
+        self.failing("put_run_fact")?;
         let mut items = self.0.search_items.lock().unwrap();
         let item = items.entry(search_key(run)).or_default();
         item.entry("runId".into())
             .or_insert_with(|| run.run_id.clone());
         item.entry("createdAt".into())
             .or_insert_with(|| run.created_at.clone());
-        item.entry("baseSha".into())
-            .or_insert_with(|| base_sha.to_string());
+        item.entry(attribute.into())
+            .or_insert_with(|| value.to_string());
         Ok(())
     }
 
@@ -2813,8 +2826,12 @@ impl Sessions for Mem {
             Some(Err(e)) => Err(e),
         }
     }
-    async fn image_protocol(&self, _instances: bool, version: &str) -> Res<Option<String>> {
-        Ok(self.0.image_protocols.lock().unwrap().get(version).cloned())
+    async fn image_protocol(&self, instances: bool, version: &str) -> Res<Option<String>> {
+        // Each runtime counts its own versions: `instances/<version>` where a test tells the two apart.
+        let protocols = self.0.image_protocols.lock().unwrap();
+        let own = protocols.get(&format!("instances/{version}"));
+        let own = own.filter(|_| instances);
+        Ok(own.or_else(|| protocols.get(version)).cloned())
     }
     async fn endpoint(&self, arn: &str, name: &str) -> Res<Option<EndpointState>> {
         let instances =
@@ -2874,6 +2891,13 @@ impl Sessions for Mem {
             }
         }
         self.failing("invoke")?;
+        if arn == INSTANCES && *self.0.no_capacity.lock().unwrap() {
+            return Err(RunSessionError::Unavailable(
+                "InvokeAgentRuntime: service error: RuntimeClientError: Insufficient EC2 capacity"
+                    .into(),
+            ));
+        }
+        *self.0.machine_lives.lock().unwrap() |= arn == INSTANCES;
         self.0.invocations.lock().unwrap().push(body.to_vec());
         self.0.invoke_targets.lock().unwrap().push((
             arn.to_string(),
@@ -2893,8 +2917,9 @@ impl Sessions for Mem {
         )
         .unwrap())
     }
-    async fn stop(&self, _arn: &str, qualifier: &str, session: &str) -> Res<bool> {
+    async fn stop(&self, arn: &str, qualifier: &str, session: &str) -> Res<bool> {
         self.step().await;
+        self.0.stopped_on.lock().unwrap().push(arn.to_string());
         self.0.recovery_calls.lock().unwrap().push("stop".into());
         let hangs = *self.0.stop_hangs.lock().unwrap();
         if hangs {
@@ -2911,6 +2936,7 @@ impl Sessions for Mem {
     }
     async fn delete_provider_session(&self, provider_id: &str, session_id: &str) -> Res<bool> {
         self.failing("delete_provider_session")?;
+        *self.0.machine_lives.lock().unwrap() = false;
         self.0
             .provider_deletes
             .lock()
@@ -2949,6 +2975,7 @@ impl Blobs for Mem {
         Ok(self.0.blobs.lock().unwrap().contains_key(key))
     }
     async fn put(&self, key: &str, body: &[u8]) -> Res<()> {
+        self.step().await;
         self.failing("put")?;
         self.0.current_versions.lock().unwrap().remove(key);
         self.0

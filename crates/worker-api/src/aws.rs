@@ -6,9 +6,10 @@ use crate::handler::{
     CallbackError, Callbacks, MintError, Minter, Store, StoreError, TokenContext,
 };
 use aws_sdk_dynamodb::operation::transact_write_items::TransactWriteItemsError;
+use aws_sdk_dynamodb::operation::update_item::builders::UpdateItemFluentBuilder;
 use aws_sdk_dynamodb::types::{AttributeValue, Put, TransactWriteItem, Update};
 use harness_protocol::api::internal::{PendingControl, ProcessCredentials};
-use harness_protocol::common::Usage;
+use harness_protocol::common::{ModelUsage, Usage};
 use harness_protocol::envelope::Envelope;
 use harness_protocol::goal::GoalStatus;
 use harness_protocol::messages::{
@@ -532,6 +533,28 @@ impl DynamoStore {
     }
 }
 
+/// A write a heartbeat makes on the open turn, which sets `#l` to `:l`, the live figure `usage`: it holds only while no end is stored and no
+/// live figure is above `usage` in any count.
+fn while_live(
+    update: UpdateItemFluentBuilder,
+    usage: &Usage,
+) -> Result<UpdateItemFluentBuilder, StoreError> {
+    let l = serde_dynamo::to_attribute_value(usage)
+        .map_err(|e| StoreError::Unavailable(e.to_string()))?;
+    let n = |v: u64| AttributeValue::N(v.to_string());
+    Ok(update
+        .condition_expression(
+            "attribute_exists(PK) AND attribute_not_exists(#u) AND attribute_not_exists(endedAt) AND attribute_not_exists(lostAt) AND (attribute_not_exists(#l) OR (#l.inputTokens <= :i AND #l.outputTokens <= :o AND #l.cacheReadInputTokens <= :r AND #l.cacheWriteInputTokens <= :w))",
+        )
+        .expression_attribute_names("#l", "liveUsage")
+        .expression_attribute_names("#u", "usage")
+        .expression_attribute_values(":l", l)
+        .expression_attribute_values(":i", n(usage.input_tokens))
+        .expression_attribute_values(":o", n(usage.output_tokens))
+        .expression_attribute_values(":r", n(usage.cache_read_input_tokens))
+        .expression_attribute_values(":w", n(usage.cache_write_input_tokens)))
+}
+
 #[deny(clippy::missing_trait_methods)] // a default of the trait would hide a call this store does not make
 impl Store for DynamoStore {
     async fn get_turn(
@@ -905,28 +928,14 @@ impl Store for DynamoStore {
         turn: u32,
         usage: &Usage,
     ) -> Result<(), StoreError> {
-        let l = serde_dynamo::to_attribute_value(usage)
-            .map_err(|e| StoreError::Unavailable(e.to_string()))?;
-        let n = |v: u64| AttributeValue::N(v.to_string());
-        let res = self
+        let update = self
             .client
             .update_item()
             .table_name(&self.table)
             .key("PK", s(keys::run_pk(run)))
             .key("SK", s(keys::turn_sk(agent, turn)))
-            .update_expression("SET #l = :l")
-            .condition_expression(
-                "attribute_exists(PK) AND attribute_not_exists(#u) AND attribute_not_exists(endedAt) AND attribute_not_exists(lostAt) AND (attribute_not_exists(#l) OR (#l.inputTokens <= :i AND #l.outputTokens <= :o AND #l.cacheReadInputTokens <= :r AND #l.cacheWriteInputTokens <= :w))",
-            )
-            .expression_attribute_names("#l", "liveUsage")
-            .expression_attribute_names("#u", "usage")
-            .expression_attribute_values(":l", l)
-            .expression_attribute_values(":i", n(usage.input_tokens))
-            .expression_attribute_values(":o", n(usage.output_tokens))
-            .expression_attribute_values(":r", n(usage.cache_read_input_tokens))
-            .expression_attribute_values(":w", n(usage.cache_write_input_tokens))
-            .send()
-            .await;
+            .update_expression("SET #l = :l");
+        let res = while_live(update, usage)?.send().await;
         match res {
             Ok(_) => Ok(()),
             Err(e)
@@ -936,6 +945,44 @@ impl Store for DynamoStore {
                 Ok(())
             }
             Err(e) => Err(unavailable(e)),
+        }
+    }
+
+    async fn record_usage_by_model(
+        &self,
+        run: &str,
+        agent: &str,
+        turn: u32,
+        sums: &[ModelUsage],
+        live: Option<&Usage>,
+    ) -> Result<(), StoreError> {
+        let sums = serde_dynamo::to_attribute_value(sums)
+            .map_err(|e| StoreError::Unavailable(e.to_string()))?;
+        let mut update = self
+            .client
+            .update_item()
+            .table_name(&self.table)
+            .key("PK", s(keys::run_pk(run)))
+            .key("SK", s(keys::turn_sk(agent, turn)))
+            .expression_attribute_values(":s", sums);
+        update = match live {
+            // One write with the figure the sums belong to, so a heartbeat that lands late lowers neither.
+            Some(usage) => {
+                while_live(update, usage)?.update_expression("SET usageByModel = :s, #l = :l")
+            }
+            None => update
+                .update_expression("SET usageByModel = :s")
+                .condition_expression("attribute_exists(PK)"),
+        };
+        match update.send().await {
+            Err(e)
+                if !e
+                    .as_service_error()
+                    .is_some_and(|x| x.is_conditional_check_failed_exception()) =>
+            {
+                Err(unavailable(e))
+            }
+            _ => Ok(()),
         }
     }
 

@@ -245,9 +245,8 @@ pub fn route(text: &str, ctx: &RouteContext) -> RouteOutcome {
     route_with(registry::entries(), text, ctx)
 }
 
-/// [`route`] with what the config file lends the shell's parse ([`FileInputs`]): the engines of `engine.preview`, so a typed
-/// start line and a typed command read `--engine` as the shell does, and the threshold of `run.watch_no_progress_after_minutes` (issue
-/// 1350), so a typed session watch reads it as the shell does. With the default inputs this is [`route`].
+/// [`route`] with what the config file lends the shell's parse ([`FileInputs`]): the threshold of
+/// `run.watch_no_progress_after_minutes` (issue 1350), so a typed session watch reads it as the shell does. With the default inputs this is [`route`].
 pub fn route_with_file(text: &str, ctx: &RouteContext, file: &FileInputs) -> RouteOutcome {
     route_in(registry::entries(), text, ctx, file)
 }
@@ -257,7 +256,7 @@ pub fn route_with(table: &[Entry], text: &str, ctx: &RouteContext) -> RouteOutco
     route_in(table, text, ctx, &FileInputs::default())
 }
 
-fn route_in(table: &[Entry], text: &str, ctx: &RouteContext, preview: &FileInputs) -> RouteOutcome {
+fn route_in(table: &[Entry], text: &str, ctx: &RouteContext, file: &FileInputs) -> RouteOutcome {
     if text.trim().is_empty() {
         return RouteOutcome::Empty;
     }
@@ -278,7 +277,7 @@ fn route_in(table: &[Entry], text: &str, ctx: &RouteContext, preview: &FileInput
     match attempt {
         Attempt::StartForm { body } if has_control(body) => refuse(CONTROL_REFUSAL),
         Attempt::StartForm { body } => match split_words(body) {
-            Ok(words) => start_form(&words, preview),
+            Ok(words) => start_form(&words, file),
             Err(e) => refuse(e.to_string()),
         },
         Attempt::Word {
@@ -286,7 +285,7 @@ fn route_in(table: &[Entry], text: &str, ctx: &RouteContext, preview: &FileInput
             rest,
             body,
             slash,
-        } => word_outcome(table, word, rest, body, slash, ctx, preview),
+        } => word_outcome(table, word, rest, body, slash, ctx, file),
         // Answered above.
         Attempt::DoubleSlash | Attempt::LoneSlash => {
             refuse("Type a command name after the slash; /help lists them.")
@@ -295,8 +294,8 @@ fn route_in(table: &[Entry], text: &str, ctx: &RouteContext, preview: &FileInput
 }
 
 /// `ham "<prompt>" ... --direct` as the shell parses it; only a new run opens the form.
-fn start_form(words: &[String], preview: &FileInputs) -> RouteOutcome {
-    match parse_with_file(words, preview) {
+fn start_form(words: &[String], file: &FileInputs) -> RouteOutcome {
+    match parse_with_file(words, file) {
         // Issue 1331: a prompt from a file or standard input is a shell's; the box has neither to read.
         Ok(Invocation {
             command: Command::StartDirect(args) | Command::CheckStart(args),
@@ -422,7 +421,7 @@ fn word_outcome(
     body: &str,
     slash: bool,
     ctx: &RouteContext,
-    preview: &FileInputs,
+    file: &FileInputs,
 ) -> RouteOutcome {
     let focus = ctx.focused_run.as_deref();
     let Some(entry) = registry::find_in(table, word) else {
@@ -431,7 +430,7 @@ fn word_outcome(
             && repository_options(&words) == 1
             && words.iter().any(|w| w == "--direct")
         {
-            return start_form(&words, preview);
+            return start_form(&words, file);
         }
         return unknown(table, word);
     };
@@ -450,14 +449,14 @@ fn word_outcome(
         && registry::is_screen_tag(entry)
         && let Some(after) = run_option(rest)
     {
-        return tag_on_run(entry, after, ctx.tainted, preview);
+        return tag_on_run(entry, after, ctx.tainted, file);
     }
     if entry.kind == Kind::Subcommand
         && entry.text != TextArg::None
         && slash
         && !registry::is_screen_tag(entry)
     {
-        return text_command(entry, rest, focus, ctx.tainted, preview);
+        return text_command(entry, rest, focus, ctx.tainted, file);
     }
     // The shell form: the words of the line, the first line only unless the command takes a text word.
     let line = if entry.text == TextArg::None {
@@ -491,7 +490,7 @@ fn word_outcome(
             word: entry.name,
             args: argv.split_off(1),
         },
-        Kind::Subcommand => command_outcome(entry, argv, true, ctx.tainted, preview),
+        Kind::Subcommand => command_outcome(entry, argv, true, ctx.tainted, file),
     }
 }
 
@@ -574,7 +573,7 @@ fn run_option(rest: &str) -> Option<&str> {
 
 /// Issue 1315: `/tag --run <id> <words>`, the shell's `ham tag <id> <words>`: the words are split like a shell's, so a removal `-kind:value`
 /// stays a word of the edit, and the line goes through the parser with its preview.
-fn tag_on_run(entry: &Entry, after: &str, tainted: bool, preview: &FileInputs) -> RouteOutcome {
+fn tag_on_run(entry: &Entry, after: &str, tainted: bool, file: &FileInputs) -> RouteOutcome {
     let line = match one_line(after) {
         Ok(line) => line,
         Err(reason) => return refuse(reason),
@@ -594,7 +593,7 @@ fn tag_on_run(entry: &Entry, after: &str, tainted: bool, preview: &FileInputs) -
         Ok(w) => argv.extend(w),
         Err(e) => return refuse(e.to_string()),
     }
-    command_outcome(entry, argv, false, tainted, preview)
+    command_outcome(entry, argv, false, tainted, file)
 }
 
 fn text_command(
@@ -602,7 +601,7 @@ fn text_command(
     rest: &str,
     focus: Option<&str>,
     tainted: bool,
-    preview: &FileInputs,
+    file: &FileInputs,
 ) -> RouteOutcome {
     let mut s = after_separator(rest);
     let mut run: Option<String> = None;
@@ -646,7 +645,7 @@ fn text_command(
             Err(e) => return refuse(e.to_string()),
         }
     }
-    prepare_text_in(entry.name, &run, &lead, s, tainted, preview)
+    prepare_text_in(entry.name, &run, &lead, s, tainted, file)
 }
 
 /// The refusal for `/continue <runId>...`: the slash word takes the run on screen, or `--run <id>`, so the id is not read as the first
@@ -672,7 +671,7 @@ pub fn prepare_text_in(
     lead: &[String],
     payload: &str,
     tainted: bool,
-    preview: &FileInputs,
+    file: &FileInputs,
 ) -> RouteOutcome {
     let Some(entry) = registry::subcommand(name).filter(|e| e.text != TextArg::None) else {
         return refuse(format!("{name} takes no text"));
@@ -693,7 +692,7 @@ pub fn prepare_text_in(
         }
         argv.push(payload.to_string());
     }
-    command_outcome(entry, argv, false, tainted, preview)
+    command_outcome(entry, argv, false, tainted, file)
 }
 
 fn command_outcome(
@@ -701,7 +700,7 @@ fn command_outcome(
     argv: Vec<String>,
     may_ask: bool,
     tainted: bool,
-    preview: &FileInputs,
+    file: &FileInputs,
 ) -> RouteOutcome {
     // One argument the box can ask for: `push` without its URL, when the run id is known.
     if may_ask
@@ -715,7 +714,7 @@ fn command_outcome(
             class: entry.class(),
         };
     }
-    match parse_with_file(&argv, preview) {
+    match parse_with_file(&argv, file) {
         Err(e) => refuse(e.to_string()),
         // Issue 1331: a follow-up whose prompt comes from a file or standard input is a shell's, as a start of one is.
         Ok(Invocation {

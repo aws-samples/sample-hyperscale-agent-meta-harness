@@ -340,7 +340,6 @@ fn b862_the_new_rows_are_appended_and_the_old_rows_carry_the_note() {
         &cline().list(),
         None,
         harness_protocol::common::Engine::DEFAULT,
-        &[],
     );
     assert!(
         text.contains(&format!("  sol-6.1  {SOL_61_NOTE}\n")),

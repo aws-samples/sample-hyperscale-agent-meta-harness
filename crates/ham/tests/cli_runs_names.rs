@@ -370,7 +370,10 @@ async fn b961_ham_runs_prints_every_run_of_eleven_pages() {
         .map(|r| r["runId"].as_str().unwrap())
         .collect();
     assert_eq!(listed, want);
-    assert_eq!(plane.calls.lock().unwrap().len(), 11);
+    // Issue 864: the eleven pages, then the read of whether the stage updates.
+    let calls = plane.calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), 12, "{calls:?}");
+    assert_eq!(calls[11], "/v1/limits?only=throttled");
 }
 
 #[tokio::test]

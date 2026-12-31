@@ -19,7 +19,7 @@
 use crate::compute::{self, Compute};
 use crate::error::RunSessionError;
 use crate::events;
-use crate::finalize::end_session_first;
+use crate::finalize::{end_session_first, no_ec2_capacity, stop_agent_machine};
 use crate::ops::Deps;
 use crate::ports::{Blobs, PackageTokens, Res, Sessions, Store, Tokens};
 use crate::prepare::{
@@ -30,6 +30,7 @@ use dispatcher::endpoints::{LIVE, Pin, choose_pin, version_endpoint};
 use dispatcher::ids::{role_session_name, runtime_session_id};
 use dispatcher::items::{Dispatch, agent_item_for, mint_plan, rfc3339};
 use dispatcher::policy::session_policy_for_routes;
+use ham_core::container_signals::Check;
 use harness_core::engine_profile::bundled_profile;
 use harness_protocol::common::{Engine, Transport};
 use harness_protocol::direct::{
@@ -285,7 +286,7 @@ where
         return Err(invalid(format!("slice {n} is not 1 to {MAX_SLICES}")));
     }
     // 1. the run, its request and its model
-    let run = deps
+    let mut run = deps
         .store
         .get_run(run_id)
         .await?
@@ -379,64 +380,28 @@ where
     } else {
         Ok(None)
     };
+    // Issue 637: the record of the machine is read before the Agent item and the pin after it, against the order a start that leaves Instances
+    // writes them in (record, pin, item), so a machine and a pin of two different picks never meet. Only the first start of Rust work has one.
+    let rust =
+        n == 1 && compute::rust_work(&request, compute::staged_check(staged).as_ref()).is_some();
+    let mut pick = Pick::read(&deps.blobs, run_id, rust).await?;
     let prior = deps.store.get_agent(run_id, DIRECT_AGENT_ID).await?;
-    let compute = match prior.as_ref() {
-        Some(a) => compute::recorded(a).ok_or_else(|| {
-            invalid(format!(
-                "the Agent item of run {run_id} records a machine kind this build does not know"
-            ))
-        })?,
-        None => {
-            // The repo-gateway's check of the staged repository. A value that does not parse is no check.
-            let check = compute::staged_check(staged);
-            let chosen = compute::choose_compute_checked(
-                request.compute.as_ref(),
-                cfg.compute.policy,
-                check.as_ref(),
-            )
-            .map_err(invalid)?;
-            if let Some(note) = &chosen.note {
-                println!(
-                    "{}",
-                    serde_json::json!({"function": "run-session", "op": "start-session", "runId": run_id, "compute": chosen.compute.word(), "note": note})
-                );
-            }
-            chosen.compute
-        }
-    };
-    let mut provider: Option<String> = None;
-    let arn: String = match compute {
-        Compute::Microvm if !cfg.runtime_arn.is_empty() => cfg.runtime_arn.clone(),
-        Compute::Microvm => deps
-            .sessions
-            .runtime_arn()
-            .await?
-            .ok_or_else(|| invalid("no worker runtime is deployed".into()))?,
-        Compute::Instances => {
-            let arn = deps
-                .sessions
-                .instances_runtime_arn()
-                .await?
-                .ok_or_else(|| invalid("the Instances worker runtime is not deployed".into()))?;
-            let id = deps
-                .sessions
-                .capacity_provider_id()
-                .await?
-                .ok_or_else(|| {
-                    invalid("the stage names no capacity provider for its Instances runtime (CAPACITY_PROVIDER_ID_PARAMETER)".into())
-                })?;
-            // The stage may cap its Instances sessions. The claim comes before any write of this run's items, and the same run claims once.
-            if let Some(max) = cfg.compute.max_active
-                && !deps.store.claim_instances_slot(run_id, max).await?
-            {
-                return Err(invalid(format!(
-                    "the stage is running the most Instances sessions it allows ({max}); try again when one ends, or start the run with --compute microvm"
-                )));
-            }
-            provider = Some(id);
-            arn
-        }
-    };
+    if n > 1 && prior.is_none() {
+        return Err(no_agent_item(run_id, n));
+    }
+    if pick.is_none() && prior.is_some() {
+        pick = Pick::read(&deps.blobs, run_id, rust).await?;
+    }
+    if pick.is_some() {
+        run = deps.store.get_run(run_id).await?.unwrap_or(run);
+    }
+    let Machine {
+        compute,
+        arn,
+        provider,
+        moved,
+        said,
+    } = machine(deps, run_id, &request, staged, pick, prior.as_ref()).await?;
     let arn = arn.as_str();
     // Whether the service reads the storage of a session of this run back when the session is stopped or goes silent: the run
     // did not switch the read off, and its machine keeps its storage when a session ends (an Instances session's volume goes with the
@@ -446,12 +411,16 @@ where
     // Issue 654: only an Instances runtime with no `live` endpoint is pinned to `DEFAULT` (a microVM runtime without one is refused below), so a
     // `DEFAULT` pin on a microVM run is the pin of an Instances attempt that failed before it wrote the Agent item, after which this attempt
     // chose the microVM. That pin names the other runtime's endpoint: the microVM run is pinned to its own runtime's endpoint in its place.
-    let stale_default = compute == Compute::Microvm
-        && run.runtime_endpoint.as_deref() == Some(compute::QUALIFIER_DEFAULT);
+    // Issue 637: so does the pin of a run that left the Instances machine EC2 had no capacity for.
+    let left = prior.as_ref().filter(|_| moved);
+    let stale = left.and_then(|p| p.runtime_endpoint.as_deref()).or(run
+        .runtime_endpoint
+        .as_deref()
+        .filter(|e| compute == Compute::Microvm && *e == compute::QUALIFIER_DEFAULT));
     // Issue 1247 (design (a) and (b)): the stored request as the image reads it. A run is pinned only to an image that reads its request.
     let stored =
         serde_json::to_value(&request).map_err(|e| invalid(format!("the stored request: {e}")))?;
-    let pin = match run.runtime_endpoint.as_deref().filter(|_| !stale_default) {
+    let pin = match run.runtime_endpoint.as_deref().filter(|_| stale.is_none()) {
         Some(e) => Pin {
             version: run.runtime_version.clone().unwrap_or_default(),
             endpoint: e.to_string(),
@@ -469,14 +438,13 @@ where
                     .image_protocol(compute == Compute::Instances, &choice.pin.version)
                     .await?;
                 refuse_unread_request(run_id, &stored, protocol.as_deref(), false)?;
-                if stale_default {
-                    deps.store
-                        .repin_runtime(run_id, compute::QUALIFIER_DEFAULT, &choice.pin)
-                        .await?
-                } else {
-                    deps.store
-                        .pin_runtime(run_id, &choice.pin, protocol.as_deref())
-                        .await?
+                match stale {
+                    Some(from) => deps.store.repin_runtime(run_id, from, &choice.pin).await?,
+                    None => {
+                        deps.store
+                            .pin_runtime(run_id, &choice.pin, protocol.as_deref())
+                            .await?
+                    }
                 }
             }
             // An Instances runtime need not have endpoints; AgentCore's default endpoint always exists.
@@ -549,22 +517,7 @@ where
             n,
             task_token_ciphertext: ciphertext.clone(),
             started_at: rfc3339(now_ms / 1000),
-            invoked_at: None,
-            ended_at: None,
-            last_commit_sha: None,
-            bundle_uri: None,
-            snapshot_uri: None,
-            gate_result_uri: None,
-            turn_class: None,
-            fingerprint: None,
-            usage: None,
-            live_usage: None,
-            report_token_ciphertext: None,
-            report_pin: None,
-            report_ended_at: None,
-            rules_digest: String::new(),
             role: Some(DIRECT_AGENT_ID.to_string()),
-            rules_manifest: None,
             session_generation: Some(n),
             runtime_session_id: Some(session.clone()),
             runtime_version: Some(pin.version.clone()),
@@ -580,18 +533,12 @@ where
             resume_head: restore_head.clone(),
             engine: Some(engine),
             model_id: Some(model.id.clone()),
-            lost_at: None,
             version: 1,
-            attempt: None,
-            ladder_version: None,
-            max_silent_gap_s: None,
             max_output_tokens: Some(model.max_output_tokens),
             context_tokens: Some(model.context_tokens),
-            region: None,
-            route_level: None,
             transport: Some(Transport::Acp),
-            engine_policy_version: None,
             started_at_ms: Some(now_ms),
+            ..TurnItem::default()
         };
         deps.store.create_turn(&turn).await?
     } else {
@@ -613,7 +560,7 @@ where
     let started_ms = turn.started_at_ms.unwrap_or(now_ms);
 
     // 4. a turn that was invoked is not invoked again
-    if turn.invoked_at.is_some() {
+    if turn.invoked_at.is_some() && !moved {
         if n == 1 {
             announce(
                 deps,
@@ -707,7 +654,18 @@ where
         // worker-api find it without reading the request. Only off is written; the item moves to later sessions with it.
         agent.recover_after_stop = request.recover_after_stop.filter(|on| !on);
         mint_plan(&agent, &nonce).map_err(|e| invalid(e.message().to_string()))?;
-        deps.store.put_agent(&agent).await?;
+        match prior.filter(|_| moved) {
+            // Issue 637: the item still names the Instances machine that never started.
+            Some(p) => {
+                stop_agent_machine(deps, &p).await?;
+                deps.store.release_instances_slot(run_id).await?;
+                agent.version = p.version + 1;
+                if !deps.store.rotate_agent(&agent, 1, p.version).await? {
+                    return Err(other_attempt(run_id));
+                }
+            }
+            None => deps.store.put_agent(&agent).await?,
+        }
         (agent, nonce)
     } else {
         // Issue 1507: what waits goes to this session, before the item moves to it and long before its worker can ask.
@@ -810,7 +768,7 @@ where
     if let Some(b) = base_sha
         .as_deref()
         .filter(|b| crate::plan_delivery::sha_ok(b))
-        && let Err(e) = deps.store.put_run_base_sha(&run, b).await
+        && let Err(e) = deps.store.put_run_fact(&run, "baseSha", b).await
     {
         println!(
             "{}",
@@ -855,7 +813,25 @@ where
     // The invoke may have taken minutes, and a reaper that ran meanwhile stopped a session that did not exist yet. Whatever the call answered,
     // an error included (a call can time out after the machine was created), the run is read again before the answer is used.
     end_if_discarded(deps, run_id).await?;
+    if said.is_some() && compute == Compute::Instances {
+        // Issue 637: EC2 has no machine for Rust work that named none. No engine started, so the start goes on to the microVM; so does an
+        // attempt beside it that got a machine after all.
+        if matches!(&invoked, Err(e) if no_ec2_capacity(&e.to_string())) {
+            let why = "The session runs on the microVM: EC2 has no free capacity for an Instances machine";
+            let left = Pick::bytes(Compute::Microvm, warned(why))?;
+            deps.blobs.put(&machine_key(run_id), &left).await?;
+        }
+        let now = Pick::read(&deps.blobs, run_id, true).await?;
+        if now.is_some_and(|p| p.compute != compute.word()) {
+            stop_agent_machine(deps, &agent).await?;
+            let again = start_session(deps, run_id, task_token, staged, slice, report_after);
+            return Box::pin(again).await;
+        }
+    }
     let already_running = invoked?;
+    if let Some(text) = &said {
+        tell_machine(deps, &run, text, started_ms).await;
+    }
 
     // 7. recorded: invoked, working, announced. Issue 654: the phase is written only while the run is active, the first write after the last
     // read above: a discard that landed after that read is not marked green, and the session it would leave running is ended here.
@@ -910,11 +886,7 @@ where
 {
     let invalid = RunSessionError::Invalid;
     let ctx = slice_nonce_context(run_id, n);
-    let prior = prior.ok_or_else(|| {
-        invalid(format!(
-            "run {run_id} has no Agent item to move to slice {n}"
-        ))
-    })?;
+    let prior = prior.ok_or_else(|| no_agent_item(run_id, n))?;
     match prior.session_generation {
         Some(g) if g == n => {
             let ct = prior.nonce_ciphertext.as_deref().ok_or_else(|| {
@@ -966,6 +938,237 @@ where
         other => Err(invalid(format!(
             "the Agent item of run {run_id} is at slice {other:?}; slice {n} cannot start from it"
         ))),
+    }
+}
+
+/// The machine a run's session starts on: its kind, its runtime, the capacity provider of an Instances session and, at the first session of Rust
+/// work, the sentence that says which machine and why.
+struct Machine {
+    compute: Compute,
+    arn: String,
+    provider: Option<String>,
+    /// The Agent item names the Instances machine this run has left.
+    moved: bool,
+    said: Option<String>,
+}
+
+/// `runs/<run>/slices/machine.json`: the machine of Rust work, written once and before anything else of the start, so every attempt
+/// has the same one. Only a start that EC2 has no capacity for writes it again.
+fn machine_key(run_id: &str) -> String {
+    format!("runs/{run_id}/slices/machine.json")
+}
+
+#[derive(Serialize, serde::Deserialize)]
+struct Pick {
+    compute: String,
+    said: String,
+}
+
+impl Pick {
+    /// The bytes of the record.
+    fn bytes(compute: Compute, said: String) -> Res<Vec<u8>> {
+        let compute = compute.word().to_string();
+        serde_json::to_vec(&Pick { compute, said })
+            .map_err(|e| RunSessionError::Invalid(e.to_string()))
+    }
+
+    async fn read<B: Blobs>(blobs: &B, run_id: &str, rust: bool) -> Res<Option<Pick>> {
+        if !rust {
+            return Ok(None);
+        }
+        let key = machine_key(run_id);
+        let bytes = blobs.get(&key).await?;
+        let pick = bytes.map(|b| serde_json::from_slice(&b)).transpose();
+        pick.map_err(|e| RunSessionError::Invalid(format!("{key}: {e}")))
+    }
+}
+
+fn warned(why: &str) -> String {
+    format!("{why}; {}.", ham_core::rust_machine::WARNING)
+}
+
+fn other_attempt(run_id: &str) -> RunSessionError {
+    RunSessionError::Conflict(format!(
+        "another attempt of this start picked the machine of run {run_id}"
+    ))
+}
+
+/// The check of the repository for `rust` work, with what the sent test command starts: that file stands in for the repository's own.
+fn with_sent_command(
+    request: &harness_protocol::api::v1::StartDirectRunRequest,
+    rust: Option<&str>,
+    check: Option<Check>,
+) -> Option<Check> {
+    let file = request.test_command.as_deref().filter(|_| rust.is_some());
+    match ham_core::rust_machine::sent_container(request.compute.as_ref(), file) {
+        None => check,
+        found => Some(Check { found }),
+    }
+}
+
+/// The recorded machine of a run that has one, else the choice of [`compute`]. Rust work that no Instances machine can take goes to the microVM,
+/// where another run is refused.
+async fn machine<S, T, M, R, B, P>(
+    deps: &Deps<S, T, M, R, B, P>,
+    run_id: &str,
+    request: &harness_protocol::api::v1::StartDirectRunRequest,
+    staged: &Value,
+    pick: Option<Pick>,
+    prior: Option<&harness_protocol::store::AgentItem>,
+) -> Res<Machine>
+where
+    S: Store,
+    R: Sessions,
+    B: Blobs,
+{
+    let invalid = RunSessionError::Invalid;
+    let check = compute::staged_check(staged);
+    let mut rust = compute::rust_work(request, check.as_ref());
+    let recorded = prior.map(|a| {
+        compute::recorded(a).ok_or_else(|| {
+            invalid(format!(
+                "the Agent item of run {run_id} records a machine kind this build does not know"
+            ))
+        })
+    });
+    let recorded = recorded.transpose()?;
+    let picked = pick.as_ref().and_then(|p| Compute::from_word(&p.compute));
+    if picked == Some(Compute::Instances) && recorded == Some(Compute::Microvm) {
+        return Err(other_attempt(run_id));
+    }
+    let mut note = None;
+    let mut compute = match picked.or(recorded) {
+        Some(known) => {
+            rust = None;
+            known
+        }
+        None => {
+            let check = with_sent_command(request, rust, check);
+            let policy = match rust {
+                Some(_) => compute::ComputePolicy::Instances,
+                None => deps.cfg.compute.policy,
+            };
+            let asked = request.compute.as_ref();
+            let chosen =
+                compute::choose_compute_checked(asked, policy, check.as_ref()).map_err(invalid)?;
+            note = chosen.note;
+            chosen.compute
+        }
+    };
+    let mut instances = None;
+    if compute == Compute::Instances {
+        match instances_machine(deps, run_id).await {
+            Err(RunSessionError::Invalid(why)) if rust.is_some() => {
+                compute = Compute::Microvm;
+                let why = why.split([';', ':']).next().unwrap_or_default();
+                note = Some(format!("The session runs on the microVM: {why}"));
+            }
+            found => instances = Some(found?),
+        }
+    }
+    if let Some(note) = &note {
+        println!(
+            "{}",
+            serde_json::json!({"function": "run-session", "op": "start-session", "runId": run_id, "compute": compute.word(), "note": note})
+        );
+    }
+    let mut said = pick.map(|p| p.said);
+    if let Some(why) = rust {
+        let text = match note {
+            Some(note) => warned(&note),
+            None => format!("The session runs on an Instances machine: {why}."),
+        };
+        let pick = Pick::bytes(compute, text.clone())?;
+        if !deps
+            .blobs
+            .put_if_absent(&machine_key(run_id), &pick)
+            .await?
+        {
+            return Err(other_attempt(run_id));
+        }
+        said = Some(text);
+    }
+    let (arn, provider) = match instances {
+        Some((arn, id)) => (arn, Some(id)),
+        None if !deps.cfg.runtime_arn.is_empty() => (deps.cfg.runtime_arn.clone(), None),
+        None => {
+            let arn = deps.sessions.runtime_arn().await?;
+            let missing = || invalid("no worker runtime is deployed".into());
+            (arn.ok_or_else(missing)?, None)
+        }
+    };
+    Ok(Machine {
+        compute,
+        arn,
+        provider,
+        moved: recorded.is_some_and(|r| r != compute),
+        said,
+    })
+}
+
+/// A later session of a run whose first one ended before it wrote its Agent item: the run ends with this reason, whatever machine was picked.
+fn no_agent_item(run_id: &str, n: u32) -> RunSessionError {
+    RunSessionError::Invalid(format!(
+        "run {run_id} has no Agent item to move to slice {n}"
+    ))
+}
+
+/// The stage's Instances runtime and capacity provider, with a slot for the run where the stage caps them; `Invalid` when it can give none.
+async fn instances_machine<S, T, M, R, B, P>(
+    deps: &Deps<S, T, M, R, B, P>,
+    run_id: &str,
+) -> Res<(String, String)>
+where
+    S: Store,
+    R: Sessions,
+{
+    let invalid = RunSessionError::Invalid;
+    let arn = deps
+        .sessions
+        .instances_runtime_arn()
+        .await?
+        .ok_or_else(|| invalid("the Instances worker runtime is not deployed".into()))?;
+    let id = deps.sessions.capacity_provider_id().await?.ok_or_else(|| {
+        invalid("the stage names no capacity provider for its Instances runtime (CAPACITY_PROVIDER_ID_PARAMETER)".into())
+    })?;
+    // The claim comes before any write of this run's items, and the same run claims once.
+    if let Some(max) = deps.cfg.compute.max_active
+        && !deps.store.claim_instances_slot(run_id, max).await?
+    {
+        return Err(invalid(format!(
+            "the stage is running the most Instances sessions it allows ({max}); try again when one ends, or start the run with --compute microvm"
+        )));
+    }
+    Ok((arn, id))
+}
+
+/// Issue 637: says once which machine Rust work got and why, in an event (the run card) and on the search item (`ham runs`). Written
+/// once the invoke was accepted, when the machine is settled; a retry writes the same event. A write that fails is one log line and never stops
+/// the start.
+async fn tell_machine<S, T, M, R, B, P>(
+    deps: &Deps<S, T, M, R, B, P>,
+    run: &harness_protocol::store::RunItem,
+    text: &str,
+    started_ms: u64,
+) where
+    S: Store,
+{
+    // One millisecond before the start's own two events, which are written after it.
+    let event = events::harness_event(
+        &run.run_id,
+        started_ms.saturating_sub(1),
+        0,
+        harness_protocol::envelope::EventType::RunWaiting,
+        None,
+        &serde_json::json!({"kind": ham_core::rust_machine::KIND, "text": text}),
+    );
+    let told = twice(|| deps.store.put_event(&event)).await;
+    let listed = deps.store.put_run_fact(run, "machineReason", text).await;
+    for e in [told, listed].into_iter().filter_map(Result::err) {
+        println!(
+            "{}",
+            serde_json::json!({"warning": "machine", "runId": run.run_id, "reason": e.to_string()})
+        );
     }
 }
 

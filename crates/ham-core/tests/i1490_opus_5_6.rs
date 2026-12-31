@@ -540,22 +540,29 @@ fn i1490_no_other_list_gains_opus_5_6_but_the_opencode_list_of_fable_with_sharin
     );
     assert_eq!(
         ids(opencode(), FABLE_GL, true),
-        strs(&[OPUS_US, SONNET_GL, OPUS_56, SOL_US, ASTRA_US])
+        strs(&[
+            OPUS_US,
+            SONNET_GL,
+            OPUS_56,
+            SOL_US,
+            ASTRA_US,
+            NEW_SOL_US,
+            NEW_ASTRA_US
+        ])
     );
 }
 
 #[test]
 fn i1490_the_content_filter_chain_of_opus_5_6_is_gpt_6_2_sol() {
-    let cases: [(Engine, &str, Vec<String>); 3] = [
-        (Engine::DEFAULT, OPUS_56, Vec::new()),
-        (Engine::DEFAULT, OPUS_56_GL, Vec::new()),
-        (Engine::OPENCODE, OPUS_56, strs(&[FABLE_GL])),
-    ];
-    for (engine, chosen, leaves_out) in cases {
+    for (engine, chosen) in [
+        (Engine::DEFAULT, OPUS_56),
+        (Engine::DEFAULT, OPUS_56_GL),
+        (Engine::OPENCODE, OPUS_56),
+    ] {
         let chain = builtin_catalog().content_filter_chain_for(engine, chosen, true);
         assert_eq!(chain.len(), 1, "{engine:?} {chosen}: {chain:?}");
         assert_eq!(chain[0].model_id, NEW_SOL_US, "{engine:?} {chosen}");
-        assert_eq!(chain[0].leaves_out, leaves_out, "{engine:?} {chosen}");
+        assert!(chain[0].leaves_out.is_empty(), "{engine:?} {chosen}");
     }
 }
 

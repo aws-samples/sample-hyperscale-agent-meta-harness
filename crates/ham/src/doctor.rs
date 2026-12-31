@@ -30,6 +30,8 @@
 //!   runtime sessions, with the period Service Quotas answers for it) with the sessions in use (AgentCore `ActiveSessionCount`) and both sources; `throttled-runs` names the caller's active runs whose
 //!   current session holds a throttled retry, with the model and the count, from `GET /v1/limits`. An unread value is named with its reason. A
 //!   stage before the member or the route gives none of these lines. Advice: PASS or WARN, never a failure, never the exit code.
+//! - `stage-updating`: a WARN before `session-limits` while `GET /v1/limits` says that a deploy holds the stage; `--json` then has
+//!   `"updating": true` beside `checks`. A stage that does not say so gives no line and no member.
 //! - `default-model` (issue 1490; [`default_model_check`]): the model of a run that names none on this stage and the layer it comes from, as a
 //!   start chooses it, and a WARN with the refusal when a start refuses that model; no line for a backend whose model list was not read. Advice,
 //!   and it makes no call of its own.
@@ -155,8 +157,8 @@ fn versions_check_of(client: &str, backend: Option<&str>) -> Check {
     }
 }
 
-/// Issue 1332: the `smokedAt` of each selectable row of `GET /v1/models` whose engine a person can choose (`engines::is_available`): the rows of an
-/// engine on its way are listed by the stage but are no model of a run this ham starts, so the catalog check neither counts them nor reads
+/// Issue 1332: the `smokedAt` of each selectable row of `GET /v1/models` whose engine a person can choose (`engines::is_available`): the rows of another
+/// engine are listed by the stage but are no model of a run this ham starts, so the catalog check neither counts them nor reads
 /// their records.
 fn offered_smokes(m: &harness_protocol::api::v1::ModelsResponse) -> Vec<&str> {
     m.rows
@@ -406,7 +408,8 @@ async fn open_pull_requests_check<P: ControlPlane>(
         .collect();
     parts.extend(unread);
     if more > 0 {
-        parts.push(format!("{more} more was not counted"));
+        let were = if more == 1 { "was" } else { "were" };
+        parts.push(format!("{more} more {were} not counted"));
     }
     if full > 0 {
         parts.push("a run opens none in a full repository: close old ones with `ham pr close --older-than <days>`".into());
@@ -1072,6 +1075,20 @@ fn entries_under(checks: &[Check], entries: usize) -> Option<usize> {
         .or_else(|| checks.iter().rposition(own))
 }
 
+/// Issue 864: `answer` with the member `updating` while the stage updates; as it was otherwise.
+pub(crate) fn with_updating(mut answer: serde_json::Value, updating: bool) -> serde_json::Value {
+    if updating {
+        answer["updating"] = json!(true);
+    }
+    answer
+}
+
+fn says_updating(d: &Doctor) -> bool {
+    d.checks
+        .iter()
+        .any(|c| c.name == ham_core::update::STAGE_UPDATING)
+}
+
 /// Writes the checks and the allowlist; the exit code. The entries of the allowlist follow the line of the allowlist
 /// ([`entries_under`]): they stood after the last check, under the line of whatever check came last.
 pub fn report(d: &Doctor, json: bool, out: &Output) -> i32 {
@@ -1083,7 +1100,8 @@ pub fn report(d: &Doctor, json: bool, out: &Output) -> i32 {
                 |c| json!({"name": c.name, "pass": c.pass, "level": c.level(), "detail": c.detail}),
             )
             .collect();
-        out.out_line(json!({ "checks": c, "allowlist": d.allowlist }));
+        let v = json!({ "checks": c, "allowlist": d.allowlist });
+        out.out_line(with_updating(v, says_updating(d)));
     } else {
         let under = entries_under(checks, d.allowlist.len());
         for (i, c) in checks.iter().enumerate() {
@@ -1138,7 +1156,8 @@ pub fn report_of(owned: &Owned, json: bool, out: &Output) -> i32 {
                 v
             })
             .collect();
-        out.out_line(json!({ "checks": c, "allowlist": entries }));
+        let v = json!({ "checks": c, "allowlist": entries });
+        out.out_line(with_updating(v, says_updating(d)));
     } else {
         let mut printed = vec![false; d.allowlist.len()];
         for c in &d.checks {

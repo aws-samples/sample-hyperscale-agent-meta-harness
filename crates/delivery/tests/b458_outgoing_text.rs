@@ -118,6 +118,7 @@ impl World {
             aim_base: None,
             workflow_files: false,
             workflow_base: None,
+            risk_base: None,
         }
     }
     fn package(&self, message: &str, before: Option<&str>) -> PackageRequest {

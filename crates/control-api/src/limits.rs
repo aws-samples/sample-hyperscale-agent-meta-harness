@@ -11,6 +11,7 @@
 //!   Each account limit carries the unit and the period Service Quotas answered for it. `?only=throttled` (the read of the terminal app) answers
 //!   the throttled runs alone and reads no account quota and no metric; another value of the word is a 400.
 
+use crate::admission::{a_deploy_is_at_work, now_epoch_s};
 use crate::handler::{Blobs, Deps, Execution, Reply, Store, V1Request, error, json};
 use crate::quota::{AccountQuota, QuotaRead};
 use harness_protocol::api::v1::{ModelList, QuotaState};
@@ -361,14 +362,28 @@ pub(crate) async fn list<S: Store, B: Blobs, E: Execution>(
             account_limits(&deps.execution, &deps.account, crate::quota::READ_BOUND).await
         }
     };
-    let (limits, (throttled, partial)) =
-        tokio::join!(account, throttled_runs(&deps.store, caller, &mut logs),);
+    let (limits, (throttled, partial), lock) = tokio::join!(
+        account,
+        throttled_runs(&deps.store, caller, &mut logs),
+        tokio::time::timeout(crate::quota::READ_BOUND, deps.execution.deploy_lock()),
+    );
+    let updating = match lock
+        .map_err(|e| e.to_string())
+        .and_then(|l| l.map_err(|e| e.to_string()))
+    {
+        Ok(lock) => lock.is_some_and(|l| a_deploy_is_at_work(&l, now_epoch_s())),
+        Err(e) => {
+            logs.push(format!("limits: the deploy lock could not be read: {e}"));
+            false
+        }
+    };
     let (resp, mut more) = json(
         200,
         &LimitsResponse {
             limits,
             throttled,
             partial,
+            updating,
         },
     );
     logs.append(&mut more);

@@ -77,7 +77,7 @@ pub(super) async fn end_run<S: Respawn>(
         raw,
         session_id: inner.session_id,
         pinned: inner.pinned,
-        usage: inner.usage.total().or(collector.usage()),
+        usage: collector.with_failed_usage(inner.usage.total().or(collector.usage())),
         nudges_sent: inner.nudges,
         max_silent_gap_s: inner.max_silent_gap_s,
         prompt_started: inner.prompt_started,

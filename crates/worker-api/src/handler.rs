@@ -7,9 +7,10 @@ use harness_protocol::api::ApiError;
 use harness_protocol::api::internal::{
     CredsRequest, CredsResponse, EventsBatchRequest, EventsBatchResponse, HeartbeatRequest,
     HeartbeatResponse, MAX_TURN_SUMMARY_BYTES, PendingControl, ProcessCredentials,
-    ReportCompleteRequest, TurnCompleteRequest, TurnCompleteResponse, validate_events_batch,
+    ReportCompleteRequest, TurnCompleteRequest, TurnCompleteResponse, usage_by_model_ok,
+    validate_events_batch,
 };
-use harness_protocol::common::Usage;
+use harness_protocol::common::{ModelUsage, Usage};
 use harness_protocol::direct::{
     ComputeMode, DIRECT_AGENT_ID, SESSION_END_REQUESTED, SessionEnded, message_preview,
 };
@@ -159,6 +160,20 @@ pub trait Store: Send + Sync {
         usage: &Usage,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         let _ = (run, agent, turn, usage);
+        async { Ok(()) }
+    }
+    /// Issues 894, 21 and 1290: keeps `sums` as `usageByModel` on `TURN#<agent>#<turn>`. The sums of a heartbeat are written
+    /// together with its figure, `live`, and only where [`Store::record_live_usage`] writes that figure; a refused condition is no failure. The
+    /// test fakes keep none.
+    fn record_usage_by_model(
+        &self,
+        run: &str,
+        agent: &str,
+        turn: u32,
+        sums: &[ModelUsage],
+        live: Option<&Usage>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let _ = (run, agent, turn, sums, live);
         async { Ok(()) }
     }
     /// Sets the transcript writer's summary on `TURN#<agent>#<n>`.
@@ -680,18 +695,11 @@ async fn heartbeat<S: Store, M: Minter, C: Callbacks>(
     let shard = event_shard(Authority::Agent, Some(&caller.agent_id));
     // Issue 1335: the open turn's usage so far, kept beside the tail read, so it adds no step in series to the answer. A failed write is
     // a diagnostic; the answer is the one it would have been.
-    let live = async {
-        match &req.usage {
-            Some(u) => deps
-                .store
-                .record_live_usage(&req.run_id, &req.agent_id, req.turn, u)
-                .await
-                .err(),
-            None => None,
-        }
-    };
-    let (tail, live) = tokio::join!(deps.store.shard_tail(&caller.run_id, shard), live);
-    if let Some(e) = live {
+    let (tail, live) = tokio::join!(
+        deps.store.shard_tail(&caller.run_id, shard),
+        keep_live(&deps.store, &req)
+    );
+    if let Err(e) = live {
         log.push(format!(
             "heartbeat turn {}: live usage not stored: {e}",
             req.turn
@@ -901,6 +909,58 @@ async fn report_complete<S: Store, M: Minter, C: Callbacks>(
     json(200, &TurnCompleteResponse { accepted: true })
 }
 
+/// Stores a turn's sums by model; sums out of their bounds are an error and nothing is written.
+async fn keep_sums<S: Store>(
+    store: &S,
+    (run, agent, turn): (&str, &str, u32),
+    sums: &[ModelUsage],
+    live: Option<&Usage>,
+) -> Result<(), StoreError> {
+    if sums.is_empty() {
+        return Ok(());
+    }
+    if !usage_by_model_ok(sums) {
+        let why = "the usage by model is out of its bounds";
+        return Err(StoreError::Unavailable(why.into()));
+    }
+    store
+        .record_usage_by_model(run, agent, turn, sums, live)
+        .await
+}
+
+/// The open turn's usage so far that a heartbeat carried, whole and by model.
+async fn keep_live<S: Store>(store: &S, req: &HeartbeatRequest) -> Result<(), StoreError> {
+    let Some(usage) = &req.usage else {
+        return Ok(());
+    };
+    let (run, agent, turn) = (req.run_id.as_str(), req.agent_id.as_str(), req.turn);
+    let (whole, parts) = tokio::join!(
+        store.record_live_usage(run, agent, turn, usage),
+        keep_sums(store, (run, agent, turn), &req.usage_by_model, Some(usage))
+    );
+    whole.and(parts)
+}
+
+/// The usage of a turn that ended, whole and by model. The sums are taken out of the request, which is the state of the run: only the Turn item
+/// holds them. A failed write of them is a line in the log.
+async fn keep_usage<S: Store>(
+    store: &S,
+    req: &mut TurnCompleteRequest,
+    log: &mut Vec<String>,
+) -> Result<(), StoreError> {
+    let sums = std::mem::take(&mut req.usage_by_model);
+    let (run, agent, turn) = (req.run_id.as_str(), req.agent_id.as_str(), req.turn);
+    if let Some(usage) = &req.usage {
+        store.record_turn_usage(run, agent, turn, usage).await?;
+    }
+    if let Err(e) = keep_sums(store, (run, agent, turn), &sums, None).await {
+        log.push(format!(
+            "turn-complete turn {turn}: usage by model not stored: {e}"
+        ));
+    }
+    Ok(())
+}
+
 /// The end of the turn, and that its report follows (issue 1527).
 async fn record_end<S: Store>(store: &S, req: &TurnCompleteRequest) -> Result<(), StoreError> {
     let (run, agent) = (&req.run_id, &req.agent_id);
@@ -950,12 +1010,7 @@ async fn turn_complete<S: Store, M: Minter, C: Callbacks>(
     if let Err(e) = record_end(&deps.store, &req).await {
         return store_failure(&e);
     }
-    if let Some(usage) = &req.usage
-        && let Err(e) = deps
-            .store
-            .record_turn_usage(&req.run_id, &req.agent_id, req.turn, usage)
-            .await
-    {
+    if let Err(e) = keep_usage(&deps.store, &mut req, log).await {
         return store_failure(&e);
     }
     // The stored conversation's summary is telemetry: a summary that is not well formed or a write that fails is logged and never

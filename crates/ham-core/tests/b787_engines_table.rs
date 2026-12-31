@@ -32,11 +32,11 @@ fn started_on(engine: &str) -> RunState {
 }
 
 #[test]
-fn b787_cline_and_opencode_are_selectable_and_every_other_engine_says_it_is_not_available() {
+fn b787_cline_opencode_and_codex_are_selectable_and_every_other_engine_says_it_is_not_available() {
     let ids: Vec<&str> = engines::available().iter().map(|e| e.id).collect();
     assert_eq!(
         ids,
-        ["cline", "opencode"],
+        ["cline", "opencode", "codex"],
         "the roadmap order, available engines only"
     );
     assert_eq!(engines::default_engine().id, "cline");
@@ -50,7 +50,7 @@ fn b787_cline_and_opencode_are_selectable_and_every_other_engine_says_it_is_not_
             .any(|e| e.state == EngineState::NotAvailable)
     );
     assert_eq!(engines::find("opencode").unwrap().name, "OpenCode");
-    assert_eq!(engines::choices_text(), "cline, opencode");
+    assert_eq!(engines::choices_text(), "cline, opencode, codex");
 }
 
 #[test]
@@ -78,12 +78,12 @@ fn b787_a_choice_is_read_without_regard_to_case_and_a_refusal_lists_the_availabl
     let e = engines::choose("pi").unwrap_err().to_string();
     assert_eq!(
         e,
-        "pi is not available in this release; the engines are cline, opencode"
+        "pi is not available in this release; the engines are cline, opencode, codex"
     );
     let e = engines::choose("gemini").unwrap_err().to_string();
     assert_eq!(
         e,
-        "unknown engine \"gemini\"; the engines are cline, opencode"
+        "unknown engine \"gemini\"; the engines are cline, opencode, codex"
     );
     // A word with a control character is shown escaped, never raw.
     let e = engines::choose("a\u{1b}[31mb").unwrap_err().to_string();
@@ -172,7 +172,7 @@ fn b787_the_last_message_sits_under_one_heading_per_engine_and_both_parse() {
 #[test]
 fn b787_the_panel_marks_the_engine_of_the_run_selected_and_lists_the_others_by_state() {
     let opencode = engines::find("opencode").unwrap();
-    let rows = engines::panel_rows_with(&Capabilities::unknown(), opencode, &[]);
+    let rows = engines::panel_rows_with(&Capabilities::unknown(), opencode);
     let row = |id: &str| {
         rows.iter()
             .find(|r| r.starts_with(id))
@@ -186,7 +186,7 @@ fn b787_the_panel_marks_the_engine_of_the_run_selected_and_lists_the_others_by_s
     );
     assert!(row("pi").contains(engines::NOT_AVAILABLE), "{rows:?}");
     // For a run on the default engine the other available engine reads "available".
-    let rows = engines::panel_rows_with(&Capabilities::unknown(), engines::default_engine(), &[]);
+    let rows = engines::panel_rows_with(&Capabilities::unknown(), engines::default_engine());
     assert!(
         rows.iter()
             .any(|r| r.starts_with("cline") && r.contains("selected")),

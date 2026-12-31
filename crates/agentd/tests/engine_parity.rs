@@ -40,7 +40,7 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 /// The engines the build has a profile for. A profile the build bundles for the fake ACP engine (a test double) is no engine of the product.
-/// Codex has its column before a person can choose it: its profile ships, and each of its protections is asserted or named here.
+/// Each protection of Codex is asserted or named here.
 pub(crate) const ENGINES: [&str; 3] = ["cline", "opencode", "codex"];
 const MODEL: &str = "us.anthropic.claude-opus-5-5";
 
@@ -497,6 +497,16 @@ fn delivery_refusal_opencode(engine: &str) -> Result<(), String> {
     let src = std::fs::read_to_string(repo_file("crates/delivery/src/validator.rs")).unwrap();
     if src.matches("\"opencode.jsonc\"").count() < 2 {
         return Err("the validator does not refuse opencode.jsonc in both modes".into());
+    }
+    Ok(())
+}
+
+/// Issue 524: `.codex/` is hidden from the work and refused by the validator in both modes.
+fn delivery_refusal_codex(engine: &str) -> Result<(), String> {
+    hidden_paths(engine)?;
+    let src = std::fs::read_to_string(repo_file("crates/delivery/src/validator.rs")).unwrap();
+    if src.matches("starts_with(\".codex/\")").count() < 2 {
+        return Err("the validator does not refuse .codex/ in both modes".into());
     }
     Ok(())
 }
@@ -1173,7 +1183,6 @@ fn memory_guard_as(engine: &str, server_child: bool) -> Result<(), String> {
 
 const CODEX_NO_LIMIT: &str = "Codex 0.172.0 has no place for a command time limit: its shell tool takes no timeout and no configuration key holds one (measured with codex debug prompt-input), so nothing is placed and a run on Codex says that the user's limit has no effect.";
 const CODEX_NO_LIMIT_PROOF: &str = "Codex 0.172.0 has no command time limit to judge: row K16-X of its profile waits for a release that reads one, and until then a run on Codex says that the user's limit has no effect.";
-const CODEX_DELIVERY: &str = "Every run sets the repository's .codex/ aside and drops what an engine wrote there (the row hidden paths); the delivery's list of engine configuration takes .codex/ in the release that makes Codex choosable.";
 const CODEX_SHARING: &str = "Codex serves the GPT models on Bedrock only, and the model that needs AWS data review is no GPT model, so no Codex row may list it.";
 
 fn rows() -> Vec<Row> {
@@ -1273,6 +1282,13 @@ fn rows() -> Vec<Row> {
             codex: A(tool_idle_limit),
         },
         Row {
+            name: "failed turn",
+            what: "a turn that the provider's failure ended is a provider error, retried on the same session, and never a finished turn: Cline and OpenCode answer with an error, Codex with a normal stop under the thread status systemError",
+            cline: A(crate::i1531_codex_system_error::failed_turn),
+            opencode: A(crate::i1531_codex_system_error::failed_turn),
+            codex: A(crate::i1531_codex_system_error::failed_turn),
+        },
+        Row {
             name: "memory guard",
             what: "under the memory floor the guard ends the engine's command that holds the most memory and never a process of the engine itself: Cline's one process, OpenCode's acp command and the server it starts, Codex's Node adapter and the Codex app server it starts",
             cline: A(memory_guard),
@@ -1349,7 +1365,7 @@ fn rows() -> Vec<Row> {
             what: "the delivery validator refuses every config file of the engine",
             cline: A(hidden_paths),
             opencode: A(delivery_refusal_opencode),
-            codex: E(CODEX_DELIVERY),
+            codex: A(delivery_refusal_codex),
         },
         Row {
             name: "harness tool server (code_search and the web tools)",

@@ -710,6 +710,14 @@ expression: value
           "engine": {
             "$ref": "#/components/schemas/Engine"
           },
+          "lowUsd": {
+            "description": "Protocol 1.95.0: the least the line can cost, when `usd`, the most, is not exact: some of its requests are known only\nas one total above the threshold. Absent: `usd` is exact, or the stage predates the member.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
           "modelId": {
             "type": "string"
           },
@@ -722,7 +730,7 @@ expression: value
                 "type": "null"
               }
             ],
-            "description": "Protocol 1.84.0 (issue 21): the price tier the line was priced at, when the price table gives the model more than one. The stage serves\nit: a line of a tiered model names `standard`, or `long-context` when a turn was above the threshold. Absent: the one price of the\nmodel, and every line of a stage that predates the member."
+            "description": "Protocol 1.84.0 (issue 21): the price tier the line was priced at, when the price table gives the model more than one. The stage serves\nit for a tiered model (the words are at [`PriceTier::kind`]). Absent: the one price of the model, and every line of a stage that\npredates the member."
           },
           "usage": {
             "$ref": "#/components/schemas/Usage"
@@ -1443,6 +1451,10 @@ expression: value
               "$ref": "#/components/schemas/ThrottledRun"
             },
             "type": "array"
+          },
+          "updating": {
+            "description": "Protocol 1.95.0: a deploy holds the stage's deploy lock, the mark a start reads. Left out when false and when the lock could not be read.",
+            "type": "boolean"
           }
         },
         "type": "object"
@@ -2156,7 +2168,7 @@ expression: value
         "description": "Protocol 1.84.0 (issue 21): the price tier of a cost line.",
         "properties": {
           "kind": {
-            "description": "The tier's word in the price table: `standard`, or `long-context` for the price of a prompt above the threshold.",
+            "description": "`standard`: every request was at or below the threshold. `per-call` (protocol 1.95.0): some were above it, each priced at its own size.\n`long-context`: some are known only as one total above it, so the line is a range.",
             "type": "string"
           },
           "thresholdTokens": {
@@ -4568,7 +4580,7 @@ expression: value
   },
   "info": {
     "title": "Hyperscale Agent Meta Harness public API",
-    "version": "1.94.0"
+    "version": "1.95.0"
   },
   "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
   "openapi": "3.1.0",

@@ -223,6 +223,7 @@ impl Callbacks for FakeCallbacks {
 
 fn open_turn(n: u32, ciphertext: &str) -> TurnItem {
     TurnItem {
+        usage_by_model: Vec::new(),
         run_id: "R1".into(),
         agent_id: "a1".into(),
         n,

@@ -762,6 +762,10 @@ fn b668_the_shipped_smoke_records_are_the_files_their_runs_wrote() {
             "smoke-utility-prompt-help-us.anthropic.claude-haiku-5-5.json",
             "112797b6a6ce9f24e6715fefde9f280f5e9f0da3ae1a5993b29d6dff49cc7ff1",
         ),
+        (
+            "smoke-utility-risk-score-us.anthropic.claude-haiku-5-5.json",
+            "640c6c25c3d877bda54ec2e10425f28c87e43c86ed643cd1b0128dbb0dcc4db1",
+        ),
     ];
     for (file, want) in pinned {
         let sha: String = Sha256::digest(std::fs::read(asset_path(file)).unwrap())

@@ -36,6 +36,7 @@ while any row is owed, so no row is owed on a merged tree.
 | permission answering | every permission request is answered at once, allow once | asserted | asserted | asserted |
 | idle watchdog | an engine silent past the limit is cancelled and given up on | asserted | asserted | asserted |
 | tool-idle limit | a tool call that runs while the engine sends nothing is cancelled after the limit; each engine starts with its own default, one setting replaces it | asserted | asserted | asserted |
+| failed turn | a turn that the provider's failure ended is a provider error, retried on the same session, and never a finished turn: Cline and OpenCode answer with an error, Codex with a normal stop under the thread status systemError | asserted | asserted | asserted |
 | memory guard | under the memory floor the guard ends the engine's command that holds the most memory and never a process of the engine itself: Cline's one process, OpenCode's acp command and the server it starts, Codex's Node adapter and the Codex app server it starts | asserted | asserted | asserted |
 | command time limit | the shell command time limit of the engine is one setting, placed where the engine reads it, and is ten minutes when the user sets none | asserted | asserted | exception |
 | command time limit by effect | the engine's profile gates it on a run of the pinned engine with the harness's launch: a command that names no limit runs past the engine's own default; on OpenCode a limit the model names is kept, on Cline none can be named | exception | asserted | exception |
@@ -46,7 +47,7 @@ while any row is owed, so no row is owed on a merged tree.
 | credential proof by effect | the engine's profile gates it on credential binding: every call is signed by the session profile and a stopped broker fails closed | asserted | asserted | asserted |
 | egress allowlist | the network source names the hosts the firewall drops, and no engine profile points at one | asserted | asserted | asserted |
 | hidden paths | the engine's own config files are hidden from the work (the hiddenPaths of its profile) | asserted | asserted | asserted |
-| delivery refusal of the config file | the delivery validator refuses every config file of the engine | asserted | asserted | exception |
+| delivery refusal of the config file | the delivery validator refuses every config file of the engine | asserted | asserted | asserted |
 | harness tool server (code_search and the web tools) | the harness's tool server is registered with the engine | asserted | asserted | asserted |
 | ripgrep | the engine is told to search with rg | asserted | asserted | asserted |
 | AWS data review agreement | a model that needs AWS data review carries the mark on the rows of every engine that lists it, so a run that did not agree is refused before any call | asserted | asserted | exception |
@@ -59,7 +60,6 @@ while any row is owed, so no row is owed on a merged tree.
 - command time limit (codex): Codex 0.172.0 has no place for a command time limit: its shell tool takes no timeout and no configuration key holds one (measured with codex debug prompt-input), so nothing is placed and a run on Codex says that the user's limit has no effect.
 - command time limit by effect (cline): Cline's limit is the fork's own code (patch 0015): the model cannot name a limit, and probe FK1 runs the fork's binary with a command past the old limit and with a hung command at every fork build.
 - command time limit by effect (codex): Codex 0.172.0 has no command time limit to judge: row K16-X of its profile waits for a release that reads one, and until then a run on Codex says that the user's limit has no effect.
-- delivery refusal of the config file (codex): Every run sets the repository's .codex/ aside and drops what an engine wrote there (the row hidden paths); the delivery's list of engine configuration takes .codex/ in the release that makes Codex choosable.
 - AWS data review agreement (codex): Codex serves the GPT models on Bedrock only, and the model that needs AWS data review is no GPT model, so no Codex row may list it.
 - AgentCore MCP gateway tools (every engine): The harness gives no AgentCore MCP gateway tool to any engine today. A gateway tool added later reaches every engine through the harness tool server of the row above.
 - semantic-engine access (every engine): The harness gives no semantic search to any engine today; the code_search tool of the harness's tool server is a ripgrep search of the work tree, the same for every engine.
@@ -82,4 +82,5 @@ None.
 | `src/engine/opencode.rs` | The session document of the second engine, the command time limit plugin, its read-back and its ready line | The pinned release reads no variable for the limit of its shell tool, so the limit travels in a plugin's options. |
 | `src/engine/launch.rs` | The engine's environment block and the standalone launch | One place builds what a run and the K-suite start. |
 | `src/engine/goal.rs` | The goal plugin and the files of the goal loop | Engines carry their goal loop in different ways. |
-| `src/engine/direct_words.rs`, `faults.rs`, `user_settings.rs` | Words, idle-timeout text and user settings that name an engine | The words a person reads name the engine they run on. |
+| `src/engine/direct_words.rs`, `user_settings.rs` | Words and user settings that name an engine | The words a person reads name the engine they run on. |
+| `src/engine/faults.rs` | The idle-timeout text of each engine; the thread status and the error texts of a failed Codex turn | Codex answers a failed turn like a finished one, so its error is read from its status and its text (issue 1531). |

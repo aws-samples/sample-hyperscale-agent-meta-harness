@@ -155,7 +155,6 @@ fn b803_the_text_listing_marks_the_model_and_explains_the_setting() {
         &builtin().list(),
         None,
         harness_protocol::common::Engine::DEFAULT,
-        &[],
     );
     let line = text.lines().find(|l| l.contains(FABLE)).unwrap();
     assert!(line.contains("needs AWS data review"), "{line}");
@@ -176,7 +175,6 @@ fn b803_the_text_listing_marks_the_model_and_explains_the_setting() {
             .list(),
         None,
         harness_protocol::common::Engine::DEFAULT,
-        &[],
     );
     assert!(!plain.contains("provider_sharing"), "{plain}");
 }

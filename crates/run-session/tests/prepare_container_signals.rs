@@ -1,6 +1,4 @@
-//! `prepare` and the container check. The stage payload for the repo-gateway carries `containerSignals` only when the machine of
-//! the run could end up on Instances: an explicit `instances` request, or `auto` (or no member) under a stage whose policy is `instances`. The
-//! list is the user's own, else the one word `default`; the gateway parses exactly this payload.
+//! `prepare` and the container check. The list is the user's own, else the one word `default`; the gateway parses exactly this payload.
 #![allow(clippy::unwrap_used)]
 
 #[allow(unused_imports)]
@@ -42,16 +40,20 @@ async fn b632_an_explicit_instances_request_asks_for_the_check_with_the_default_
 }
 
 #[tokio::test]
-async fn b632_auto_asks_for_the_check_only_under_an_instances_policy() {
+async fn b632_auto_asks_for_the_check_and_i637_under_the_microvm_policy_for_rust_work_alone() {
     for member in [None, Some(json!({"mode": "auto"}))] {
         let on = prepare(&seeded(member.clone(), ComputePolicy::Instances)).await;
         assert_eq!(
             on["stage"]["containerSignals"],
-            json!(["default"]),
+            json!(["rust-repository", "default", "rust-repository", "default"]),
             "{member:?}"
         );
         let off = prepare(&seeded(member.clone(), ComputePolicy::Microvm)).await;
-        assert!(off["stage"].get("containerSignals").is_none(), "{off}");
+        assert_eq!(
+            off["stage"]["containerSignals"],
+            json!(["rust-repository", "default", "rust-repository"]),
+            "{off}"
+        );
     }
 }
 
@@ -67,7 +69,7 @@ async fn b632_an_explicit_microvm_request_never_asks() {
 async fn b632_the_users_list_goes_to_the_gateway_as_it_is_and_an_empty_list_stays_empty() {
     let list = json!(["default", "Gemfile contains testcontainers"]);
     let out = prepare(&seeded(
-        Some(json!({"mode": "auto", "containerSignals": list})),
+        Some(json!({"mode": "instances", "containerSignals": list})),
         ComputePolicy::Instances,
     ))
     .await;

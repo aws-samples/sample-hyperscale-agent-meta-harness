@@ -202,6 +202,7 @@ fn throttled(n: u32) -> ThrottledRun {
 #[test]
 fn i1283_a_throttled_run_is_named_with_its_model_and_count_from_the_first_retry() {
     let a = LimitsResponse {
+        updating: false,
         limits: vec![],
         throttled: vec![throttled(1)],
         partial: false,
@@ -249,6 +250,7 @@ fn i1283_an_empty_answer_names_nothing_it_did_not_read() {
     // A stage that reads nothing and holds no throttled run says nothing: the doctor of such a stage prints what it printed.
     assert!(lines.is_empty(), "{lines:?}");
     let partial = limits_lines(&LimitsResponse {
+        updating: false,
         limits: vec![],
         throttled: vec![],
         partial: true,

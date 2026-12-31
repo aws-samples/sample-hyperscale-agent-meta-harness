@@ -211,8 +211,9 @@ pub trait Store: Send + Sync {
         let _ = run_id;
         async { Ok(None) }
     }
-    /// Replaces the Run item's pin while it is still `from`;
-    /// returns the stored pin, another attempt's when it replaced `from` first.
+    /// Replaces the Run item's pin while it is still `from`
+    /// and takes off the image protocol recorded beside it; returns the stored pin, another attempt's when
+    /// it replaced `from` first.
     fn repin_runtime(
         &self,
         run_id: &str,
@@ -394,15 +395,16 @@ pub trait Store: Send + Sync {
             goal_stop,
         )
     }
-    /// Issue 1161: records the commit the run started from (the staged `baseSha`) on its search item as `baseSha`, only where the item holds
-    /// none (`if_not_exists`), so a later session or a retry of the start keeps the first one; `runId` and `createdAt` where the item is new,
-    /// and nothing else. The run list names it (`RunRow.baseSha`). A store without search items stores nothing.
-    fn put_run_base_sha(
+    /// Records a fact of the run's start on its search item: the commit it started from (`baseSha`, issue 1161) or which machine it got and
+    /// why. Only where the item holds none (`if_not_exists`), so a later session or a retry of the start keeps the
+    /// first one; `runId` and `createdAt` where the item is new, and nothing else. The run list names it. A store without search items stores nothing.
+    fn put_run_fact(
         &self,
         run: &RunItem,
-        base_sha: &str,
+        attribute: &str,
+        value: &str,
     ) -> impl Future<Output = Res<()>> + Send {
-        let _ = (run, base_sha);
+        let _ = (run, attribute, value);
         async { Ok(()) }
     }
     /// Row R43 (review): writes the start fields of the search item of a run run-session created (the next run of a series), as control-api's

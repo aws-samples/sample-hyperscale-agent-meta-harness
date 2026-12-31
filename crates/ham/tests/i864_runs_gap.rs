@@ -134,9 +134,9 @@ async fn i864_ham_runs_json_says_the_gap_of_a_run_without_a_session_that_answers
     let (code, out, calls) = ham_runs(listing(), &["--json"]).await;
     assert_eq!(code, 0, "{out}");
     assert_eq!(
-        calls.len(),
-        1,
-        "one read of the list and no read of any run's events: {calls:?}"
+        calls,
+        ["/v1/runs?messages=1", "/v1/limits?only=throttled"],
+        "one read of the list, one of whether the stage updates, and no read of any run's events"
     );
     let v: Value = serde_json::from_str(out.lines().next().unwrap()).unwrap();
     let runs = v["runs"].as_array().unwrap();

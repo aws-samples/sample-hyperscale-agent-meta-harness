@@ -91,8 +91,8 @@ fn b787_the_new_run_screen_has_an_engine_box_on_the_row_of_the_target_with_the_d
             "{w}x{h}: the Engine box shares the Target's row:\n{text}"
         );
         assert!(
-            text.contains("(•) Cline") && text.contains("( ) OpenCode"),
-            "{w}x{h}: both engines, the default marked:\n{text}"
+            text.contains("(•) Cline ( ) OpenCode ( ) Codex"),
+            "{w}x{h}: every engine, the default marked:\n{text}"
         );
     }
 }
@@ -105,15 +105,18 @@ fn b787_the_down_and_up_keys_on_the_target_field_move_the_engine_and_wrap() {
     press(&mut app, KeyCode::Down);
     assert!(screen_of(&app, 120, 40).contains("(•) OpenCode"));
     press(&mut app, KeyCode::Down);
+    assert!(screen_of(&app, 120, 40).contains("(•) Codex"));
+    press(&mut app, KeyCode::Down);
     assert!(
         screen_of(&app, 120, 40).contains("(•) Cline"),
         "past the last engine it wraps"
     );
     press(&mut app, KeyCode::Up);
     assert!(
-        screen_of(&app, 120, 40).contains("(•) OpenCode"),
+        screen_of(&app, 120, 40).contains("(•) Codex"),
         "up wraps the other way"
     );
+    press(&mut app, KeyCode::Up);
     // The left and right keys still move the target and leave the engine where it is.
     press(&mut app, KeyCode::Right);
     let text = screen_of(&app, 120, 40);

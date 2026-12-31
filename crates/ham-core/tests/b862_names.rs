@@ -140,7 +140,6 @@ fn b862_the_listing_keeps_its_columns_with_a_longer_name() {
         &builtin().list(),
         None,
         harness_protocol::common::Engine::DEFAULT,
-        &[],
     );
     assert_eq!(
         today.lines().next().unwrap(),
@@ -156,7 +155,6 @@ fn b862_the_listing_keeps_its_columns_with_a_longer_name() {
         &list,
         Some(("us.v.n-1", ModelSource::Flag)),
         harness_protocol::common::Engine::DEFAULT,
-        &[],
     );
     let lines: Vec<&str> = text.lines().collect();
     let column = |line: &str, word: &str| {
@@ -207,7 +205,7 @@ fn b862_a_list_from_a_stage_is_read_and_printed_whatever_its_names() {
     });
     let list: ModelList = serde_json::from_value(wire).unwrap();
     assert_eq!(list.models[0].alias.as_deref(), Some("Sol_6.1"));
-    let text = render_models_with(&list, None, harness_protocol::common::Engine::DEFAULT, &[]);
+    let text = render_models_with(&list, None, harness_protocol::common::Engine::DEFAULT);
     let lines: Vec<&str> = text.lines().collect();
     assert!(lines[1].starts_with("  Sol_6.1 us.v.m-1"), "{text}");
     assert!(lines[2].starts_with("  n-10.25 us.v.n-1"), "{text}");

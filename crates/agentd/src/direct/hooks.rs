@@ -1485,10 +1485,7 @@ impl Hooks {
         let sum = std::cell::Cell::new(None::<Usage>);
         self.inner.each("usage_outside_prompts", |h| {
             if let Some(u) = h.usage_outside_prompts() {
-                sum.set(Some(
-                    sum.get()
-                        .map_or(u, |s| crate::direct::summary::add_usage(s, u)),
-                ));
+                sum.set(Some(sum.get().map_or(u, |s| s.plus(u))));
             }
         });
         sum.get()
@@ -1500,10 +1497,7 @@ impl Hooks {
         let sum = std::cell::Cell::new(None::<Usage>);
         self.inner.each("usage_outside_prompts_so_far", |h| {
             if let Some(u) = h.usage_outside_prompts_so_far() {
-                sum.set(Some(
-                    sum.get()
-                        .map_or(u, |s| crate::direct::summary::add_usage(s, u)),
-                ));
+                sum.set(Some(sum.get().map_or(u, |s| s.plus(u))));
             }
         });
         sum.get()

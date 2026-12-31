@@ -876,10 +876,14 @@ pub struct CostLine {
     pub usage: Usage,
     pub usd: f64,
     /// Protocol 1.84.0 (issue 21): the price tier the line was priced at, when the price table gives the model more than one. The stage serves
-    /// it: a line of a tiered model names `standard`, or `long-context` when a turn was above the threshold. Absent: the one price of the
-    /// model, and every line of a stage that predates the member.
+    /// it for a tiered model (the words are at [`PriceTier::kind`]). Absent: the one price of the model, and every line of a stage that
+    /// predates the member.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tier: Option<PriceTier>,
+    /// Protocol 1.95.0: the least the line can cost, when `usd`, the most, is not exact: some of its requests are known only
+    /// as one total above the threshold. Absent: `usd` is exact, or the stage predates the member.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub low_usd: Option<f64>,
     /// Protocol 1.84.0: the part of `usd` the prompt-cache writes cost. The stage serves it on every priced line. Absent when the
     /// stage did not split it out: a model without a price row, and a stage that predates the member.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -894,7 +898,8 @@ pub struct CostLine {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PriceTier {
-    /// The tier's word in the price table: `standard`, or `long-context` for the price of a prompt above the threshold.
+    /// `standard`: every request was at or below the threshold. `per-call` (protocol 1.95.0): some were above it, each priced at its own size.
+    /// `long-context`: some are known only as one total above it, so the line is a range.
     pub kind: String,
     /// The input tokens of one prompt above which the tier's price applies; absent for a tier without a threshold.
     #[serde(default, skip_serializing_if = "Option::is_none")]

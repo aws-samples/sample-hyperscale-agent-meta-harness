@@ -88,7 +88,8 @@ async fn i1365_a_request_without_the_member_gives_the_payload_before_byte_for_by
     assert_eq!(
         serde_json::to_string(&out["stage"]).unwrap(),
         serde_json::to_string(&json!({"operation": "stage", "runId": RUN,
-            "target": "cc:hamh-e2e-python-calc", "baseRef": "main"}))
+            "target": "cc:hamh-e2e-python-calc",
+            "containerSignals": ["rust-repository", "default", "rust-repository"], "baseRef": "main"}))
         .unwrap()
     );
 }

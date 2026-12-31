@@ -235,12 +235,12 @@ fn i277v_a_member_that_forms_an_unmeasured_pair_is_skipped() {
         .as_array_mut()
         .unwrap()
         .push(made_up(None, "us.zzz.third-1", "zzz"));
-    // Claude Fable 5.2 is unmeasured against GPT-6.2 Sol: a Fable run skips GPT-6.2 Sol and goes on to the third vendor.
-    row_mut(&mut d, None, FABLE_GL)["contentFilterNext"] = json!(NEW_SOL_US);
+    // GLM 5.3 is unmeasured against GPT-6.2 Sol: a GLM run skips GPT-6.2 Sol and goes on to the third vendor.
+    row_mut(&mut d, None, GLM)["contentFilterNext"] = json!(NEW_SOL_US);
     row_mut(&mut d, None, NEW_SOL_US)["contentFilterNext"] = json!("us.zzz.third-1");
     let catalog = Catalog::parse(&d.to_string()).unwrap();
     assert_eq!(
-        chain(&catalog, Engine::CLINE, FABLE_GL, true),
+        chain(&catalog, Engine::CLINE, GLM, true),
         strs(&["us.zzz.third-1"])
     );
     // GPT-6.2 Sol names GLM 5.3, unmeasured against it: an Opus run's chain holds Sol and stops there.

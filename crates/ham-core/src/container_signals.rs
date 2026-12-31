@@ -6,7 +6,7 @@
 //!
 //! - `auto` keeps a repository with a signal on the microVM, whatever the stage's own policy says;
 //! - an explicit `instances` request for such a repository ends the run before any machine starts, with [`instances_refusal`];
-//! - a repository with no signal keeps the choice it had before.
+//! - a repository with no signal keeps the choice it had before, which for Rust work is an Instances machine.
 //!
 //! A signal is one line of text, `<files>`, `<files> contains <text>` or `<files> runs <command>`. `<files>` is a comma-separated list of
 //! patterns. A pattern with no
@@ -55,12 +55,18 @@ pub const DEFAULT_WORD: &str = "default";
 /// The word of the setting that means an empty list.
 pub const NONE_WORD: &str = "none";
 
+/// Issue 637: the word the service writes before and behind the entries of an `auto` run. Between the two an entry counts only where the
+/// repository holds a Cargo.toml, and the closing word matches the Cargo.toml itself, so the first match of the list says whether the work is
+/// Rust and, when it is, whether it uses containers: what a signal between the two found starts with the word. A gateway of an earlier release reads it as a file name that nothing has.
+pub const RUST_WORD: &str = "rust-repository";
+
 /// How many files whose content is asked for are read in one call of the `read` function of [`find_in`]. This bounds the memory of one read, not the
 /// decision: every candidate file is read.
 pub const READ_BATCH: usize = 32;
 
 const CONTAINS: &str = " contains ";
 const RUNS: &str = " runs ";
+const CARGO_TOML: &str = "Cargo.toml";
 
 /// The most characters of the line a found signal names: the bound of a command that the reason of a test-report step carries
 /// ([`MAX_SETUP_REASON_COMMAND_CHARS`](harness_protocol::test_report::MAX_SETUP_REASON_COMMAND_CHARS)). A longer line ends with `…`.
@@ -71,6 +77,8 @@ pub const MAX_LINE_CHARS: usize = harness_protocol::test_report::MAX_SETUP_REASO
 pub struct Signal {
     patterns: Vec<Pattern>,
     content: Option<Content>,
+    /// The signal counts only in a repository with a Cargo.toml ([`RUST_WORD`]).
+    rust_only: bool,
 }
 
 /// What a line of a file must hold: a text (`contains`) or a command word (`runs`).
@@ -78,6 +86,8 @@ pub struct Signal {
 enum Content {
     Contains(String),
     Runs(String),
+    /// Nothing: the signal is [`RUST_WORD`], a Cargo.toml by its name.
+    Rust,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -97,6 +107,7 @@ impl Signal {
         match &self.content {
             Some(Content::Contains(text)) => format!("{} contains {text}", files.join(", ")),
             Some(Content::Runs(command)) => format!("{} runs {command}", files.join(", ")),
+            Some(Content::Rust) => RUST_WORD.to_string(),
             None => files.join(", "),
         }
     }
@@ -105,7 +116,7 @@ impl Signal {
     pub fn text(&self) -> Option<&str> {
         match &self.content {
             Some(Content::Contains(text) | Content::Runs(text)) => Some(text.as_str()),
-            None => None,
+            Some(Content::Rust) | None => None,
         }
     }
 
@@ -117,6 +128,7 @@ impl Signal {
             let hit = match content {
                 Content::Contains(text) => holds(raw, text),
                 Content::Runs(command) => runs(&String::from_utf8_lossy(raw), command),
+                Content::Rust => false,
             };
             hit.then(|| shown_line(&String::from_utf8_lossy(raw)))
         })
@@ -125,7 +137,10 @@ impl Signal {
     /// What this signal found at `path` by its name.
     pub fn found(&self, path: &str) -> Found {
         Found {
-            signal: self.line(),
+            signal: match self.rust_only {
+                true => format!("{RUST_WORD} {}", self.line()),
+                false => self.line(),
+            },
             path: path.to_string(),
             line: None,
         }
@@ -139,8 +154,16 @@ impl Signal {
         }
     }
 
-    /// The files of `sorted` (see [`sorted_paths`]) that this signal names, in the same order.
+    /// The files of `sorted` (see [`sorted_paths`]) that this signal names, in the same order; none for a signal that counts only in a Rust
+    /// repository when `sorted` holds no Cargo.toml.
     pub fn candidates<'a>(&self, sorted: &[&'a str]) -> Vec<&'a str> {
+        if self.rust_only
+            && !sorted
+                .iter()
+                .any(|p| p.rsplit('/').next() == Some(CARGO_TOML))
+        {
+            return Vec::new();
+        }
         sorted
             .iter()
             .copied()
@@ -171,7 +194,7 @@ pub fn parse_signal(line: &str) -> Result<Signal, String> {
     if text.chars().any(char::is_control) {
         return Err(bad("has a control character"));
     }
-    if text == DEFAULT_WORD || text.eq_ignore_ascii_case(NONE_WORD) {
+    if [DEFAULT_WORD, RUST_WORD].contains(&text) || text.eq_ignore_ascii_case(NONE_WORD) {
         return Err(bad(&format!(
             "{text} is a word of the setting, not a signal; write file names"
         )));
@@ -233,7 +256,11 @@ pub fn parse_signal(line: &str) -> Result<Signal, String> {
             glob: glob.to_string(),
         });
     }
-    Ok(Signal { patterns, content })
+    Ok(Signal {
+        patterns,
+        content,
+        rust_only: false,
+    })
 }
 
 /// Checks the entries of a list as they ride in the request: each is the word `default` or a signal. The control-api calls this at the start
@@ -248,20 +275,33 @@ pub fn check_list(entries: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// The signals a list stands for: `None` is [`DEFAULT_SIGNALS`], `default` inside a list is the defaults, any other entry is a signal.
+/// The signals a list stands for: `None` is [`DEFAULT_SIGNALS`], `default` inside a list is the defaults, [`RUST_WORD`] is said there, any other
+/// entry is a signal.
 pub fn resolve(list: Option<&[String]>) -> Result<Vec<Signal>, String> {
     let defaults = || DEFAULT_SIGNALS.iter().map(|l| parse_signal(l));
     let Some(list) = list else {
         return defaults().collect();
     };
     let mut out = Vec::new();
+    let mut rust_only = false;
     for entry in list {
-        if entry == DEFAULT_WORD {
+        if entry == RUST_WORD {
+            if rust_only {
+                out.push(Signal {
+                    content: Some(Content::Rust),
+                    ..parse_signal(CARGO_TOML)?
+                });
+            }
+            rust_only = !rust_only;
+        } else if entry == DEFAULT_WORD {
             for s in defaults() {
-                out.push(s?);
+                out.push(Signal { rust_only, ..s? });
             }
         } else {
-            out.push(parse_signal(entry)?);
+            out.push(Signal {
+                rust_only,
+                ..parse_signal(entry)?
+            });
         }
     }
     Ok(out)
@@ -312,6 +352,18 @@ pub struct Found {
     pub path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub line: Option<String>,
+}
+
+impl Found {
+    /// The signal behind [`RUST_WORD`] (empty for the word alone) when the find says that the work is Rust; `None` for any other signal, a user's
+    /// own whose file name begins with the word included.
+    pub fn in_rust(&self) -> Option<&str> {
+        let rest = self.signal.strip_prefix(RUST_WORD)?;
+        if rest.is_empty() {
+            return Some(rest);
+        }
+        rest.strip_prefix(' ').filter(|s| parse_signal(s).is_ok())
+    }
 }
 
 /// The answer of the repo-gateway about one staged repository, as `containerCheck` in its output. Its presence says the check ran; `found` is the
@@ -399,7 +451,8 @@ pub const INSTANCES_START_NOTICE: &str = "this run asks for the Instances machin
 /// files it saved at its end. `line` is the found line as [`shown_line`] gives it. The start is not refused and the request is not changed.
 pub fn microvm_cargo_notice(line: &str) -> String {
     format!(
-        "this run asks for the microVM and its test command runs cargo (`{line}`): a Rust build may not fit on the microVM's session storage of about 1 GB, and a session whose disk fills can end without a record of its files; use --compute instances for a larger disk"
+        "this run asks for the microVM and its test command runs cargo (`{line}`): {}; use --compute instances for a larger disk",
+        crate::rust_machine::WARNING
     )
 }
 
@@ -421,8 +474,9 @@ pub fn not_checked_refusal() -> String {
 /// repository content stays out of the log.
 pub fn auto_note(found: &Found) -> String {
     format!(
-        "the session runs on the microVM: {} matches the container signal \"{}\"",
-        found.path, found.signal
+        "The session runs on the microVM: {} matches the container signal \"{}\"",
+        found.path,
+        found.in_rust().unwrap_or(&found.signal)
     )
 }
 

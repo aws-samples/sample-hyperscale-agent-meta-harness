@@ -131,6 +131,7 @@ fn i894_each_new_row_names_its_aws_page_and_the_day_it_was_read_and_no_source_ho
     assert!(has_twelve_digits(&twelve) && !has_twelve_digits(&format!("{} 2", "7".repeat(11))));
 }
 
+/// One figure was corrected since: the cache read of Claude Sonnet 5.5 on the global route, from the AWS Price List read on 30 December 2026.
 #[test]
 fn i894_guard_the_five_standing_rows_and_the_version_are_unchanged() {
     let p = pinned();
@@ -143,7 +144,7 @@ fn i894_guard_the_five_standing_rows_and_the_version_are_unchanged() {
             "global.anthropic.claude-sonnet-5-5",
             2.00,
             2.50,
-            0.20,
+            0.10,
             10.00,
         ),
         (

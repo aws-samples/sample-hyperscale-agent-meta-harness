@@ -55,7 +55,7 @@ use ham_core::agents::{AgentGroup, AgentRow, group_counts, rows};
 use ham_core::alert::{Alert, Alerts};
 use ham_core::chat::{BlockKind, ChatInputs, ChatModel, Role};
 use ham_core::command::{
-    Command, DirectArgs, EngineAction, EngineCommand, Invocation, TargetArg, parse_with_preview,
+    Command, DirectArgs, EngineAction, EngineCommand, Invocation, TargetArg, parse,
 };
 use ham_core::history::{HistoryRing, Recall, ReverseSearch};
 use ham_core::input::{InputRequest, check_text_for};
@@ -200,6 +200,10 @@ pub enum Effect {
     LoadDetail {
         run_id: String,
     },
+    /// Issue 864: the words of the `Tests` line of a blocked run, which has no zip to read them from. The answer is [`Msg::Tests`].
+    ReadTests {
+        run_id: String,
+    },
     /// `o` on a link that is known (the pull request): `program url` with no shell, then [`Msg::Opened`]. `what` names the link for the
     /// notice (`PR link`).
     OpenUrl {
@@ -341,7 +345,7 @@ pub enum Msg {
     RunsOlder(Result<IndexedRead, String>),
     /// What each backend answered last, after a read of the list; `None` for a client with one backend.
     Backends(Option<ham_core::backends::BackendView>),
-    /// Issue 1283: the answer to [`Effect::ReadLimits`]: the caller's runs a throttled retry holds back (and the account's limits), or why it
+    /// Issue 1283: the answer to [`Effect::ReadLimits`]: the caller's runs a throttled retry holds back and whether the stage updates, or why it
     /// could not be read.
     Limits(Result<harness_protocol::limits::LimitsResponse, String>),
     /// The answer to [`Effect::ReadStageModels`]: that backend's list of models, or why it could not be read.
@@ -394,6 +398,11 @@ pub enum Msg {
     /// The answer to [`Effect::LoadDetail`]: the detail is boxed, because the members of protocol 1.84.0 made it the largest variant by far
     /// (clippy's `large_enum_variant`).
     Detail(Result<Box<RunDetail>, String>),
+    /// The answer to [`Effect::ReadTests`]; `None` for a run without a report.
+    Tests {
+        run_id: String,
+        words: Option<String>,
+    },
     Artifacts(Result<Vec<ArtifactView>, String>),
     ArtifactPulled(Result<Pulled, String>),
     Cancelled(Result<RunControlResponse, String>),
@@ -720,6 +729,9 @@ pub struct Composer {
     pub submitting: bool,
     /// The composer's model state.
     pub direct: DirectPick,
+    /// Issue 524: the id of the model picked by hand on this form, the pick on every engine that lists it, and the engine that shows it now (none,
+    /// the empty word, while an engine that does not list it is in the box).
+    pub hand: Option<(String, &'static str)>,
     /// The engine the run will start on: drawn in the Engine box beside the Target and changed with the up and down keys on the
     /// Target field.
     pub engine: EnginePick,
@@ -799,7 +811,7 @@ pub struct DirectSettings {
 struct Direct {
     models: &'static Models,
     /// The list the app was made with (the default engine's): [`Direct::models`] is the list of the Engine box's engine, which differs from it only
-    /// for an engine `engine.preview` turned on, whose rows are its own.
+    /// for an engine that serves only some models, whose rows are its own.
     base_models: &'static Models,
     settings: DirectSettings,
     /// The stage's own default model of each engine, read when the TUI started; the layer after
@@ -979,8 +991,6 @@ pub struct App {
     pub(crate) caps: ham_core::engines::Capabilities,
     /// `default_engine` of the config file as the process read it at the start; `None` when the file sets none.
     pub(crate) file_engine: Option<String>,
-    /// Issue 524: the engines `engine.preview` of the config file turns on, as the process read them at the start; empty for none.
-    pub(crate) preview_engines: Vec<String>,
     /// Issue 1350: `run.watch_no_progress_after_minutes` of the config file in seconds, which a typed session watch reads as the shell does.
     pub(crate) watch_no_progress_after_s: Option<u32>,
     /// The engine `/engine <name>` chose for the runs this session starts; `None` until the person chooses.
@@ -1085,9 +1095,7 @@ pub struct App {
     /// model), a typed `--model latest` reads the stage's defaults once for its line ([`Effect::ReadLatestModels`]); off, the form resolves
     /// with what it holds.
     reads_stage_for_latest: bool,
-    /// Issue 1283: the caller's runs whose current session holds a throttled retry, from the newest answer of `GET /v1/limits`; empty before the
-    /// first answer, after one with none and after a read that failed.
-    pub(crate) throttled: Vec<harness_protocol::limits::ThrottledRun>,
+    pub(crate) limits: harness_protocol::limits::LimitsResponse,
     /// Issue 1283: what the current session of the run on screen shows of throttling (`ham_core::limits::throttle_of` over its events), worked
     /// out when its events change ([`Self::refresh`]) and kept, so a draw of an unchanged screen reads no event.
     pub(crate) session_throttled: Option<ham_core::limits::Throttle>,
@@ -1189,8 +1197,9 @@ pub struct App {
     pub(crate) dashboard_error: Option<String>,
     pub(crate) download: DownloadState,
     /// The words of the `Tests` line of the delivered zip's clean-checkout test report, read once when the download ends; `None` while the
-    /// zip is not there or holds no report.
-    tests: Option<String>,
+    /// zip is not there or holds no report. Issue 864: those of a blocked run come from the stage, asked once; empty from the ask on, and for a
+    /// run without a report.
+    pub(crate) tests: Option<String>,
     /// The word of the `Flow` row of the delivered zip, read once with the tests line; `None` while the zip is
     /// not there or records no flow.
     pub(crate) flow: Option<String>,
@@ -1315,7 +1324,6 @@ impl App {
             update: update_notice::UpdateState::default(),
             caps: ham_core::engines::Capabilities::unknown(),
             file_engine: None,
-            preview_engines: Vec::new(),
             watch_no_progress_after_s: None,
             stage_engine: None,
             started_stage_engine: None,
@@ -1364,7 +1372,7 @@ impl App {
             latest_next: 0,
             latest_refused: None,
             reads_stage_for_latest: false,
-            throttled: Vec::new(),
+            limits: Default::default(),
             session_throttled: None,
             runs_notice: None,
             runs_named_r: false,
@@ -1510,7 +1518,8 @@ impl App {
             self.form_engine(),
             self.form_agrees(),
         )
-        .ok();
+        .ok()
+        .map(|(r, _)| r);
         let list_engine = self
             .picked_backend_list()
             .zip(harness_protocol::common::Engine::new(self.composer.engine.id).ok());
@@ -2107,11 +2116,9 @@ impl App {
                 // Issue 518: a click on a row is a pick by hand, the row already picked too: the pick is the user's (a later repick of the
                 // defaults leaves it), and a typed latest no longer holds Submit.
                 self.drop_typed_latest();
-                let p = &mut self.composer.direct;
-                p.source = PickSource::Here;
-                p.index = index;
-                p.saved = None;
-                p.fallback = false;
+                self.pick_by_hand(index);
+                self.composer.direct.saved = None;
+                self.composer.direct.fallback = false;
                 self.composer.focus = Field::Model;
             }
         }
@@ -2417,21 +2424,10 @@ impl App {
         self.copy_limit
     }
 
-    /// Issue 524: the engines `engine.preview` of the config file turns on, which the Engine box, `/engine` and the start of the New run screen
-    /// offer next to the engines a person can choose.
-    pub fn set_preview_engines(&mut self, ids: Vec<String>) {
-        self.preview_engines = ids;
-    }
-
     /// Issue 1350: the threshold of `run.watch_no_progress_after_minutes`, in seconds, that a typed `ham watch --session` line takes when it
     /// gives no `--no-progress-after` (the shell reads the same key before it parses).
     pub fn set_watch_no_progress_after_s(&mut self, s: Option<u32>) {
         self.watch_no_progress_after_s = s;
-    }
-
-    /// The engines the New run screen and `/engine` offer: the available ones and those `engine.preview` turns on.
-    pub(crate) fn offered_engines(&self) -> Vec<&'static ham_core::engines::Engine> {
-        ham_core::engines::available_with(&self.preview_engines)
     }
 
     /// The copy limit in bytes (`ui.copy_limit_kib`); it applies to the next copy.
@@ -3117,6 +3113,7 @@ impl App {
         self.sync_composer_models();
         self.composer.direct = self.default_pick();
         let c = &mut self.composer;
+        c.hand = None;
         c.focus = Field::Prompt;
         c.error = None;
         c.notice = None;
@@ -3165,14 +3162,72 @@ impl App {
     }
 
     /// After the stage's model arrives or the Engine box moves: a Model field that still shows the user's default moves to the default for that
-    /// engine; a model picked by hand stays.
+    /// engine. Issue 524: a model picked by hand stays on an engine that lists it, by any route; another engine takes its default with a note
+    /// that names the replaced pick, which comes back with an engine that lists it.
     fn repick_default_model(&mut self) {
-        // Issue 524: a move to or from an engine with a list of its own picks again in that list, whatever was picked before.
-        if self.sync_composer_models()
-            || matches!(self.composer.direct.source, PickSource::Default(_))
-        {
+        self.sync_composer_models();
+        let Some((id, on)) = self.composer.hand.clone() else {
             self.composer.direct = self.default_pick();
+            return;
+        };
+        if let Some(index) = self.hand_row(&id, on) {
+            let p = &mut self.composer.direct;
+            if p.source != PickSource::Here || p.index != index {
+                *p = DirectPick {
+                    index,
+                    source: PickSource::Here,
+                    note: None,
+                    fallback: false,
+                    saved: None,
+                };
+            }
+            self.composer.hand = Some((id, self.composer.engine.id));
+            return;
         }
+        let mut pick = self.default_pick();
+        if let (Some(e), Some(m)) = (
+            ham_core::engines::find(self.composer.engine.id),
+            self.direct.models.models().get(pick.index),
+        ) {
+            pick.note = Some(format!(
+                "{} does not list {}, the model you picked; this run uses {}.",
+                e.name,
+                ham_core::render::model_name(&id),
+                m.name
+            ));
+        }
+        // The replacement is news once: it goes before an error of an earlier Submit and the line about a backend, until the next key.
+        if self.composer.hand.as_ref().is_some_and(|h| !h.1.is_empty()) {
+            self.composer.error = None;
+            self.composer.notice = pick.note.clone();
+        }
+        self.composer.hand = Some((id, ""));
+        self.composer.direct = pick;
+    }
+
+    /// The row of the form's list for the model `id` picked by hand, when the engine of the Engine box lists that model. The engines without a list
+    /// of their own share the form's list, so the engine's rows are asked too, but for the engine `on` that shows the pick already.
+    fn hand_row(&self, id: &str, on: &str) -> Option<usize> {
+        use harness_protocol::model_choice::same_model;
+        let engine = self.form_engine();
+        let lists = |m: &&ham_core::models::Model| m.selectable() && same_model(&m.id, id);
+        if engine.as_str() != on
+            && engine != harness_protocol::common::Engine::DEFAULT
+            && let Some(own) = ham_core::models::builtin_catalog().for_engine(engine)
+        {
+            own.models().iter().find(lists)?;
+        }
+        self.direct.models.models().iter().position(|m| lists(&m))
+    }
+
+    /// Puts the form on the row `index` as a pick by hand (a key, a click, a model named on a typed line).
+    fn pick_by_hand(&mut self, index: usize) {
+        let id = self.direct.models.models().get(index).map(|m| m.id.clone());
+        let c = &mut self.composer;
+        c.hand = id.map(|id| (id, c.engine.id));
+        c.direct.index = index;
+        c.direct.source = PickSource::Here;
+        c.direct.note = None;
     }
 
     /// The form's pick when nobody picked a model on it: the user's default, else the default of the engine for a run that agrees to AWS data review
@@ -3189,17 +3244,11 @@ impl App {
         }
     }
 
-    /// Issue 524: the Model list of the New run screen is the list of its Engine box's engine when that engine is one `engine.preview` turned on
-    /// (its rows are its own), else the list the app was made with. True when the list changed.
-    fn sync_composer_models(&mut self) -> bool {
-        let own = ham_core::engines::find(self.composer.engine.id)
-            .filter(|e| ham_core::engines::is_preview(e.id, &self.preview_engines))
-            .and_then(|e| harness_protocol::common::Engine::new(e.id).ok())
-            .and_then(|e| ham_core::models::builtin_catalog().for_engine(e));
-        let want = own.unwrap_or(self.direct.base_models);
-        let changed = !std::ptr::eq(want, self.direct.models);
-        self.direct.models = want;
-        changed
+    /// Issue 524: the Model list of the New run screen is the list of its Engine box's engine when that engine has a list of its own, else the
+    /// list the app was made with.
+    fn sync_composer_models(&mut self) {
+        self.direct.models =
+            ham_core::models::own_list(self.composer.engine.id).unwrap_or(self.direct.base_models);
     }
 
     /// Tells the screen the `default_engine` of the config file, read at the start. A word that is no engine is ignored here; the start refuses it
@@ -3235,11 +3284,10 @@ impl App {
         self.session_engine
             .and_then(ham_core::engines::find)
             .or_else(|| {
-                ham_core::engines::resolve_with_preview(
+                ham_core::engines::resolve_with_stage(
                     None,
                     self.file_engine.as_deref(),
                     self.stage_engine.as_deref(),
-                    &self.preview_engines,
                 )
                 .ok()
                 .map(|(e, _)| e)
@@ -3271,7 +3319,7 @@ impl App {
 
     /// Moves the composer's engine to the next (or previous) engine a person can choose, wrapping at the ends.
     fn pick_engine(&mut self, forward: bool) {
-        let all = self.offered_engines();
+        let all = ham_core::engines::available();
         let n = all.len();
         if n < 2 {
             return;
@@ -3299,16 +3347,12 @@ impl App {
         self.clear_chat();
         let wanted = match args {
             [] => None,
-            [word] => match ham_core::engines::choose_with(word, &self.preview_engines) {
+            [word] => match ham_core::engines::choose(word) {
                 Ok(e) => Some(e),
                 Err(e) => {
-                    // Issue 524: the refusal of an engine on its way names the setting that turns it on.
                     self.panel = Some(Panel::not_run(
                         "ham /engine",
-                        &format!(
-                            "{}\nusage: /engine [<name>]",
-                            ham_core::engines::refusal_words(&e)
-                        ),
+                        &format!("{e}\nusage: /engine [<name>]"),
                     ));
                     return vec![];
                 }
@@ -3332,11 +3376,10 @@ impl App {
         // stage's engine is not the built-in one, else the default as before (`default_engine` of the file, or the built-in engine).
         let from_stage = self.session_engine.is_none()
             && matches!(
-                ham_core::engines::resolve_with_preview(
+                ham_core::engines::resolve_with_stage(
                     None,
                     self.file_engine.as_deref(),
                     self.stage_engine.as_deref(),
-                    &self.preview_engines,
                 ),
                 Ok((_, ham_core::engines::Layer::Stage))
             );
@@ -3352,16 +3395,12 @@ impl App {
             },
             ham_core::engines::choices_text()
         );
-        if ham_core::engines::is_preview(now.id, &self.preview_engines) {
-            text.push('\n');
-            text.push_str(&now.say(ham_core::engines::PREVIEW_LINE));
-        }
         if wanted.is_some() && self.screen == Screen::Composer {
             self.composer.engine = self.initial_engine_pick();
             self.repick_default_model();
             text.push_str("\nThe New run screen shows it now.");
         }
-        // Sentences: the preview line is longer than a narrow panel, so the lines wrap and stay whole.
+        // Sentences longer than a narrow panel wrap and stay whole.
         self.panel = Some(Panel::note("Engine", &text));
         vec![]
     }
@@ -4566,10 +4605,8 @@ impl App {
             focused_run: self.focused_run().map(str::to_string),
             tainted: self.draft_is_tainted(),
         };
-        // Issue 524: the line is read with the engines `engine.preview` turns on, as the shell reads it; issue 1350: and with the session
-        // watch's threshold of the file.
+        // Issue 1350: the line is read with the session watch's threshold of the file, as the shell reads it.
         let file = ham_core::command::FileInputs {
-            preview: self.preview_engines.clone(),
             no_progress_after_s: self.watch_no_progress_after_s,
         };
         let outcome = route_with_file(text, &ctx, &file);
@@ -4939,16 +4976,14 @@ impl App {
         if let Some(e) = args
             .engine
             .as_deref()
-            .and_then(|w| ham_core::engines::choose_with(w, &self.preview_engines).ok())
+            .and_then(|w| ham_core::engines::choose(w).ok())
         {
             self.composer.engine = EnginePick {
                 id: e.id,
                 chosen: true,
             };
-            // Issue 524: a preview engine's own rows are the Model list.
-            if self.sync_composer_models() {
-                self.composer.direct = self.default_pick();
-            }
+            // Issue 524: an engine's own rows are the Model list.
+            self.repick_default_model();
         }
         let models = self.direct.models;
         let c = &mut self.composer;
@@ -5012,17 +5047,15 @@ impl App {
             self.pick_typed_latest(&typed, &stage);
             return effects;
         }
-        let c = &mut self.composer;
         if let Some(m) = &args.model {
             match ham_core::models::resolve_given(models, m) {
                 Ok(r) => {
                     if let Some(i) = models.models().iter().position(|x| x.id == r.model.id) {
-                        c.direct.index = i;
-                        c.direct.source = PickSource::Here;
-                        c.direct.fallback = false;
+                        self.pick_by_hand(i);
+                        self.composer.direct.fallback = false;
                     }
                 }
-                Err(e) => c.notice = Some(format!("--model {m}: {e}")),
+                Err(e) => self.composer.notice = Some(format!("--model {m}: {e}")),
             }
         }
         effects
@@ -5043,22 +5076,20 @@ impl App {
             self.form_engine(),
             self.form_agrees(),
         )
-        .map(|r| models.models().iter().position(|x| x.id == r.model.id));
-        let c = &mut self.composer;
+        .map(|(r, _)| models.models().iter().position(|x| x.id == r.model.id));
         match picked {
             Ok(Some(i)) => {
                 // The typed latest chose this row: it is no fallback of a setting that names no model, whatever the form opened on.
-                if i != c.direct.index {
-                    c.direct.index = i;
-                    c.direct.source = PickSource::Here;
+                if i != self.composer.direct.index {
+                    self.pick_by_hand(i);
                 }
-                c.direct.fallback = false;
-                c.direct.note = None;
+                self.composer.direct.fallback = false;
+                self.composer.direct.note = None;
             }
             Ok(None) => {}
             Err(e) => {
                 let why = format!("--model {typed}: {e}");
-                c.notice = Some(why.clone());
+                self.composer.notice = Some(why.clone());
                 // The shell refuses this start; Submit refuses it too until a model is picked by hand, so the pick on the screen is never
                 // sent as if latest had chosen it.
                 self.latest_refused = Some(why);
@@ -5903,7 +5934,6 @@ impl App {
 
     /// Moves the composer's pick `by` selectable rows (clamped at the ends); `None` goes to the first or last.
     fn pick_model(&mut self, to: PickMove) {
-        let p = &mut self.composer.direct;
         let rows: Vec<usize> = self
             .direct
             .models
@@ -5913,7 +5943,10 @@ impl App {
             .filter(|(_, m)| m.selectable())
             .map(|(i, _)| i)
             .collect();
-        let at = rows.iter().position(|i| *i == p.index).unwrap_or(0);
+        let at = rows
+            .iter()
+            .position(|i| *i == self.composer.direct.index)
+            .unwrap_or(0);
         let next = match to {
             PickMove::Up => at.saturating_sub(1),
             PickMove::Down => (at + 1).min(rows.len().saturating_sub(1)),
@@ -5922,11 +5955,10 @@ impl App {
         };
         if let Some(i) = rows.get(next) {
             // Issue 518: a key that picks a row is the user's pick, also when the row stays (Home or Up on the first row).
-            p.source = PickSource::Here;
-            p.index = *i;
+            self.pick_by_hand(*i);
         }
-        p.saved = None;
-        p.fallback = false;
+        self.composer.direct.saved = None;
+        self.composer.direct.fallback = false;
         // Issue 518: a key that picks a row is a pick by hand, also when the row stays: a typed latest no longer holds Submit.
         self.drop_typed_latest();
     }
@@ -6036,8 +6068,8 @@ impl App {
             (Field::Model, KeyCode::Enter) => {
                 // Confirms the model on the screen (see `DirectPick::fallback`): it is the user's pick from then on, so a list that arrives
                 // later does not pick the defaults again, and it picks it by hand after a typed latest.
+                self.pick_by_hand(self.composer.direct.index);
                 self.composer.direct.fallback = false;
-                self.composer.direct.source = PickSource::Here;
                 self.drop_typed_latest();
             }
             (Field::Model, KeyCode::Char('d')) if calm => {
@@ -6169,17 +6201,12 @@ impl App {
         argv.extend(["--direct".to_string(), "--model".to_string(), model]);
         // The engine goes into the start when the person chose one, and when the box shows the stage's own default engine (issue 1065), which the
         // start does not read for itself: the file's `default_engine` decides otherwise, at the start.
-        let alone = ham_core::engines::resolve_with_preview(
-            None,
-            self.file_engine.as_deref(),
-            None,
-            &self.preview_engines,
-        )
-        .map_or(ham_core::engines::default_engine().id, |(e, _)| e.id);
+        let alone = ham_core::engines::resolve_with_stage(None, self.file_engine.as_deref(), None)
+            .map_or(ham_core::engines::default_engine().id, |(e, _)| e.id);
         if self.composer.engine.chosen || self.composer.engine.id != alone {
             argv.extend(["--engine".to_string(), self.composer.engine.id.to_string()]);
         }
-        match parse_with_preview(&argv, &self.preview_engines) {
+        match parse(&argv) {
             Ok(inv) => match inv.command {
                 Command::StartDirect(mut args) => {
                     // Issue 16: `--context` of the Options box is checked against the model and the engine on the screen, as the start
@@ -6453,7 +6480,7 @@ impl App {
             }
             // Issue 1283: the newest answer replaces what was held; a read that failed (a stage before the route among them) holds nothing.
             Msg::Limits(result) => {
-                self.throttled = result.map(|a| a.throttled).unwrap_or_default();
+                self.limits = result.unwrap_or_default();
                 vec![]
             }
             Msg::RunsRead(Err(e)) => {
@@ -6470,13 +6497,6 @@ impl App {
                 self.name_started(&r.run_id);
                 self.engine_started(&r.run_id);
                 let effects = self.open_run(&r.run_id);
-                // Issue 524: a start on an engine that `engine.preview` turned on says so.
-                if let Some(e) = self
-                    .engine_started_on(&r.run_id)
-                    .filter(|e| ham_core::engines::is_preview(e.id, &self.preview_engines))
-                {
-                    self.say(&e.say(ham_core::engines::PREVIEW_LINE));
-                }
                 // The line of prompt help for this start: the helper failed, or the stage has no prompt help yet.
                 if let Some(line) = self.help_line.take() {
                     self.say(&line);
@@ -6509,12 +6529,8 @@ impl App {
                 let (d, p) = (&mut self.direct, &mut self.composer.direct);
                 match result {
                     Ok(id) => {
-                        let name = d
-                            .models
-                            .models()
-                            .iter()
-                            .find(|m| m.id == id)
-                            .map_or(id.clone(), |m| m.name.clone());
+                        let name = ham_core::models::resolve_given(d.models, &id)
+                            .map_or(id.clone(), |r| r.model.name.clone());
                         let shadowed = d
                             .settings
                             .prefs
@@ -6822,12 +6838,11 @@ impl App {
                 }
                 vec![]
             }
-            Msg::Exported(result) => {
-                match result {
-                    Ok(text) | Err(text) => self.say(&text),
-                }
+            Msg::Exported(Ok(text) | Err(text)) => {
+                self.say(&text);
                 vec![]
             }
+            Msg::Tests { run_id, words } => self.tests_read(&run_id, words),
         }
     }
 
@@ -6955,11 +6970,27 @@ impl App {
                     },
                 ]
             }
+            (None, _)
+                if view.status == Some(harness_protocol::goal::GoalStatus::Blocked)
+                    && self.tests.is_none() =>
+            {
+                self.tests = Some(String::new());
+                vec![Effect::ReadTests {
+                    run_id: view.run_id,
+                }]
+            }
             (_, DownloadState::Done(p)) if self.tests.as_deref() == Some(REPORT_COMES) => {
                 self.take_report(p.clone())
             }
             _ => vec![],
         }
+    }
+
+    fn tests_read(&mut self, run_id: &str, words: Option<String>) -> Vec<Effect> {
+        if self.focused_run() == Some(run_id) {
+            self.tests = Some(words.unwrap_or_default());
+        }
+        vec![]
     }
 
     /// The words of the `Tests` line, read from the zip `p` once and not on every redraw of the card. Issue 1527: a `first` zip that was
@@ -7383,7 +7414,7 @@ impl App {
 
     /// `s` on the Runs list and `/settings`: the Settings screen opens over this one and asks for the file; Esc comes back.
     fn open_settings(&mut self) -> Vec<Effect> {
-        // The built-in list: a composer left on a preview engine holds that engine's rows, which `default_model` does not take.
+        // The built-in list: a composer left on an engine with its own models holds that engine's rows, which `default_model` does not take.
         self.settings.open(self.screen, self.direct.base_models);
         self.screen = Screen::Settings;
         vec![Effect::Settings(settings::Job::Load)]
@@ -7410,7 +7441,7 @@ impl App {
     }
 
     /// The answer of the Settings screen's work. A key it wrote that the running app reads takes effect now: the bell and the notification,
-    /// the model and the repository the next composer opens with, and `engine.preview` and `default_engine` for the Engine box, `/engine` and
+    /// the model and the repository the next composer opens with, and `default_engine` for the Engine box, `/engine` and
     /// the composer. The rest apply to the next run or after a restart, as their rows say.
     fn settings_done(&mut self, done: settings::Done) -> Vec<Effect> {
         let Some(key) = self.settings.done(done) else {
@@ -7431,7 +7462,6 @@ impl App {
         let snap_help = snap.prompt_help;
         let (model, repo) = (snap.default_model.clone(), snap.default_repo.clone());
         let engine = snap.default_engine.clone();
-        let preview = snap.preview_engines.clone();
         let quiet = snap.watch_no_progress_after_s;
         let (agrees, allowed) = (snap.provider_sharing, snap.allowed_models.clone());
         match key {
@@ -7447,9 +7477,8 @@ impl App {
             SettingKey::RunProviderSharing | SettingKey::RunAllowedModels => {
                 self.set_review_choice(agrees, allowed);
             }
-            // Issue 524: `engine.preview` and `default_engine` reach the Engine box, `/engine` and the composer now, as a restart would.
-            SettingKey::DefaultEngine | SettingKey::EnginePreview => {
-                self.set_preview_engines(preview);
+            // Issue 524: `default_engine` reaches the Engine box, `/engine` and the composer now, as a restart would.
+            SettingKey::DefaultEngine => {
                 self.set_default_engine(engine.as_deref());
                 if !self.composer.engine.chosen {
                     self.composer.engine = self.initial_engine_pick();
@@ -7884,6 +7913,7 @@ impl Composer {
             submitting: false,
             // A fresh composer is on the default engine, so the stage's default model of that engine applies.
             direct: initial_pick(d, harness_protocol::common::Engine::DEFAULT, d.agrees),
+            hand: None,
             engine: EnginePick::default_pick(),
             sharing: None,
             help: None,
@@ -7892,16 +7922,22 @@ impl Composer {
     }
 }
 
-/// The model of a run of the form that names none, or names `latest` (`flag`): the function of every start (`ham_core::models::choose`, issue 1490),
-/// with the form's list, the stage's defaults `stage`, the engine of its Engine box and its agreement to AWS data review.
+/// The model of a run of the form that names none, or names `latest` (`flag`): the function of every start (`ham_core::models::choose_for_run`,
+/// issues 1490 and 524), with the form's list, the stage's defaults `stage`, the engine of its Engine box and its agreement to AWS data review.
 fn choose_default<'a>(
     d: &Direct,
     flag: Option<&str>,
     stage: &'a ham_core::models::StageModels,
     engine: harness_protocol::common::Engine,
     agrees: bool,
-) -> Result<ham_core::models::Resolved<'a>, ModelError> {
-    ham_core::models::choose(d.models, engine, flag, &d.settings.prefs, stage, agrees)
+) -> Result<
+    (
+        ham_core::models::Resolved<'a>,
+        Option<(ModelSource, String)>,
+    ),
+    ModelError,
+> {
+    ham_core::models::choose_for_run(d.models, engine, flag, &d.settings.prefs, stage, agrees)
 }
 
 /// The composer's pick at its opening: the user's default; a stored choice that names nothing selectable falls back to the list's
@@ -7915,10 +7951,18 @@ fn initial_pick(d: &Direct, engine: harness_protocol::common::Engine, agrees: bo
         .position(|m| m.selectable())
         .unwrap_or(0);
     match choose_default(d, None, &d.stage_models, engine, agrees) {
-        Ok(r) => DirectPick {
+        Ok((r, gave_way)) => DirectPick {
             index: index_of(&r.model.id).unwrap_or(first),
             source: PickSource::Default(r.source),
-            note: None,
+            note: gave_way.and_then(|(from, named)| {
+                let e = ham_core::engines::find(engine.as_str())?;
+                Some(ham_core::engines::model_note(
+                    e,
+                    from,
+                    &named,
+                    &r.model.name,
+                ))
+            }),
             fallback: false,
             saved: None,
         },

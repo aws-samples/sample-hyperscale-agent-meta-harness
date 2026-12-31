@@ -198,6 +198,7 @@ impl Policy {
             read_exec,
             read_only: SYSTEM_READ_ONLY
                 .iter()
+                .chain(crate::engine::layout::SYSTEM_FILES)
                 .map(|p| Grant::optional(p))
                 .collect(),
             devices: SYSTEM_DEVICES.iter().map(|p| Grant::optional(p)).collect(),

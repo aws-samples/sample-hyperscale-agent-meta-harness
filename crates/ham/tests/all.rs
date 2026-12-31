@@ -265,7 +265,7 @@ mod d520bfix_prompt_view_keys;
 
 mod d520bfix_support_crates;
 
-mod d524pfix_preview_review;
+mod i524_settings_engine;
 
 mod d578fix_dox_install;
 
@@ -553,15 +553,11 @@ mod i454_keyboard_flags;
 
 mod i524g_codex_choice;
 
-mod i524h_engine_preview;
-
 mod i518_latest_composer;
 
 mod i518_latest_config;
 
 mod i520_new_run_layout;
-
-mod i524_model_note_paths;
 
 mod i540_story_cmd;
 
@@ -600,6 +596,10 @@ mod i864_update_revision;
 mod i864n7_outside_json;
 
 mod i864n3_stop_saved_watch;
+
+mod i864u_blocked_tests_line;
+
+mod i864u_stage_updating;
 
 mod i883_old_client_cancel;
 
@@ -962,3 +962,4 @@ mod i1504_not_started;
 mod i1527_report_shown;
 
 mod i1544_full_repository;
+mod i637_machine_shown;

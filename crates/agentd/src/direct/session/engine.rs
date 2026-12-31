@@ -372,6 +372,13 @@ pub fn collector(
     if let Some(watch) = &st.storage {
         collector = collector.with_storage_watch(watch.clone());
     }
+    if let Some(e) =
+        crate::engine::goal::goal_engine(&req.engine).filter(|e| !e.rounds_file.is_empty())
+    {
+        let data = hook_env.agent_data.join("data");
+        hook_env.rec.note_rounds(data.join(e.rounds_file));
+    }
+    collector.note_model(&req.model.id);
     collector
 }
 
@@ -399,7 +406,7 @@ pub fn note_engine_end(
         ));
     }
     end.usage = match (end.usage, outside) {
-        (Some(a), Some(b)) => Some(summary::add_usage(a, b)),
+        (Some(a), Some(b)) => Some(a.plus(b)),
         (a, b) => a.or(b),
     };
     st.tool_calls = collector.tool_calls();

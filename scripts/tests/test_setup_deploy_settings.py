@@ -217,10 +217,10 @@ if short == "orchestration":
     if model == "off":
         purposes = "off"
     elif purposes == "":
-        purposes = "run-name,run-tags,prompt-help"
+        purposes = "run-name,run-tags,prompt-help,risk-score"
     else:
         given = {w.strip() for w in purposes.split(",")}
-        purposes = ",".join(w for w in ("run-name", "run-tags", "prompt-help") if w in given)
+        purposes = ",".join(w for w in ("run-name", "run-tags", "prompt-help", "risk-score") if w in given)
     variables = {"RESEARCH_PROVIDER": provider, "UTILITY_MODEL": model, "UTILITY_PURPOSES": purposes}
     for var in ("HAMH_PROVIDER_SILENCE_S", "HAMH_SLICE_DEADLINE_S"):
         if word(var):
@@ -1040,9 +1040,41 @@ class KeepCase(SettingsBase):
         # `default` gives the stage every purpose the model's row holds a smoke record for, prompt help among them.
         asked = self.ok(acct_two=True, HAMH_UTILITY_PURPOSES="default")
         row = self.settings(asked)["HAMH_UTILITY_PURPOSES"]
-        self.assertEqual((row["source"], row["old"], row["new"]), ("explicit", "run-name,run-tags", "run-name,run-tags,prompt-help"))
-        self.assertEqual(purposes(), "run-name,run-tags,prompt-help")
+        self.assertEqual((row["source"], row["old"], row["new"]), ("explicit", "run-name,run-tags", "run-name,run-tags,prompt-help,risk-score"))
+        self.assertEqual(purposes(), "run-name,run-tags,prompt-help,risk-score")
         self.assertNotIn("set.HAMH_UTILITY_PURPOSES", self.record(), "the record drops the earlier list")
+
+    def test_i762_an_update_turns_risk_scoring_on_unless_a_person_chose_the_list(self) -> None:
+        # A stage of an earlier release: its function holds the three words that were that release's default.
+        earlier, now = "run-name,run-tags,prompt-help", "run-name,run-tags,prompt-help,risk-score"
+
+        def purposes() -> str:
+            return self.resource("orchestration", "RunSession")["Properties"]["Environment"]["Variables"]["UTILITY_PURPOSES"]
+
+        def as_earlier(body: dict) -> None:
+            body["template"]["Resources"]["RunSession"]["Properties"]["Environment"]["Variables"]["UTILITY_PURPOSES"] = earlier
+
+        # Nobody chose the list: the record has no line for it, and the update takes the new default and says so.
+        self.ok(acct_two=True)
+        self.edit_stack("orchestration", as_earlier)
+        self.assertNotIn("set.HAMH_UTILITY_PURPOSES", self.record(), "TRIGGER PRESENT: the record names no choice")
+        self.assertEqual(self.settings(self.ok(acct_two=True))["HAMH_UTILITY_PURPOSES"],
+                         {"value": "default", "source": "default", "old": earlier, "new": now, "class": "free"})
+        self.assertEqual(purposes(), now)
+        # A person chose it: the record holds the line, and the update keeps it.
+        self.ok(acct_two=True, HAMH_UTILITY_PURPOSES=earlier)
+        mark = self.mark()
+        self.assert_kept(self.ok(acct_two=True), {"HAMH_UTILITY_PURPOSES": earlier}, "kept", mark)
+        self.assertEqual(purposes(), earlier)
+        # Without a record the list cannot be told from a choice, so it stays, and `default` turns risk scoring on.
+        self.drop_record()
+        mark = self.mark()
+        self.assert_kept(self.ok(acct_two=True), {"HAMH_UTILITY_PURPOSES": earlier}, "live", mark)
+        self.ok(acct_two=True, HAMH_UTILITY_PURPOSES="default")
+        self.assertEqual(purposes(), now)
+        # A stage that runs the new default and has no record is read as the default.
+        self.drop_record()
+        self.assertEqual(self.settings(self.ok(acct_two=True))["HAMH_UTILITY_PURPOSES"]["source"], "default")
 
     def test_b812_update_keeps_the_research_provider_and_alarm_settings(self) -> None:
         topic = "arn:aws:sns:us-west-2:111111111111:hamh-alarms"

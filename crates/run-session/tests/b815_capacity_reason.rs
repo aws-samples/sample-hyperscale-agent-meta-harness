@@ -23,7 +23,11 @@ fn b815_a_failed_start_on_no_ec2_capacity_names_the_cause_and_both_ways_out() {
     assert!(reason.starts_with(CAPACITY_REASON), "{reason}");
     assert!(reason.contains("EC2 had no free capacity"), "{reason}");
     assert!(reason.contains("again later"), "{reason}");
-    assert!(reason.contains("without --compute instances"), "{reason}");
+    // Issue 637: without a word of its own a Rust run would get the same machine again, so the way out names the microVM.
+    assert!(
+        reason.contains("start it with --compute microvm"),
+        "{reason}"
+    );
     // The service's own words stay for an operator, after the plain sentences.
     assert!(
         reason.ends_with(&format!("The service said: {SERVICE}")),

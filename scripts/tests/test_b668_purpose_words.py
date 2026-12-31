@@ -62,11 +62,12 @@ class ThePurposeWordsAreOneList(unittest.TestCase):
 
     def test_b668_the_cdk_app_and_the_deploy_tool_hold_the_words_of_the_rust_build_in_its_order(self) -> None:
         self.assertEqual(infra_words(), rust_words())
-        self.assertEqual(list(deploy.UTILITY_PURPOSE_WORDS), rust_words())
+        # Issue 762: the switch of risk scoring is no purpose of the build; the deploy tool lists it last, as the CDK app resolves it.
+        self.assertEqual(list(deploy.UTILITY_PURPOSE_WORDS), rust_words() + ["risk-score"])
 
     def test_b668_the_pattern_of_the_stage_setting_takes_every_purpose_word_and_no_other(self) -> None:
         pattern = re.compile(setting_pattern())
-        for word in rust_words():
+        for word in rust_words() + ["risk-score"]:
             for value in (word, word.upper(), word.title(), f"run-name , {word}", f"{word},run-tags"):
                 self.assertIsNotNone(pattern.fullmatch(value), value)
         for value in ("prompt_help", "prompt-helps", "prompthelp", "help", "run-summary", "prompt-help,", ",prompt-help", "prompt-help run-name", ""):
@@ -97,13 +98,13 @@ class ThePurposeWordsAreOneList(unittest.TestCase):
         self.assertEqual(only.utility_purposes_of(ROW), "run-name,prompt-help")
         self.assertEqual(held.utility_purposes_of("off"), "off")
 
-        # The shipped catalog: the default of a stage names prompt help exactly when its row holds the record.
+        # The shipped catalog: the default of a stage names a word exactly when its row holds the record, risk scoring last.
         shipped = object.__new__(deploy.Deployer)
         shipped.root = REPO
         catalog = shipped.utility_catalog()
         row = shipped.utility_row(str(catalog["default"]))
-        holds = bool(str(((row.get("purposes") or {}).get("prompt-help") or {}).get("smokeRecordId") or "").strip())
-        self.assertEqual("prompt-help" in shipped.utility_purposes_of(row["id"]).split(","), holds)
+        self.assertIn("risk-score", row["purposes"], "TRIGGER PRESENT")
+        self.assertEqual(shipped.utility_purposes_of(row["id"]).split(","), [w for w in [*WORDS, "risk-score"] if w == "run-name" or w in row["purposes"]])
 
 
 if __name__ == "__main__":

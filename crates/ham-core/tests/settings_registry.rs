@@ -66,7 +66,7 @@ fn file_name(row: &ham_core::settings::Row) -> String {
 
 #[test]
 fn every_key_variant_has_one_row_and_every_row_one_variant() {
-    assert_eq!(Key::ALL.len(), 88);
+    assert_eq!(Key::ALL.len(), 89);
     assert_eq!(ROWS.len(), Key::ALL.len());
     for (i, key) in Key::ALL.iter().enumerate() {
         assert_eq!(ROWS[i].key, *key, "row {i} is out of the variant order");

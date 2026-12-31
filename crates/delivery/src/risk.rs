@@ -9,7 +9,8 @@
 //! ([`BUILT_IN_POLICY`]: no hard stops, default anchors, weight 1 each) applies and the report says so; `report = "off"` at the base gives
 //! no report. A policy that does not parse is a hard stop and the built-in rules apply.
 //!
-//! The report is advisory. It changes no check, no outcome label, no delivery and no pull request: the bundle validator writes it after its
+//! The report is advisory. It changes no check, no outcome label and no delivery; the pull request quotes one line of it.
+//! The bundle validator writes it after its
 //! checks passed and ignores a write that fails (`runs/<run>/deliverable/risk.json`, [`risk_key`]), and the packager computes the same report
 //! with the same code from the bundle it packages, adds the commands the harness itself ran in the clean checkout
 //! (`evidence/test-report.json`), and puts `RISK.md` and `evidence/risk.json` into both zips. What the run's own log said about a command
@@ -20,6 +21,7 @@ use crate::error::DeliveryError;
 use crate::files::sha256_hex;
 use crate::git::{Delta, EMPTY_TREE, Git};
 use crate::glob::Glob;
+use crate::risk_model::RecordRead;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -858,8 +860,12 @@ pub struct Verification {
 
 impl Verification {
     /// Reads `evidence/test-report.json` (harness-protocol's `TestReport`). A file that does not parse is no report.
+    /// One that was not there yet says nothing about the tests (issue 1527), so it is no report the harness read either.
     pub fn from_test_report(bytes: &[u8]) -> Verification {
-        let Ok(r) = serde_json::from_slice::<harness_protocol::direct::TestReport>(bytes) else {
+        let Some(r) = serde_json::from_slice::<harness_protocol::direct::TestReport>(bytes)
+            .ok()
+            .filter(|r| !r.summary().not_ready())
+        else {
             return Verification::default();
         };
         Verification {
@@ -1438,6 +1444,14 @@ impl Report {
         v
     }
 
+    /// The one line of the pull request description.
+    pub fn line(&self) -> String {
+        format!(
+            "Risk report (advisory): {}, total {}. `{RISK_MD}` in the zip holds the rest.",
+            self.disposition, self.total
+        )
+    }
+
     /// `RISK.md`: a table of the eight dimensions, the hard stops and the commits and policy the report is bound to.
     pub fn to_markdown(&self) -> String {
         let mut md = String::from("# Risk report\n\n");
@@ -1664,21 +1678,25 @@ pub async fn compute_with_model_input(
     Ok(Some(report))
 }
 
-/// The report of `base..head` in `repo`, or `None` when the base commit's policy says `report = "off"`.
+/// The report of `base..head` in `repo` that `RISK.md` shows and the pull request quotes, with the commands of the clean-checkout test report
+/// and the model's record; `None` when the base commit's policy says `report = "off"`.
 pub async fn compute(
     git: &Git,
     repo: &Path,
     run_id: &str,
     base: Option<&str>,
     head: &str,
-    verification: &Verification,
-    secret_findings: Option<usize>,
+    test_report: Option<&[u8]>,
+    model: &RecordRead,
 ) -> Result<Option<Report>, DeliveryError> {
-    Ok(
-        compute_facts(git, repo, run_id, base, head, verification, secret_findings)
-            .await?
-            .map(|(report, _)| report),
-    )
+    let ran = test_report
+        .map(Verification::from_test_report)
+        .unwrap_or_default();
+    let made = compute_facts(git, repo, run_id, base, head, &ran, Some(0)).await?;
+    Ok(made.map(|(mut report, _)| {
+        report.merge_model(model);
+        report
+    }))
 }
 
 async fn compute_facts(

@@ -87,7 +87,11 @@ Owned by `crates/AGENTS.md`. Deployed by the control stack (`infra/lib/stacks/co
   `liveUsage` or one whose four counts are each at most the new one's (all four must be no lower: a per-count maximum would store a figure
   nobody reported); a failed condition is `Ok`. No bound or clamp on the counts. The ending path, a stale and a fenced generation write
   none; a failed write logs `heartbeat turn <n>: live usage not stored: <e>` and the answer is the same 200 body. The bound: at most one
-  UpdateItem per plain heartbeat per session. The trait's default keeps nothing, so the fakes need no change.
+  UpdateItem per plain heartbeat for this figure, and one for its sums by model (below). The trait's default keeps nothing, so the fakes need no change.
+- Usage by model: the sums of a
+  heartbeat that carries `usage`, and of a turn-complete, are written as the Turn item's `usageByModel`, one UpdateItem each. A heartbeat's are written
+  together with its figure under the condition of `liveUsage` above (`aws::while_live`), so a heartbeat that lands late lowers neither. Sums out of `usage_by_model_ok` and a failed write are one line in the log and never fail
+  the call. The turn-complete's output, the state of the run, does not carry them.
 - Usage: a turn-complete that carries the engine-reported `usage` sets it on
   `TURN#<agent>#<n>` (`SET #u = :u` with `attribute_exists(PK)`; a turn without an item is left alone) after recording the turn as complete on the Agent item
   and before the callback; a failed write is a 503, so agentd's retry records it. control-api prices these for

@@ -304,6 +304,9 @@ export class DeliveryStack extends Stack {
           // run machine's state; the stage step reads it by the run id. That one key shape, not the run's stored request beside it. Here and
           // not inline for the same quota as above; the data key through S3 is the inline DataKeyThroughS3AndDynamoDb.
           { Sid: "ReadFetchBranchList", Effect: "Allow", Action: "s3:GetObject", Resource: `${bucket}/runs/*/input/fetch-branches.json` },
+          // Issue 762: what the risk report of the zip counts beside the change, for the one line of it in the pull request description.
+          { Sid: "ReadRiskEvidence", Effect: "Allow", Action: "s3:GetObject",
+            Resource: [`${bucket}/runs/*/evidence/risk-model.json`, `${bucket}/runs/*/evidence/test-report.json`] },
         ],
       },
     });

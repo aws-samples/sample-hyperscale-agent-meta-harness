@@ -108,24 +108,22 @@ const OPTIONS_HINT: [&str; 7] = [
 ];
 
 /// The width the Engine box needs for the engines a person can choose, with its borders: the radios side by side.
-fn engine_box_width(all: &[&'static ham_core::engines::Engine], preview: &[String]) -> u16 {
+fn engine_box_width(all: &[&'static ham_core::engines::Engine]) -> u16 {
     let radios: usize = all
         .iter()
-        .map(|e| "(•) ".chars().count() + engine_label(e, preview).chars().count() + 3)
+        .map(|e| "(•) ".chars().count() + e.name.chars().count() + 1)
         .sum();
-    u16::try_from(radios.saturating_sub(3) + 2).unwrap_or(u16::MAX)
+    u16::try_from(radios.saturating_sub(1) + 2).unwrap_or(u16::MAX)
 }
 
 /// The Target row split into the Target box and the Engine box. The engine box exists while there are two engines or more to choose from and the
-/// row is wide enough to keep the Target box whole (its radios need 46 columns).
-fn engine_split(
-    row: Rect,
-    all: &[&'static ham_core::engines::Engine],
-    preview: &[String],
-) -> (Rect, Option<Rect>) {
-    const TARGET_NEEDS: u16 = 48;
-    let want = engine_box_width(all, preview).max(22);
-    if all.len() < 2 || row.width < TARGET_NEEDS + want {
+/// row keeps the Target box whole (its radios need 46 columns) beside the chosen engine's name (22); it takes the radios' width where there is room.
+fn engine_split(row: Rect, all: &[&'static ham_core::engines::Engine]) -> (Rect, Option<Rect>) {
+    const TARGET_NEEDS: u16 = 46;
+    let want = engine_box_width(all)
+        .max(22)
+        .min(row.width.saturating_sub(TARGET_NEEDS));
+    if all.len() < 2 || want < 22 {
         return (row, None);
     }
     let [t, e] =
@@ -139,36 +137,18 @@ fn engine_choice_text(
     chosen: &str,
     width: usize,
     all: &[&'static ham_core::engines::Engine],
-    preview: &[String],
 ) -> String {
     let radios = all
         .iter()
-        .map(|e| {
-            format!(
-                "{} {}",
-                if e.id == chosen { "(•)" } else { "( )" },
-                engine_label(e, preview)
-            )
-        })
+        .map(|e| format!("{} {}", if e.id == chosen { "(•)" } else { "( )" }, e.name))
         .collect::<Vec<_>>()
-        .join("   ");
+        .join(" ");
     if radios.chars().count() <= width {
         return radios;
     }
     let at = all.iter().position(|e| e.id == chosen).unwrap_or(0);
-    let name = all
-        .get(at)
-        .map_or(String::new(), |e| engine_label(e, preview));
+    let name = all.get(at).map_or("", |e| e.name);
     format!("‹ {name} ›  {} of {}", at + 1, all.len())
-}
-
-/// The name of an engine in the Engine box: its display name, with the word preview for one `engine.preview` turned on.
-fn engine_label(e: &ham_core::engines::Engine, preview: &[String]) -> String {
-    if ham_core::engines::is_preview(e.id, preview) {
-        format!("{} ({})", e.name, ham_core::engines::PREVIEW_NOTE)
-    } else {
-        e.name.to_string()
-    }
 }
 
 /// The hint of the empty Options box for a box `width` columns wide: as many whole words of [`OPTIONS_HINT`] as fit, joined by ` · `, so a
@@ -331,17 +311,23 @@ impl App {
     }
 
     /// The words of the Runs note for a failed read: `cannot list runs: <error>` for the last read of the list, `could not load the older
-    /// runs: <error>` for as long as the older runs are not loaded, and a banner for each backend that did not answer. A notice
+    /// runs: <error>` for as long as the older runs are not loaded, that the stage updates, and a banner for each backend that did not answer. A notice
     /// or the mouse hint holds the note in front of them; the sentence of the older runs follows it on the same line. `None` when the
-    /// note has nothing to say about a failed read.
+    /// note has none of these to say.
     fn runs_error_text(&self) -> Option<String> {
         let older = self.runs_older_words();
         let error = self
             .runs_error
             .as_ref()
             .map(|e| format!("cannot list runs: {}", s(e)));
-        // One banner for each backend that did not answer; a client with one backend has none.
-        let banners: Vec<String> = self.backend_banners().iter().map(|b| s(b)).collect();
+        // Issue 864: the stage updates. Then one banner for each backend that did not answer; a client with one backend has none.
+        let updating = self.limits.updating;
+        let updating = updating.then(|| ham_core::update::UPDATING_WORDS.to_string());
+        let down = self.backend_banners();
+        let banners: Vec<String> = updating
+            .into_iter()
+            .chain(down.iter().map(|b| s(b)))
+            .collect();
         // A backend that did not answer outranks the first-screen mouse hint; a notice outranks both.
         let hint = self.mouse_hint.as_deref().filter(|_| banners.is_empty());
         if let Some(first) = self.runs_notice.as_deref().or(hint) {
@@ -789,8 +775,8 @@ impl App {
         ] = split_form(rows, msg_h);
         // The Engine box shares the Target's row, so no row is added and the prompt keeps its height. It shows every engine a person can
         // choose, or only the chosen one when the names do not fit; a narrow terminal has no box and the engine stays what `/engine` and the file say.
-        let offered = self.offered_engines();
-        let (target, engine_area) = engine_split(target, &offered, &self.preview_engines);
+        let offered = ham_core::engines::available();
+        let (target, engine_area) = engine_split(target, &offered);
         title_line(
             f,
             split.title_over(title),
@@ -820,13 +806,8 @@ impl App {
         if let Some(area) = engine_area {
             let width = usize::from(area.width.saturating_sub(2));
             f.render_widget(
-                Paragraph::new(engine_choice_text(
-                    c.engine.id,
-                    width,
-                    &offered,
-                    &self.preview_engines,
-                ))
-                .block(block("Engine (↑↓ changes)", focus(Field::Target))),
+                Paragraph::new(engine_choice_text(c.engine.id, width, &offered))
+                    .block(block("Engine (↑↓ changes)", focus(Field::Target))),
                 area,
             );
         }
@@ -1275,10 +1256,8 @@ impl App {
     /// `options set` when the Options box holds words. A line wider than `width` loses those parts from its end first, then ends in `…`.
     pub(super) fn composer_summary(&self, v: &super::app::DirectView, width: usize) -> String {
         let c = &self.composer;
-        let engine = ham_core::engines::find(c.engine.id).map_or_else(
-            || c.engine.id.to_string(),
-            |e| engine_label(e, &self.preview_engines),
-        );
+        let engine = ham_core::engines::find(c.engine.id)
+            .map_or_else(|| c.engine.id.to_string(), |e| e.name.to_string());
         let model = v
             .rows
             .iter()
@@ -1699,7 +1678,7 @@ impl App {
                 self.update_notice_words().as_ref(),
             ));
         (room >= 12)
-            .then(|| ham_core::limits::throttle_banner(&self.throttled, room))
+            .then(|| ham_core::limits::throttle_banner(&self.limits.throttled, room))
             .flatten()
     }
 
@@ -1945,7 +1924,7 @@ impl App {
                 } else {
                     "blocked · c cancel"
                 };
-                (blocked_lines(v), title)
+                (blocked_lines(v, self.tests.as_deref()), title)
             };
             if !lines.is_empty() {
                 cards.push(Card {
@@ -3105,12 +3084,15 @@ fn pr_words(v: &RunView, zip_only: bool) -> String {
     .to_string()
 }
 
-/// The blocked panel: the reason the harness gave.
-fn blocked_lines(v: &RunView) -> Vec<Line<'static>> {
+fn blocked_lines(v: &RunView, tests: Option<&str>) -> Vec<Line<'static>> {
     let Some(b) = &v.blocked else {
         return vec![];
     };
-    vec![Line::from(format!("reason: {}", s(&b.reason)))]
+    let mut lines = vec![Line::from(format!("reason: {}", s(&b.reason)))];
+    if let Some(t) = tests.filter(|t| !t.is_empty()) {
+        lines.push(Line::from(format!("{}{t}", ham_core::render::TESTS_LABEL)));
+    }
+    lines
 }
 
 /// The status block of a run. `saved` is the line that says when the last copy of the work was saved, when the run has one;
@@ -3161,6 +3143,10 @@ fn header_lines(
     // A run that switched model or route says where it ended, under the model the user asked for.
     if let Some(e) = ham_core::render::ended_on(v) {
         lines.push(Line::from(cut(&s(&e.row()), width)));
+    }
+    // Issue 637: which machine a Rust run got and why; the delivery card on the same screen leaves it out.
+    if let Some(machine) = &v.machine {
+        lines.push(Line::from(format!("Machine {}", s(machine))));
     }
     // A run that started a fresh Cline session says so: the work tree is the same, the conversation is new.
     if v.sessions > 1 {

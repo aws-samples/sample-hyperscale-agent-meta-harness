@@ -217,7 +217,7 @@ const OPT_TEST_ACCOUNT: &str = "Ask for the stage's test-account access for this
 const OPT_NO_TEST_ACCOUNT: &str =
     "Ask for no test-account access for this run, whatever run.test_account says.";
 const OPT_KEEP_UPLOADS: &str = "Keep the files --attach uploaded for this run in the stage's bucket after the run ends; without it they are deleted when the run ends. A retry or a resume still cannot bring them to a new run: ham continue with the same --attach uploads them again.";
-const OPT_COMPUTE: &str = "Choose auto for service selection, microvm for the standard session (2 vCPU, up to 8 where the stage sets a V2 runtime size), or instances for EC2. The instances option uses one larger machine where your AWS service offers it.";
+const OPT_COMPUTE: &str = "Choose auto for service selection (Rust work gets an instances machine unless run.rust_on_instances is off), microvm for the standard session (2 vCPU, up to 8 where the stage sets a V2 runtime size), or instances for EC2. The instances option uses one larger machine where your AWS service offers it.";
 const OPT_CONTAINER_SIGNALS: &str = "Set the container signals of this run in the form of run.container_signals: entries separated by semicolons, default for the built-in list, or none for no signals. It wins over that setting for this run and changes no other run; none lets a repository whose build files only mention containers run on instances.";
 const OPT_ENGINE: &str = "Choose the coding engine for this run: one of {engines}. The default is default_engine when set, otherwise {engine_id}. A run on the default engine sends no engine member.";
 const OPT_MAX_RUN_HOURS: &str = "Set the most hours this run may take in all, from 1 to 720; the default is 24. A run that is not finished when its 8-hour session ends continues in a new session until this time is used up, then stops as paused and ham resume continues it. A run started with files that ham uploaded is the exception: ham continue <runId> with the same --attach continues it and uploads the files again.";
@@ -299,7 +299,7 @@ const OPTS_DECISIONS: [(&str, &str); 2] = [
         "Write the list to this one Markdown file and write nothing else.",
     ),
 ];
-const ABOUT_COSTS: &str = "The stage prices the tokens your runs' turns reported with its pinned price table: one row per model, run or UTC day a run was created (its start submitted, also for a held start), with the part of the USD that prompt-cache writes and reads cost. A session whose prompts pass a model's long-context threshold in sum costs a range, <low> to <high>, because the size of each request is not recorded yet. With several backends every backend is read; --backend <alias> reads one. The Bedrock bill of your AWS account is the authority.";
+const ABOUT_COSTS: &str = "The stage prices the tokens your runs' turns reported with its pinned price table: one row per model, run or UTC day a run was created (its start submitted, also for a held start), with the part of the USD that prompt-cache writes and reads cost. Each request is priced at its own model and size. Requests known only as one total above a model's long-context threshold cost a range, <low> to <high>. With several backends every backend is read; --backend <alias> reads one. The Bedrock bill of your AWS account is the authority.";
 const OPT_COSTS_BY: &str = "Group the totals by model (default), by run or by UTC day.";
 const OPT_COSTS_SINCE: &str = "Count the runs created on this UTC day or later.";
 const OPT_COSTS_UNTIL: &str = "Count the runs created on this UTC day or earlier.";

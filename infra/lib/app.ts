@@ -42,7 +42,7 @@ export interface BuildOptions {
    */
   utilityModel?: string;
   /**
-   * The purposes of the utility model the stage runs, as `HAMH_UTILITY_PURPOSES` states it: a comma list of `run-name`, `run-tags`, `prompt-help` and `tag-synonyms`. Unset or blank
+   * The purposes of the utility model the stage runs, as `HAMH_UTILITY_PURPOSES` states it: a comma list of `run-name`, `run-tags`, `prompt-help`, `tag-synonyms` and `risk-score`. Unset or blank
    * means every purpose the row holds a smoke record for. A word that is no purpose, or a purpose with no record, throws (`resolveUtilityPurposes`).
    */
   utilityPurposes?: string;

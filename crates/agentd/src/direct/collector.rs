@@ -5,7 +5,7 @@
 //! last line; a tail cut to 2,000 characters starts at a line or word start;
 //! a permission request, which `--auto-approve true` makes rare, is allowed and recorded.
 
-use crate::acp::{AcpHandler, read_session_usage, read_usage};
+use crate::acp::{AcpError, AcpHandler, read_session_usage, read_usage};
 use crate::direct::classify::clean_message;
 use crate::direct::engine_stop::{AttemptFacts, LOOP_GUARD_CALLS};
 use crate::direct::hooks::{Event, Hooks, LadderEvent};
@@ -16,6 +16,7 @@ use crate::direct::recorder::{
 use crate::events::EventRecorder;
 use crate::logging::LogSink;
 use crate::secrets::SecretSet;
+use crate::turn::prompt_usage;
 use harness_protocol::common::Usage;
 use harness_protocol::direct::{
     DIRECT_TURN, DirectSwitch, NEEDS_INPUT_PAYLOAD_BUDGET, NeedsInputEvidence, NeedsInputPayload,
@@ -130,6 +131,10 @@ pub struct DirectCollector {
     next_note: Option<String>,
     /// Issue 1301: an answer of this session reported a compaction and no prompt that carried the note has been answered since.
     compacted: bool,
+    /// Issue 1531: the engine says that the turn failed ([`crate::engine::faults::turn_failed`]); what it wrote since is the error's text.
+    turn_error: Option<String>,
+    /// The tokens the answers of failed turns reported, in the whole run.
+    failed_usage: Option<Usage>,
 }
 
 /// Issue 1183: a progress line held back ([`PROGRESS_SHOWN_START_CHARS`], [`PROGRESS_HOLD_LIMIT`]). `slot` holds the line without the
@@ -207,6 +212,8 @@ impl DirectCollector {
             kept_test_command: None,
             next_note: None,
             compacted: false,
+            turn_error: None,
+            failed_usage: None,
         }
     }
 
@@ -496,6 +503,7 @@ impl DirectCollector {
     /// The engine was switched to another route or model (`turn.progress`, kind `provider-switch`): the TUI shows it as a line, the
     /// run's event log keeps it.
     pub fn record_provider_switch(&self, switch: &DirectSwitch) {
+        self.rec.note_switch(&switch.to);
         self.rec.record(
             EventType::TurnProgress,
             json!({
@@ -667,11 +675,13 @@ impl DirectCollector {
         // out without the ending it waited for.
         self.message_ended();
         self.recorder.begin_prompt();
+        self.rec.note_prompt();
         self.prompts_sent = self.prompts_sent.saturating_add(1);
         self.current.clear();
         self.previous.clear();
         self.facts = AttemptFacts::default();
         self.wrote = false;
+        self.turn_error = None;
         self.last_call = None;
         self.resolved.clear();
         self.restart_tail();
@@ -700,6 +710,45 @@ impl DirectCollector {
     /// means is decided in one place, [`crate::direct::retry::model_answered`].
     pub fn model_wrote(&self) -> bool {
         self.wrote
+    }
+
+    /// Issue 1531: the engine's answer to a prompt, or the error of a turn that failed although the engine answered it like a finished one. The
+    /// tokens of such an answer are kept ([`Self::with_failed_usage`]). An error answer without words gets those the engine wrote before it.
+    pub(crate) fn judged(&mut self, reply: Result<Value, AcpError>) -> Result<Value, AcpError> {
+        let Some(text) = &self.turn_error else {
+            return reply;
+        };
+        match &reply {
+            Ok(p) => {
+                let used = read_usage(p);
+                self.failed_usage = prompt_usage(self.failed_usage, used, self.failed_usage);
+                used.inspect(|u| self.rec.note_answered(*u));
+            }
+            Err(AcpError::Rpc { code: -32603, .. }) if !text.trim().is_empty() => {}
+            Err(_) => return reply,
+        }
+        Err(crate::engine::faults::turn_error(text))
+    }
+
+    /// `usage`, what the answered prompts used, with the tokens of the failed turns.
+    pub(crate) fn with_failed_usage(&self, usage: Option<Usage>) -> Option<Usage> {
+        prompt_usage(usage, self.failed_usage, usage)
+    }
+
+    /// The text of `update`, an update of kind `word`, when the model wrote it. A message of a failed turn is the error's text (issue 1531): it
+    /// is kept for [`Self::judged`] and is no message of the engine.
+    fn model_text<'a>(&mut self, word: &str, update: &'a Value) -> Option<&'a str> {
+        if let Some(failed) = crate::engine::faults::turn_failed(update) {
+            self.turn_error = failed.then(String::new);
+        }
+        let text = update.pointer("/content/text").and_then(Value::as_str)?;
+        match &mut self.turn_error {
+            Some(error) if word == "agent_message_chunk" => {
+                error.push_str(text);
+                None
+            }
+            _ => Some(text),
+        }
     }
 
     /// A tool call ended: count it once, whatever the engine repeats.
@@ -938,13 +987,31 @@ impl DirectCollector {
 
     /// Issue 1335: the driver's tally of the answered prompts changed; the heartbeats' figure of the open turn takes it.
     pub(crate) fn note_tally(&self, tally: Option<Usage>) {
-        self.rec.note_tally(tally);
+        self.rec.note_tally(self.with_failed_usage(tally));
+    }
+
+    /// The engine is on `model` from now on ([`EventRecorder::note_model`]).
+    pub(crate) fn note_model(&self, model: &str) {
+        self.rec.note_model(model);
+    }
+
+    /// A prompt was answered with `usage` ([`EventRecorder::note_answered`]).
+    pub(crate) fn note_answered(&self, usage: Usage) {
+        self.rec.note_answered(usage);
+    }
+
+    /// The engine answered a prompt with an error: the run of that prompt is over ([`EventRecorder::note_run_over`]).
+    pub(crate) fn note_failed(&self, error: &AcpError) {
+        if matches!(error, AcpError::Rpc { .. }) {
+            self.rec.note_run_over();
+        }
     }
 
     /// Issue 1335: engine session `session` is about to begin (`fresh::start`, before [`set_session`](Self::set_session) gives it its
-    /// number): the heartbeats' figure seals what it holds as the base of the new session's figures.
-    pub(crate) fn note_session_start(&self, session: u32) {
+    /// number): the heartbeats' figure seals what it holds as the base of the new session's figures. A new session runs on `model`.
+    pub(crate) fn note_session_start(&self, session: u32, model: &str) {
         self.rec.note_session_start(session);
+        self.rec.note_model(model);
     }
 
     /// Issue 1335: the restarted engine loaded the saved session, which keeps the collector's number: the heartbeats' figure keeps the
@@ -1148,15 +1215,13 @@ impl AcpHandler for DirectCollector {
             .get("sessionUpdate")
             .and_then(Value::as_str)
             .unwrap_or_default();
+        let text = self.model_text(word, update);
         if matches!(word, "agent_message_chunk" | "agent_thought_chunk") {
-            self.wrote |= update
-                .pointer("/content/text")
-                .and_then(Value::as_str)
-                .is_some_and(|t| !t.trim().is_empty());
+            self.wrote |= text.is_some_and(|t| !t.trim().is_empty());
         }
         match word {
             "agent_message_chunk" => {
-                if let Some(t) = update.pointer("/content/text").and_then(Value::as_str) {
+                if let Some(t) = text {
                     self.current.push_str(t);
                     self.progress_if_due();
                 }
@@ -1237,7 +1302,7 @@ impl AcpHandler for DirectCollector {
             // Issue 1335: the heartbeats' figure of the open turn.
             self.rec.note_streamed(u);
         }
-        // Issue 1335: the engine's session figure goes to the heartbeats' figure only, under the number of the session the collector is in
+        // Issue 1335: the engine's session figure goes to the heartbeats' figure and the sums by model only, under the number of the session the collector is in
         // (the client dropped every update of another session id already); never to `usage`, so the turn's usage stays the answers'.
         if let Some(u) = read_session_usage(update) {
             self.rec.note_session_usage(self.session, u);

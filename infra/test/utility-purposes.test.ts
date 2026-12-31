@@ -182,7 +182,11 @@ describe("resolveUtilityPurposes, with the model off", () => {
 describe("resolveUtilityPurposes, against the committed catalog", () => {
   test("the default is every purpose, since the row holds a record for each; the run name alone is allowed", () => {
     const model = resolveUtilityModel(undefined, REGION);
-    expect(resolveUtilityPurposes(undefined, model)).toEqual({ value: "run-name,run-tags,prompt-help", purposes: ["run-name", "run-tags", "prompt-help"] });
+    expect(resolveUtilityPurposes(undefined, model)).toEqual({ value: "run-name,run-tags,prompt-help,risk-score", purposes: ["run-name", "run-tags", "prompt-help"], riskScoring: true });
+    // The lists the pages give: tags off alone, prompt help off alone, and both off, with risk scoring left on.
+    expect(resolveUtilityPurposes("run-name,prompt-help,risk-score", model).value).toBe("run-name,prompt-help,risk-score");
+    expect(resolveUtilityPurposes("run-name,run-tags,risk-score", model).value).toBe("run-name,run-tags,risk-score");
+    expect(resolveUtilityPurposes("run-name,risk-score", model).value).toBe("run-name,risk-score");
     expect(resolveUtilityPurposes("run-name", model)).toEqual({ value: "run-name", purposes: ["run-name"] });
   });
 });
@@ -285,20 +289,20 @@ describe("UTILITY_PURPOSES", () => {
       }
     }
     expect(withVariable).toEqual([RUN_SESSION]);
-    expect(functionOf(orch, RUN_SESSION).Environment.Variables.UTILITY_PURPOSES).toBe("run-name,run-tags,prompt-help");
+    expect(functionOf(orch, RUN_SESSION).Environment.Variables.UTILITY_PURPOSES).toBe("run-name,run-tags,prompt-help,risk-score");
     // it sits beside UTILITY_MODEL and does not replace it
     expect(functionOf(orch, RUN_SESSION).Environment.Variables.UTILITY_MODEL).toBe(HAIKU);
   });
 
   test("an explicit list of every purpose, in any case and order, synthesizes the same stack as the default", () => {
     const base = JSON.stringify(built().get("hamh-direct-orchestration")!.toJSON());
-    for (const opts of [{ utilityPurposes: "run-name,run-tags,prompt-help" }, { utilityPurposes: " prompt-help , run-tags , RUN-NAME " }, { utilityPurposes: "" }, { utilityPurposes: undefined }]) {
+    for (const opts of [{ utilityPurposes: "run-name,run-tags,prompt-help,risk-score" }, { utilityPurposes: " Risk-Score, prompt-help , run-tags , RUN-NAME " }, { utilityPurposes: "" }, { utilityPurposes: undefined }]) {
       expect(JSON.stringify(built(opts).get("hamh-direct-orchestration")!.toJSON()), JSON.stringify(opts)).toBe(base);
     }
     // A list that leaves prompt help out differs from the default in the variable alone.
-    const without = JSON.stringify(built({ utilityPurposes: "run-name,run-tags" }).get("hamh-direct-orchestration")!.toJSON());
+    const without = JSON.stringify(built({ utilityPurposes: "run-name,run-tags,risk-score" }).get("hamh-direct-orchestration")!.toJSON());
     expect(without).not.toBe(base);
-    expect(without.split('"UTILITY_PURPOSES":"run-name,run-tags"').join('"UTILITY_PURPOSES":"run-name,run-tags,prompt-help"')).toBe(base);
+    expect(without.split('"UTILITY_PURPOSES":"run-name,run-tags,risk-score"').join('"UTILITY_PURPOSES":"run-name,run-tags,prompt-help,risk-score"')).toBe(base);
   });
 });
 
@@ -399,9 +403,6 @@ describe("d762fix risk scoring in the purposes", () => {
     const model = modelOf(src);
     expect(() => resolveUtilityPurposes("run-name,risk-score", model, src)).toThrow(/HAMH_UTILITY_PURPOSES.*risk-score.*smoke record/);
     expect(resolveUtilityPurposes(undefined, model, src)).toEqual({ value: "run-name,run-tags", purposes: ["run-name", "run-tags"] });
-    // The committed catalog holds no risk-score record: the default is the three purposes, as before.
-    const committed = resolveUtilityModel(undefined, REGION);
-    expect(resolveUtilityPurposes(undefined, committed).value).toBe("run-name,run-tags,prompt-help");
     // A record that is not beside the catalog is refused, by file name only.
     const missing = source([row({ purposes: { "risk-score": riskPurpose } })], (f) => f !== RISK_RECORD);
     expect(() => resolveUtilityPurposes("risk-score", modelOf(source([row()])), missing)).toThrow(new RegExp(`HAMH_UTILITY_PURPOSES.*${RISK_RECORD.replaceAll(".", "\\.")}`));

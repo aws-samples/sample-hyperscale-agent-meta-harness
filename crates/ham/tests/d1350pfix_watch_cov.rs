@@ -250,7 +250,6 @@ async fn d1350pfix_cov_until_is_dispatched_with_the_threshold_of_the_file() {
     ));
     let words = ["watch", "--session", "s1", "--until", "complete", "--json"];
     let file = FileInputs {
-        preview: Vec::new(),
         no_progress_after_s: Some(60),
     };
     // The file's one minute is the threshold the parse alone does not have.

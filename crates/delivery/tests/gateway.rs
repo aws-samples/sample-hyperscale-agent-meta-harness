@@ -689,6 +689,7 @@ fn push_req(head: &str, title: &str) -> PushPrRequest {
         aim_base: None,
         workflow_files: false,
         workflow_base: None,
+        risk_base: None,
     }
 }
 

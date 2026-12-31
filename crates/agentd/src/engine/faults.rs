@@ -3,6 +3,9 @@
 //! engine (the Cline fork, 3.0.65) sends `{message}`, the second (OpenCode 1.18.32) `{service,
 //! errorName}`, the fork's patch 0011 `{message, statusCode, errorName, isRetryable, retryAfterS}`.
 
+use crate::acp::AcpError;
+use serde_json::{Value, json};
+
 /// The text an engine gives when its own idle timeout fires: the first engine (3.0.65) and the
 /// second (1.18.32, `options.timeout`) `The operation timed out.`, the second's response-header
 /// wait `Provider response headers timed out after <n>ms`, after the `Internal error: ` the ACP
@@ -23,6 +26,75 @@ pub fn header_wait_ms(message: &str) -> Option<u64> {
         .and_then(|rest| rest.strip_suffix("ms"))
         .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
         .and_then(|n| n.parse().ok())
+}
+
+/// Issue 1531: what a `session/update` says of the turn: `Some(true)` when Codex set its thread to `systemError`, as it does for every error that
+/// ends a turn (0.172.0, `EventMsg::Error`), `Some(false)` when the thread works or rests again, `None` for any other update. The adapter
+/// (codex-acp 2.13.0) then writes the error as a message and answers the prompt `end_turn`. No other engine sends this member.
+pub fn turn_failed(update: &Value) -> Option<bool> {
+    match update.pointer("/_meta/codex/threadStatus/type")?.as_str()? {
+        "systemError" => Some(true),
+        "active" | "idle" => Some(false),
+        _ => None,
+    }
+}
+
+/// Words of Codex's error texts (`codex-rs/protocol/src/error.rs` of 0.172.0; lower case) and the error name the other engines give the same
+/// failure; the first that matches is taken. A full context is read from the text itself (`direct::retry`).
+const TURN_ERROR_NAMES: [(&str, &str); 11] = [
+    ("token included in the request is expired", "ExpiredToken"),
+    (
+        "token included in the request is invalid",
+        "UnrecognizedClient",
+    ),
+    ("unexpected status 403", "AccessDenied"),
+    ("does not exist or you do not have access", "ModelNotFound"),
+    ("rate limit exceeded", "Throttling"),
+    ("capacity", "ServiceUnavailable"),
+    ("high demand", "InternalServer"),
+    ("stream disconnected", "ModelStreamError"),
+    ("request timed out", "TimeoutError"),
+    ("connection failed", "ConnectionClosed"),
+    (
+        "error while reading the server response",
+        "ConnectionClosed",
+    ),
+];
+
+/// Codex's words for a response that ended early, and the sentence by which everything that reads an error knows the cause.
+const TURN_ERROR_CAUSES: [(&str, &str); 2] = [
+    (
+        "reason: content_filter",
+        " (the response was blocked by a content filter)",
+    ),
+    (
+        "reason: max_output_tokens",
+        " (the maximum output token limit was reached)",
+    ),
+];
+
+/// Issue 1531: the error of a turn that [`turn_failed`], in the form of the other engines' failed model request: `text` is the message, and
+/// `data` holds the HTTP status and the error name the text tells. A text that tells neither is a provider error without them.
+pub fn turn_error(text: &str) -> AcpError {
+    let lower = text.to_lowercase();
+    let found = |table: &[(&str, &'static str)]| {
+        let row = table.iter().find(|(words, _)| lower.contains(words));
+        row.map(|(_, meaning)| *meaning)
+    };
+    let status = lower.split_once("status").and_then(|(_, rest)| {
+        let rest = rest.trim_start_matches([':', ' ']);
+        let digits = rest.split(|c: char| !c.is_ascii_digit()).next()?;
+        digits.parse::<u16>().ok().filter(|_| digits.len() == 3)
+    });
+    AcpError::Rpc {
+        code: -32603,
+        message: format!(
+            "{}{}",
+            text.trim(),
+            found(&TURN_ERROR_CAUSES).unwrap_or_default()
+        ),
+        data: Some(json!({ "statusCode": status, "errorName": found(&TURN_ERROR_NAMES) })),
+    }
 }
 
 /// The profile name of the first engine, whose request-timeout text names no value.

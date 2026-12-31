@@ -25,7 +25,7 @@ fn the_pinned_table_prices_the_direct_models_per_million_tokens() {
     let p = pinned();
     assert_eq!(p.version, "bedrock-us-west-2-2026-10-05");
     for (model, input, write, read, output) in [
-        (SONNET, 2.00, 2.50, 0.20, 10.00),
+        (SONNET, 2.00, 2.50, 0.10, 10.00),
         ("us.anthropic.claude-opus-5-5", 4.40, 5.50, 0.22, 22.00),
         ("us.openai.gpt-6.1-sol", 2.20, 2.75, 0.11, 11.00),
         ("us.openai.gpt-6-astra", 11.00, 13.75, 1.10, 55.00),
@@ -52,7 +52,7 @@ fn the_pinned_table_prices_the_direct_models_per_million_tokens() {
     };
     assert!(close(
         p.usd(SONNET, &u).unwrap(),
-        2.00 + 2.50 + 0.20 + 10.00
+        2.00 + 2.50 + 0.10 + 10.00
     ));
     // An invocation log may name a profile by ARN.
     assert_eq!(
@@ -162,9 +162,9 @@ fn the_runs_cost_is_its_turns_usage_by_model_and_engine() {
             cache_write_input_tokens: 41_828
         }
     );
-    // 52 x 2.00 + 41,828 x 2.50 + 200,632 x 0.20 + 4,613 x 10.00, per million tokens.
-    assert!(close(c.lines[0].usd, 0.19093), "{}", c.lines[0].usd);
-    assert!(close(total_usd(&c), 0.19093), "{}", total_usd(&c));
+    // 52 x 2.00 + 41,828 x 2.50 + 200,632 x 0.10 + 4,613 x 10.00, per million tokens.
+    assert!(close(c.lines[0].usd, 0.170867), "{}", c.lines[0].usd);
+    assert!(close(total_usd(&c), 0.170867), "{}", total_usd(&c));
     assert_eq!(c.turns_without_usage, 0);
     assert!(c.unpriced_models.is_empty());
     // No usage anywhere: no cost yet. A turn without usage or without its agent is counted apart; an unpriced model counts at

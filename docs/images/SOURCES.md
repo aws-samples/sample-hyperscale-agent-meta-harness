@@ -62,7 +62,7 @@ The facts come from these files: `infra/lib/stacks/{network,security,data,packag
 - AgentCore: one runtime in VPC mode on the private subnets, session storage mounted at /mnt/workspace, images from ECR.
 - Network: VPC 10.50.0.0/16, private, public and firewall subnets, NAT, AWS Network Firewall with a strict-order domain allowlist (Bedrock endpoints of the other Regions, Mantle endpoints, api.osv.dev), interface endpoints for Bedrock, ECR, CodeArtifact, logs and execute-api, and an S3 gateway endpoint.
 - The picture leaves out the four CloudWatch alarms on the stored Tavily key of a stage that uses Tavily, KMS keys, EventBridge and SSM, to save icons.
-- Cline and OpenCode are the engines a person can choose, and Codex runs as a preview; the box "Cline, OpenCode or Codex" stands for the engine of the run. The dashed box "Other harnesses (Pi, etc.)" and the legend entry "design only" mark the engine adapter, which is a design and not a running component.
+- Cline, OpenCode and Codex are the engines a person can choose; the box "Cline, OpenCode or Codex" stands for the engine of the run. The dashed box "Other harnesses (Pi, etc.)" and the legend entry "design only" mark the engine adapter, which is a design and not a running component.
 
 ## Files
 
@@ -76,7 +76,7 @@ node node_modules/@resvg/resvg-js-cli/bin/resvg-js-cli.mjs --no-system-font --fo
 
 | File | Bytes | sha256 |
 | --- | --- | --- |
-| `architecture.svg` (1100 x 864 viewBox, `<title>` and `<desc>` inside) | 95170 | `857889b367b1025038f764005157d70b67c0d92c6ca46e667dc41bbca79947d5` |
+| `architecture.svg` (1100 x 864 viewBox, `<title>` and `<desc>` inside) | 95157 | `de05f313317c18fea9935787574c3404840e9464408816c90b8fdb6a5bcea7a5` |
 | `architecture.png` (1600 x 1257) | 306831 | `113e27581c6e4a8a3c0cf4632b891e59fbd7383c5f1bd98838ab9c791b8e78e3` |
 
 The SVG uses only plain shapes, text, `<image>` data URIs and markers, with no external file. The PNG is the fallback for viewers that do not draw the SVG.

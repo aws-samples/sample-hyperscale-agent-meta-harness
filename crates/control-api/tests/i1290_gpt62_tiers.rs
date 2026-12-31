@@ -103,7 +103,7 @@ fn has_iso_date(s: &str) -> bool {
 fn line(model: &str, turns: &[TurnItem]) -> (CostLine, f64) {
     let c = run_cost(&[agent(model)], turns, &BTreeMap::new(), pinned()).unwrap();
     assert_eq!(c.lines.len(), 1, "{c:?}");
-    (c.lines[0].clone(), total_low_usd(&c, pinned()))
+    (c.lines[0].clone(), total_low_usd(&c))
 }
 
 #[test]

@@ -1,7 +1,7 @@
 //! Issue 1422: `POST /v1/direct/runs/check` of a start that asks for `compute: instances` answers what the start of the same body answers about
 //! the stage's Instances worker runtime, through the one rule both share. On a stage without the runtime the check is the start's own 422
 //! `compute-unavailable` (same code and message), writes nothing and asks the stage once; with the runtime the check says admissible; a failed
-//! lookup is the start's 503. `microvm`, `auto` and a request with no member never ask the stage, also while its lookup is down. The check's log
+//! lookup is the start's 503. `microvm`, `auto` and a request with no member are never refused, also while its lookup is down. The check's log
 //! line starts with `start check for <target>:`, never with the line of a refused start.
 #![allow(clippy::unwrap_used)]
 
@@ -164,8 +164,8 @@ async fn i1422_a_check_of_instances_with_the_runtime_is_admissible_after_asking_
 }
 
 #[tokio::test]
-async fn i1422_microvm_auto_and_no_member_are_admissible_and_never_ask_the_stage() {
-    // Passes at the base too: the check never asked the stage before the fix either; it guards that the shared rule keeps it so.
+async fn i1422_microvm_auto_and_no_member_are_admissible_whatever_the_stage_answers() {
+    // Issue 637: the check of a start that leaves the machine to the stage asks it once, for the sentence about the machine, and refuses nothing.
     for down in [false, true] {
         for compute in [
             Some(json!({"mode": "microvm"})),
@@ -180,8 +180,8 @@ async fn i1422_microvm_auto_and_no_member_are_admissible_and_never_ask_the_stage
             assert_eq!(v["admissible"], true, "{compute:?}, down {down}: {v}");
             assert_eq!(
                 w.count("instances_available"),
-                0,
-                "{compute:?}, down {down}: the stage was not asked"
+                usize::from(compute != Some(json!({"mode": "microvm"}))),
+                "{compute:?}, down {down}"
             );
             wrote_nothing(&w, 1);
         }

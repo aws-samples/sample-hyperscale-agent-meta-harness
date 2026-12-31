@@ -149,8 +149,6 @@ pub struct Snapshot {
     pub default_repo: Option<String>,
     /// The file's `default_engine`, which the composer and the display text read.
     pub default_engine: Option<String>,
-    /// The engines `engine.preview` of the file turns on, which the Engine box, `/engine` and the composer read.
-    pub preview_engines: Vec<String>,
     /// Issue 1350: `run.watch_no_progress_after_minutes` of the file in seconds, which a typed session watch reads.
     pub watch_no_progress_after_s: Option<u32>,
     /// Issue 1490: `run.provider_sharing` and `run.allowed_models` of the file, which the New run form reads for its default model.
@@ -314,7 +312,6 @@ impl Snapshot {
             default_model: cfg.default_model.clone(),
             default_repo: cfg.default_repo.clone(),
             default_engine: cfg.default_engine.clone(),
-            preview_engines: ham_core::config::preview_engines(cfg),
             watch_no_progress_after_s: ham_core::config::watch_no_progress_after_s(cfg),
             provider_sharing: config_cmd::sharing_agreed(cfg),
             allowed_models: ham_core::config::allowed_models(cfg),

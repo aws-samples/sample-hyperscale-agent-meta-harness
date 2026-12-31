@@ -90,24 +90,14 @@ pub struct ModelReasoning {
 /// model that needs AWS data review has two other models of its vendor, each with two profiles), so the bound changed no earlier list.
 pub const SAME_VENDOR_ROUTES_MAX: usize = 4;
 
-/// Pairs of models between which no conversation was moved when the rows of GPT-6.2 Sol and GPT-6.2 Astra were added. The switch
-/// record of those rows moved a conversation along every pair with a new model, through the pinned default engine. For the first four pairs it could
-/// not, in either direction: when the record was made GLM 5.3 answered no call (every call was throttled) and Claude Fable 5.2 answered
-/// none (the accounts of the record lacked the data retention mode it needs). A failover list never holds a route of one model of a pair
-/// for a run on the other, in every engine's list. A pair names the two rows by their ids and covers their other profiles. A pair
-/// leaves this list when its switch has been measured in both directions and passed. The fifth pair is the two rows on the Mantle Responses
-/// route (issue 1332): no conversation has been moved between GPT-6.2 Sol and GPT-6.2 Astra on that route, so a run on one of them gets no
-/// failover route. The sixth pair is GLM 5.3 and Claude Opus 5.6 (issue 1490): the switch record of the Opus 5.6 rows moved a conversation along
-/// every pair with the new model, through the pinned default engine, and for this pair it could not, in either direction: when the record was
-/// made GLM 5.3 answered no call (every call was throttled).
-const UNMEASURED_SWITCH_PAIRS: [(&str, &str); 6] = [
+/// Pairs of models between which no conversation was moved, so a failover list never holds a route of one model of a pair for a run
+/// on the other, in every engine's list. A pair names the two rows by their ids and covers their other profiles; it leaves this list when its
+/// switch has been measured in both directions and passed. GLM 5.3 answered no call when its switches with GPT-6.2 Sol, GPT-6.2 Astra and
+/// Claude Opus 5.6 (issue 1490) were recorded: every call was throttled. The two rows on the Mantle Responses route (issue 1332) were not tried,
+/// so a run on one of them gets no failover route.
+const UNMEASURED_SWITCH_PAIRS: [(&str, &str); 4] = [
     ("us.zai.glm-5.3", "us.openai.gpt-6.2-sol"),
     ("us.zai.glm-5.3", "us.openai.gpt-6.2-astra"),
-    ("global.anthropic.claude-fable-5-2", "us.openai.gpt-6.2-sol"),
-    (
-        "global.anthropic.claude-fable-5-2",
-        "us.openai.gpt-6.2-astra",
-    ),
     (
         "aws-mantle/openai.gpt-6.2-sol",
         "aws-mantle/openai.gpt-6.2-astra",
@@ -699,6 +689,16 @@ impl Models {
         })
     }
 
+    /// Issue 524: the row of the model whose id on the other route is `input`, the Converse id for a Mantle row and the Mantle id for a Converse one,
+    /// so a saved `default_model` means the same model on every engine.
+    pub fn find_other_route(&self, input: &str) -> Option<&Model> {
+        let t = input.trim();
+        self.models.iter().find(|m| {
+            names_mantle_route(&m.id) != names_mantle_route(t)
+                && harness_protocol::model_choice::same_model(&m.id, t)
+        })
+    }
+
     /// The row whose own route or one of whose alternate routes has exactly this id (a run that switched route ends on an alternate
     /// route, and the card names the model by its row).
     pub fn find_route(&self, id: &str) -> Option<&Model> {
@@ -1124,6 +1124,13 @@ pub fn builtin() -> &'static Models {
     builtin_catalog().default_list()
 }
 
+/// The list of its own in which a run on the engine `id` finds its model: that of an engine that serves only some
+/// models. `None` for the others, whose models are found in [`builtin`].
+pub fn own_list(id: &str) -> Option<&'static Models> {
+    crate::engines::models_only_of(id)?;
+    builtin_catalog().for_engine(Engine::new(id).ok()?)
+}
+
 /// Which layer a chosen model came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ModelSource {
@@ -1418,6 +1425,33 @@ pub fn choose<'a>(
     resolve_on_engine(models, engine, flag, prefs, stage)
 }
 
+/// [`choose`] for a run on `engine`, in that engine's own list when it has one ([`own_list`]) and else in `models`. Issue 524: a model that `HAMH_MODEL`
+/// or `default_model` names, another engine lists and the own list does not hold gives way to that list's default row; the second value is then the layer and the model it
+/// named. A model of `flag` never gives way.
+pub fn choose_for_run<'a>(
+    models: &'a Models,
+    engine: Engine,
+    flag: Option<&str>,
+    prefs: &ModelPrefs,
+    stage: &StageModels,
+    agrees: bool,
+) -> Result<(Resolved<'a>, Option<(ModelSource, String)>), ModelError> {
+    let own = own_list(engine.as_str());
+    let chosen = choose(own.unwrap_or(models), engine, flag, prefs, stage, agrees);
+    match (own, chosen) {
+        (Some(own), Err(ModelError::Unknown { input, from, .. }))
+            if matches!(from, ModelSource::Env | ModelSource::Config)
+                && (lookup(models, input.clone(), from).is_ok()
+                    || lookup(builtin(), input.clone(), from).is_ok()) =>
+        {
+            let model = own.default_model().ok_or(ModelError::NoDefault)?;
+            let source = ModelSource::BuiltIn;
+            Ok((Resolved { model, source }, Some((from, input))))
+        }
+        (_, chosen) => chosen.map(|r| (r, None)),
+    }
+}
+
 /// Issue 1490: the line of a run on the default model `chosen` that did not agree to AWS data review, when the agreement would have given the row
 /// the stage marks for such a run: it names both models and the setting. `None` when the stage marks no row this build lists, or when the user's
 /// approved list (`allowed`) leaves that row out. The caller asks only where the default path decided and the run left the agreement to the file.
@@ -1458,7 +1492,9 @@ fn lookup<'a>(
     let found = if is_latest(&input) {
         Some(models.default_model().ok_or(ModelError::NoDefault)?)
     } else {
-        models.find(&input)
+        models
+            .find(&input)
+            .or_else(|| models.find_other_route(&input))
     };
     match found {
         Some(model) if model.selectable() => Ok(Resolved { model, source }),
@@ -1514,13 +1550,10 @@ fn engine_column(list: &ModelList) -> Option<usize> {
 /// next run uses marked with `*` (`selected` is its id and where the choice came from), and the ways to change the choice. A list whose rows
 /// belong to more than one engine (the list a stage serves) gets an engine column first and names the engine on each line under `Notes:`.
 /// The next run is one of `engine`: the same model id can have one row for each engine, so the mark stands only on that engine's.
-/// A row of an engine that `preview` turns on is listed as a row a person can pick, with the note `preview`
-/// ([`crate::engines::PREVIEW_NOTE`]); a row of an engine on its way that the list does not turn on says it is not available yet.
 pub fn render_models_with(
     list: &ModelList,
     selected: Option<(&str, ModelSource)>,
     engine: Engine,
-    preview: &[String],
 ) -> String {
     let width = alias_column(list);
     let engines = engine_column(list);
@@ -1536,13 +1569,10 @@ pub fn render_models_with(
     let chosen = |m: &ModelRow| {
         matches!(selected, Some((id, _)) if id == m.id) && Engine::or_default(m.engine) == engine
     };
-    // Issue 1332: a row of an engine a person cannot choose (one on its way) is listed with its engine and says only that it is not available yet:
+    // Issue 1332: a row of an engine a person cannot choose is listed with its engine and says only that it is not available:
     // no `default`, no `next run`, no `*`, no pending words, so the table offers it as no row to pick.
-    let offered = |m: &ModelRow| {
-        crate::engines::is_available_with(Engine::or_default(m.engine).as_str(), preview)
-    };
-    let previewed =
-        |m: &ModelRow| crate::engines::is_preview(Engine::or_default(m.engine).as_str(), preview);
+    let offered =
+        |m: &ModelRow| crate::engines::is_available(Engine::or_default(m.engine).as_str());
     for m in &list.models {
         let mut notes: Vec<String> = Vec::new();
         if !offered(m) {
@@ -1553,12 +1583,9 @@ pub fn render_models_with(
                 m.id,
                 m.name,
                 m.context_tokens,
-                crate::engines::NOT_YET_SHORT
+                crate::engines::NOT_AVAILABLE
             ));
             continue;
-        }
-        if previewed(m) {
-            notes.push(crate::engines::PREVIEW_NOTE.into());
         }
         if m.default {
             notes.push("default".into());
@@ -1616,15 +1643,17 @@ pub fn render_models_with(
         );
     }
     out.push_str(&quota_block(list));
-    let named = |f: fn(&Model) -> bool| {
-        let m = builtin().models().iter().find(|m| f(m));
-        m.map_or("", |m| m.name.as_str())
-    };
+    let own = own_list(engine.as_str()).unwrap_or_else(builtin).models();
+    let named = |f: fn(&Model) -> bool| own.iter().find(|m| f(m)).map(|m| m.name.as_str());
     out.push_str(&format!(
-        "\nPick one run's model with --model <alias|id>, or set HAMH_MODEL; save a default with `ham config set default_model <alias|id>`\n(or in the TUI composer). Order: --model, HAMH_MODEL, config default_model, the stage's default, built-in default ({}).\nA run that names no model and agrees to AWS data review uses {} where the stage offers it.\n",
-        named(|m| m.default),
-        named(|m| m.default_with_review)
+        "\nPick one run's model with --model <alias|id>, or set HAMH_MODEL; save a default with `ham config set default_model <alias|id>`\n(or in the TUI composer). Order: --model, HAMH_MODEL, config default_model, the stage's default, built-in default ({}).\n",
+        named(|m| m.default).unwrap_or_default()
     ));
+    if let Some(name) = named(|m| m.default_with_review) {
+        out.push_str(&format!(
+            "A run that names no model and agrees to AWS data review uses {name} where the stage offers it.\n"
+        ));
+    }
     out
 }
 

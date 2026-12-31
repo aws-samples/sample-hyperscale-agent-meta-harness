@@ -1,6 +1,6 @@
 //! Internal API `/internal` bodies, called by `agentd` inside the microVM.
 
-use crate::common::Usage;
+use crate::common::{ModelUsage, Usage};
 use crate::direct_input::{InstructAction, InstructOrigin};
 use crate::envelope::{Authority, Envelope, EnvelopeError, validate};
 use crate::messages::MessageNotice;
@@ -72,6 +72,9 @@ pub struct HeartbeatRequest {
     /// worker-api of an earlier release ignores the member.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
+    /// Protocol 1.95.0: the same tokens by model and size of request ([`TurnCompleteRequest::usage_by_model`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub usage_by_model: Vec<ModelUsage>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -91,6 +94,15 @@ pub const MAX_TURN_SUMMARY_CHARS: usize = 32_000;
 /// A turn's `summary` is also at most this many bytes of JSON text. The request goes whole into `SendTaskSuccess`, and a summary over it is a
 /// preview of the agent's text ([`crate::direct::message_preview`]); the whole message is in `summary.json` and `evidence/direct.json`.
 pub const MAX_TURN_SUMMARY_BYTES: usize = crate::direct::MAX_STATE_MESSAGE_BYTES;
+
+/// The most sums of [`TurnCompleteRequest::usage_by_model`]: more than the routes of a run times the sizes of a request.
+pub const MAX_MODEL_USAGES: usize = 64;
+
+/// Whether `sums` can be stored on a Turn item: at most [`MAX_MODEL_USAGES`], each of a well-formed model id.
+pub fn usage_by_model_ok(sums: &[ModelUsage]) -> bool {
+    let named = |s: &ModelUsage| crate::model_choice::is_model_id(&s.model_id);
+    sums.len() <= MAX_MODEL_USAGES && sums.iter().all(named)
+}
 
 /// End of a turn. It carries no verdict: the harness gates and evaluates independently.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -114,6 +126,11 @@ pub struct TurnCompleteRequest {
     /// Engine-reported tokens; absent when the engine reported none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
+    /// Protocol 1.95.0: the turn's tokens by model and size of request, one sum for each pair, so a request is priced
+    /// at its own model and size. worker-api keeps it on the Turn item and takes it out of the state of the run. Left out by an earlier worker
+    /// and when the engine reported nothing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub usage_by_model: Vec<ModelUsage>,
     /// How the turn ended as `agentd` observed it: telemetry, never a verdict.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<TurnOutcome>,

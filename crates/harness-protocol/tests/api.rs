@@ -105,6 +105,7 @@ fn process_credentials_use_the_credential_process_format_and_redact_debug() {
 #[test]
 fn turn_complete_carries_no_verdict() {
     let req = TurnCompleteRequest {
+        usage_by_model: Vec::new(),
         summary: None,
         run_id: "r".into(),
         agent_id: "a".into(),

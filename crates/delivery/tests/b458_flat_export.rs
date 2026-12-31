@@ -360,6 +360,7 @@ async fn b458_push_pr_and_the_packager_deliver_the_export_with_the_base_as_its_o
             aim_base: None,
             workflow_files: false,
             workflow_base: None,
+            risk_base: None,
         })
         .await
         .unwrap();

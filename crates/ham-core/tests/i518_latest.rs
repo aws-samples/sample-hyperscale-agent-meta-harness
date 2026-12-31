@@ -638,8 +638,7 @@ fn i518_the_start_request_carries_the_concrete_id_and_never_the_word() {
     let req = r.request(DirectInputs::default()).unwrap();
     assert_eq!(req.model, OPUS);
     no_word(&req);
-    // A run on Codex (on its way: `engine.preview` turns it on and `default_engine` names it, since the plain parser refuses `--engine codex`)
-    // takes the Codex list's default row.
+    // A run on Codex takes the Codex list's default row.
     let codex = Engine::new("codex").unwrap();
     let codex_default = builtin_catalog()
         .for_engine(codex)
@@ -648,10 +647,7 @@ fn i518_the_start_request_carries_the_concrete_id_and_never_the_word() {
         .unwrap()
         .id
         .clone();
-    let cfg = parse_config(
-        "defaultEngine = \"codex\"\nconfigVersion = 1\n[engine]\npreview = [\"codex\"]\n",
-    )
-    .unwrap();
+    let cfg = parse_config("defaultEngine = \"codex\"\n").unwrap();
     let args = direct(&["p", "--s3-only", "--direct", "--model", "latest"]);
     assert_eq!(r_engine(&cfg, &env, &args), "codex");
     let r = resolve_run_settings(&cfg, &env, &args, false).unwrap();

@@ -172,6 +172,9 @@ fn push_payload(
             push["workflowBase"] = json!(b);
         }
     }
+    // Issue 762: the gateway quotes the risk report of the zip, so it makes it from the packager's base (`package_payload`).
+    let of_judged = judged.base.as_deref().filter(|_| asked.workflow_files());
+    push["riskBase"] = json!(of_judged.or(asked.base_sha()));
     // Issue 1114: the gateway aims the pull request at the branch the run started from while that branch holds the commit it had.
     if let Some(s) = facts.started_from.filter(|s| s.aimed) {
         push["aimBase"] = json!({"ref": format!("refs/heads/{}", s.branch), "sha": s.commit});

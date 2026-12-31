@@ -16,7 +16,7 @@
 //! The route reads kilobytes, never the bundle, and writes nothing.
 
 use crate::handler::{
-    Blobs, Deps, Execution, Reply, Store, error, json, not_found, owned, unavailable,
+    Blobs, Deps, Execution, ReadOrRefused, Reply, Store, error, json, not_found, owned, unavailable,
 };
 use ham_core::head::{
     ChangeList, Changes, DeliveredHead, MAX_CHANGES_RECORD_BYTES, changes_key,
@@ -25,7 +25,9 @@ use ham_core::head::{
 use ham_core::redact::redact_tokens;
 use ham_core::sanitize::display_text;
 use ham_core::snapshot::{HEADER_BYTES, bundle_head_of};
-use harness_protocol::direct::{MAX_CLINE_MESSAGE_CHARS, s3 as direct_s3};
+use harness_protocol::direct::{
+    MAX_CLINE_MESSAGE_CHARS, MAX_REPORT_BYTES, TestReportSummary, s3 as direct_s3,
+};
 use harness_protocol::goal::GoalStatus;
 use harness_protocol::store::s3;
 
@@ -95,6 +97,45 @@ pub(crate) async fn get_head<S: Store, B: Blobs, E: Execution>(
         },
     );
     (reply, notes)
+}
+
+/// `runs/<run>/evidence/test-report.json` as far as [`report`] reads it.
+#[derive(serde::Deserialize)]
+struct StoredReport {
+    summary: TestReportSummary,
+}
+
+/// `GET /v1/runs/{runId}/test-report`: the summary of the checked test report run-session stored, for the card of a run that has no
+/// zip. 404 `no-test-report` for a run without one, and for one whose report never came (issue 1527). The role may not list the key, so
+/// the store refuses the read of an absent one: a refusal is no report.
+pub(crate) async fn report<S: Store, B: Blobs, E: Execution>(
+    run_id: &str,
+    caller: &str,
+    deps: &Deps<S, B, E>,
+) -> Reply {
+    match owned(&deps.store, run_id, deps.caller(caller)).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return not_found(&format!("no run {run_id} for this caller")),
+        Err(e) => return unavailable(&e, "retry"),
+    }
+    let key = direct_s3::evidence_test_report_key(run_id);
+    let stored = match deps
+        .blobs
+        .read_or_refused(&key, MAX_REPORT_BYTES as u64)
+        .await
+    {
+        Ok(ReadOrRefused::Object(o)) => serde_json::from_slice::<StoredReport>(&o.bytes).ok(),
+        Ok(ReadOrRefused::Refused(_)) => None,
+        Err(e) => return unavailable(&e, "retry"),
+    };
+    match stored.filter(|r| !r.summary.not_ready()) {
+        Some(r) => json(200, &r.summary),
+        None => error(
+            404,
+            "no-test-report",
+            &format!("run {run_id} has no test report"),
+        ),
+    }
 }
 
 /// The engine's last message from the evidence the harness wrote, cleaned and cut. `None` when there is none, and a note says why when the

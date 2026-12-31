@@ -59,9 +59,9 @@ fn close(a: &Value, b: f64) -> bool {
     (a.as_f64().unwrap() - b).abs() < 2e-6
 }
 
-/// The USD of one seeded turn on Claude Sonnet 5.5: `input` x 2.00, 10,000 x 0.20, 2,000 x 2.50 and 1,000 x 10.00 per million.
+/// The USD of one seeded turn on Claude Sonnet 5.5: `input` x 2.00, 10,000 x 0.10, 2,000 x 2.50 and 1,000 x 10.00 per million.
 fn sonnet_usd(input: u64) -> f64 {
-    (input as f64 * 2.0 + 10_000.0 * 0.2 + 2_000.0 * 2.5 + 1_000.0 * 10.0) / 1e6
+    (input as f64 * 2.0 + 10_000.0 * 0.1 + 2_000.0 * 2.5 + 1_000.0 * 10.0) / 1e6
 }
 
 const R1: &str = "01K5ZQ4T8M3N6P7R9S0V1W2X3A";
@@ -121,7 +121,7 @@ async fn i21_the_route_sums_the_callers_runs_by_run_model_and_day() {
         "{v}"
     );
     assert!(
-        close(&sonnet["cacheReadUsd"], 2.0 * 10_000.0 * 0.2 / 1e6),
+        close(&sonnet["cacheReadUsd"], 2.0 * 10_000.0 * 0.1 / 1e6),
         "{v}"
     );
     // The other caller sees only their own run.

@@ -46,8 +46,8 @@ describe("i569 the word tag-synonyms", () => {
     // Listing the purposes without the word stops new synonyms (the route still serves the stored ones).
     expect(resolveUtilityPurposes("run-name,run-tags", modelOf(withRecord), withRecord).value).toBe("run-name,run-tags");
     expect(resolveUtilityPurposes(" Tag-Synonyms , run-name", modelOf(withRecord), withRecord).value).toBe("run-name,tag-synonyms");
-    // The committed catalog holds no record of the purpose yet: the default list is the three purposes, as before.
-    expect(resolveUtilityPurposes(undefined, resolveUtilityModel(undefined, REGION)).value).toBe("run-name,run-tags,prompt-help");
+    // The committed catalog holds no record of the purpose, so the default list leaves the word out.
+    expect(resolveUtilityPurposes(undefined, resolveUtilityModel(undefined, REGION)).value).toBe("run-name,run-tags,prompt-help,risk-score");
   });
 });
 

@@ -1512,13 +1512,13 @@ where
 
 /// What a blocked run says when EC2 had no machine for its session: the cause in plain words and the two ways out. The service's own words
 /// follow it ([`blocked_reason`]).
-pub const CAPACITY_REASON: &str = "EC2 had no free capacity for the machine this --compute instances run asked for. Start the run again later, or start it without --compute instances to run in the standard session.";
+pub const CAPACITY_REASON: &str = "EC2 had no free capacity for the machine this --compute instances run asked for. Start the run again later, or start it with --compute microvm and it runs in the standard session.";
 
 /// Whether `reason` is the answer of a start that found no EC2 capacity: AgentCore's `Insufficient EC2 capacity`, EC2's own error code, or the
 /// account's vCPU limit.
 /// AgentCore's generic "Failed to launch EC2 instance" counts only together with a word of
 /// capacity or vCPU: its other causes (a subnet, a parameter, a permission) are no shortage, and a later start would fail the same way.
-fn no_ec2_capacity(reason: &str) -> bool {
+pub(crate) fn no_ec2_capacity(reason: &str) -> bool {
     let lower = reason.to_ascii_lowercase();
     crate::slices::NO_CAPACITY_WORDS
         .iter()

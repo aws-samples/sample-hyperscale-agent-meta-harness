@@ -7,7 +7,7 @@
 # uv 0.12.18 release binaries for the tool set. Every binary is checked against its SHA-256
 # here; no image build compiles the Cline fork. Binaries are copied with their final mode and the
 # build inputs are bind-mounted, so no layer rewrites or keeps them.
-FROM public.ecr.aws/amazonlinux/amazonlinux:2023@sha256:381352c430f36d8aa6b8b670de06e7e4e5642fe0cb9dbd463bb8d1e79aefc0c7
+FROM public.ecr.aws/amazonlinux/amazonlinux:2023@sha256:9e9af0f7601231ecd771b27e649d6a6e857f3b527d269950c648cc5eaf4cfa1f
 
 ARG AGENTD_SHA256
 ARG CLINE_SHA256
@@ -72,7 +72,7 @@ RUN --mount=type=bind,source=build,target=/build \
 
 # Codex is two pinned artifacts that move as a pair: the Codex 0.172.0 musl binary (about 300 MiB unpacked) and the bundle of its ACP adapter
 # codex-acp 2.13.0, which the image's pinned Node runs with CODEX_PATH pointing at the binary. Both come from the bind mount, so no layer keeps a second
-# copy. engine/profiles/codex.toml selects Codex, which no run can choose before smoked Codex rows and the client's engine table move. Both are Apache-2.0: the adapter's own LICENSE (the same checked tarball) is the licence text of both.
+# copy. engine/profiles/codex.toml selects Codex. Both are Apache-2.0: the adapter's own LICENSE (the same checked tarball) is the licence text of both.
 RUN --mount=type=bind,source=build,target=/build \
     install -m 0755 /build/codex /opt/harness/bin/codex \
     && install -D -m 0444 /build/codex-acp/index.js /opt/harness/engine/codex-acp/index.js \

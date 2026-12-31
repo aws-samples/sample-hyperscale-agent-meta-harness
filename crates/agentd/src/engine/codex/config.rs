@@ -182,6 +182,8 @@ pub fn document(ctx: &EmitContext, worktree: &Path) -> io::Result<String> {
         top.push(("model_context_window", window.to_string()));
     }
     let no = || "false".to_string();
+    // No `request_max_retries` or `stream_max_retries` for the provider: 0.172.0 refuses a config.toml that names them for `amazon-bedrock`
+    // (`validate_bedrock_override`), and no key makes it repeat an HTTP 429 (issue 1531: agentd retries the turn).
     let tables: Vec<Table<'_>> = vec![
         (
             vec!["model_providers", PROVIDER, "aws"],
