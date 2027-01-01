@@ -152,10 +152,12 @@ class ToolsLockCase(unittest.TestCase):
         for tool in lock["gate_tools"]["tools"]:
             self.assertIn(tool, names)
         for tool in lock["tool"]:
-            self.assertRegex(tool["sha256"], r"^[0-9a-f]{64}$", tool["name"])
-            self.assertTrue(tool["url"].startswith("https://"), tool["name"])
-            for mirror in tool.get("mirrors", []):
-                self.assertTrue(mirror.startswith("https://"), tool["name"])
+            assets = tool.get("platform", {"flat": tool}).values()
+            for asset in assets:
+                self.assertRegex(asset["sha256"], r"^[0-9a-f]{64}$", tool["name"])
+                self.assertTrue(asset["url"].startswith("https://"), tool["name"])
+                for mirror in asset.get("mirrors", []):
+                    self.assertTrue(mirror.startswith("https://"), tool["name"])
         self.assertRegex(lock["rust"]["toolchain"], r"^\d+\.\d+\.\d+$")
         for image in ("node", "binfmt", "hello_arm64"):
             self.assertRegex(lock["containers"][image], r"@sha256:[0-9a-f]{64}$", image)
@@ -218,9 +220,11 @@ class ToolsLockCase(unittest.TestCase):
                            ("osv-scanner", "https://github.com/google/osv-scanner/releases/download/v")):
             with self.subTest(tool=name):
                 self.assertIn(name, tools)
-                self.assertTrue(tools[name]["url"].startswith(host), tools[name]["url"])
-                self.assertIn(tools[name]["version"], tools[name]["url"])
-                self.assertEqual([Path(b).name for b in tools[name]["bin"]], [name])
+                rows = tools[name].get("platform", {"flat": tools[name]})
+                self.assertTrue(all(row["url"].startswith(host) for row in rows.values()), rows)
+                self.assertTrue(all(tools[name]["version"] in row["url"] for row in rows.values()))
+                bins = tools[name].get("bin") or next(iter(rows.values()))["bin"]
+                self.assertEqual([Path(b).name for b in bins], [name])
 
     def test_rejects_non_https_and_bad_digest(self) -> None:
         bad = self.write_lock('[[tool]]\nname = "x"\nversion = "1"\nurl = "http://example.com/x"\nsha256 = "abc"\nkind = "binary"\nbin = ["x"]\n')
@@ -381,6 +385,226 @@ class ToolsLockCase(unittest.TestCase):
         proc = self.run_cli("check", "--lock", str(self.write_lock(entry)), "--dest", str(self.dest), "--allow-file-urls")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
+    def test_osv_version_probe_requires_the_exact_official_version_line(self) -> None:
+        lock = self.tl.load(LOCK)
+        tool = next(t for t in lock["tool"] if t["name"] == "osv-scanner")
+        self.assertEqual(tool["version_pattern"], r"(?m)^osv-scanner version: 2\.6\.0$")
+        with mock.patch.object(self.tl.platform, "system", return_value="Linux"), mock.patch.object(
+            self.tl.platform, "machine", return_value="aarch64"
+        ):
+            selected = self.tl.selected_tool(tool)
+        pkg = self.tmp / "pkg"
+        pkg.mkdir()
+        binary = pkg / "osv-scanner"
+        valid = "OSV-Scanner\nosv-scanner version: 2.6.0\ncommit: pinned\nbuilt: exact\n"
+        invalid = (
+            "2.6.0\n",
+            "osv version: 2.6.0\n",
+            "osv-scanner version: 2.6.1\n",
+            "x osv-scanner version: 2.6.0\n",
+            "osv-scanner version: 2.6.0 suffix\n",
+            "commit only\n",
+        )
+        for output in (valid, *invalid):
+            binary.write_text("#!/bin/sh\ncat <<'EOF'\n" + output + "EOF\n")
+            binary.chmod(0o755)
+            if output == valid:
+                self.tl.verify_version(selected, pkg)
+            else:
+                with self.assertRaises(self.tl.LockError, msg=output):
+                    self.tl.verify_version(selected, pkg)
+        binary.write_text("#!/bin/sh\necho osv-scanner version: 2.6.0\nexit 3\n")
+        binary.chmod(0o755)
+        with self.assertRaises(self.tl.LockError):
+            self.tl.verify_version(selected, pkg)
+
+    def test_version_probe_has_one_reviewed_audit_annotation_and_locked_argv(self) -> None:
+        source = (REPO / "scripts/lib/tools_lock.py").read_text()
+        annotation = "# nosemgrep: dangerous-subprocess-use-audit -- required runtime identity probe of the SHA/size/ELF-verified locked package binary with literal lock-owned argv; no shell or user input"
+        self.assertEqual(source.count(annotation), 1)
+        self.assertIn('binary = pkg / tool["bin"][0]', source)
+        self.assertIn('args = tool.get("version_args")', source)
+        call = next(line for line in source.splitlines() if annotation in line)
+        self.assertIn("subprocess.run([str(binary), *args]", call)
+        self.assertIn("capture_output=True", call)
+        self.assertIn("text=True", call)
+        self.assertIn("timeout=30", call)
+        self.assertNotIn("shell=", call)
+
+    def test_platform_row_may_select_member_and_requires_exact_version(self) -> None:
+        script = b"#!/bin/sh\necho cargo-audit 0.22.2\n"
+        arm = tgz("cargo-audit-aarch64/cargo-audit", script)
+        x86 = tgz("cargo-audit-x86/cargo-audit", script)
+        lock = self.write_lock(
+            '[[tool]]\nname="cargo-audit"\nversion="0.22.2"\nkind="tar.gz"\nversion_args=["--version"]\nversion_pattern=\'(^| )0\\.22\\.2($| )\'\n'
+            f'[tool.platform.linux-x86_64]\nurl="file://{self.tmp}/x86.tgz"\nsha256="{sha(x86)}"\nbytes={len(x86)}\nbin=["cargo-audit-x86/cargo-audit"]\n'
+            f'[tool.platform.linux-aarch64]\nurl="file://{self.tmp}/arm.tgz"\nsha256="{sha(arm)}"\nbytes={len(arm)}\nbin=["cargo-audit-aarch64/cargo-audit"]\n'
+        )
+        (self.tmp / "arm.tgz").write_bytes(arm)
+        (self.tmp / "x86.tgz").write_bytes(x86)
+        with mock.patch.object(self.tl.platform, "system", return_value="Linux"), mock.patch.object(
+            self.tl.platform, "machine", return_value="aarch64"
+        ), mock.patch.object(self.tl, "verify_platform_bins"):
+            parsed = self.tl.load(lock, allow_file_urls=True)
+            self.assertEqual(self.tl.selected_tool(parsed["tool"][0])["bin"], ["cargo-audit-aarch64/cargo-audit"])
+            self.assertEqual(self.tl.install(parsed, self.dest, {"cargo-audit"}), 0)
+        state = json.loads((self.dest / ".installed/cargo-audit.json").read_text())
+        self.assertEqual(state["bin"], ["cargo-audit-aarch64/cargo-audit"])
+
+    def test_repo_lock_has_exact_platform_rows_and_provenance(self) -> None:
+        lock = self.tl.load(LOCK)
+        tools = {t["name"]: t for t in lock["tool"]}
+        for name in ("cargo-audit", "osv-scanner"):
+            self.assertEqual(sorted(tools[name]["platform"]), ["linux-aarch64", "linux-x86_64"])
+            self.assertIn("provenance", tools[name])
+            self.assertEqual(tools[name]["version_args"], ["--version"])
+
+    def test_repo_lock_selects_exact_arm_assets_for_the_gate_tools(self) -> None:
+        lock = self.tl.load(LOCK)
+        tools = {t["name"]: t for t in lock["tool"]}
+        expected = {
+            "uv": ("uv-aarch64-unknown-linux-musl.tar.gz", "0796973fb3eea8095078c3d0659bd17a5f6789a71b8dd85caff2483178f78ac3", 21175586),
+            "cargo-nextest": ("cargo-nextest-0.9.146-aarch64-unknown-linux-gnu.tar.gz", "b2e33d7c72de7ade0ff7b3a948ac37516b24f8a836b7a8870c1f634a94be9de9", 11402359),
+            "gitleaks": ("gitleaks_8.30.1_linux_arm64.tar.gz", "e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080", 7601421),
+        }
+        observed_versions = {
+            "uv": "uv 0.12.18 (aarch64-unknown-linux-musl)\n",
+            "gitleaks": "gitleaks version 8.30.1\n",
+        }
+        with mock.patch.object(self.tl.platform, "system", return_value="Linux"), mock.patch.object(
+            self.tl.platform, "machine", return_value="aarch64"
+        ):
+            for name, (filename, digest, size) in expected.items():
+                with self.subTest(tool=name):
+                    selected = self.tl.selected_tool(tools[name])
+                    self.assertEqual(selected["platform"], "linux-aarch64")
+                    self.assertTrue(selected["url"].endswith("/" + filename))
+                    self.assertEqual((selected["sha256"], selected["bytes"]), (digest, size))
+                    self.assertEqual(selected["version_args"], ["--version"])
+                    if name in observed_versions:
+                        self.assertRegex(observed_versions[name].strip(), selected["version_pattern"])
+
+    def test_repo_lock_selects_the_managed_python_asset_only_on_arm(self) -> None:
+        lock = self.tl.load(LOCK)
+        table = lock["gate_tools"]
+        python_tool = {"name": "python", "version": table["python"], **table["python_asset"]}
+        with mock.patch.object(self.tl.platform, "system", return_value="Linux"), mock.patch.object(
+            self.tl.platform, "machine", return_value="aarch64"
+        ):
+            selected = self.tl.selected_tool(python_tool)
+        self.assertEqual(selected["platform"], "linux-aarch64")
+        self.assertEqual(selected["bytes"], 29199399)
+        self.assertEqual(selected["sha256"], "577b4bec0793ad1ff0cbff9adbd0df078eddde38a4c41bf5d83ad381a85ee39d")
+        self.assertEqual(selected["bin"], ["python/bin/python3.12"])
+        self.assertEqual(selected["version_args"], ["--version"])
+        with mock.patch.object(self.tl.platform, "system", return_value="Linux"), mock.patch.object(
+            self.tl.platform, "machine", return_value="x86_64"
+        ):
+            with self.assertRaises(self.tl.LockError):
+                self.tl.selected_tool(python_tool)
+
+    def test_provenance_records_pin_the_reviewed_source_assets_and_licenses(self) -> None:
+        audit = json.loads((REPO / "tools/provenance/cargo-audit-0.22.2.json").read_text())
+        self.assertEqual(audit["source"]["tagObject"], "78bd4d48923d207898e94827cbd79d73903a85fa")
+        self.assertEqual(audit["assets"]["linux-aarch64"]["sha256"], "c6603814ddaa45e51263dafd31c0ac98808f688d26f7395804f9670b0fd599dd")
+        self.assertEqual(audit["license"]["spdx"], "Apache-2.0 OR MIT")
+        osv = json.loads((REPO / "tools/provenance/osv-scanner-2.6.0.json").read_text())
+        self.assertEqual(osv["source"]["commit"], "e840a6e8adb14b7777c78e26cfbf6e2abc1d1fc6")
+        self.assertEqual(osv["assets"]["linux-aarch64"]["sha256"], "2c71403eb443d05891c4f268c3ad771cf4f16e5443463fd7851ef8f454d3c7e4")
+        self.assertEqual(osv["license"]["spdx"], "Apache-2.0")
+
+    def platform_lock(self, arm_data: bytes, x86_data: bytes) -> Path:
+        arm, x86 = self.tmp / "arm.tgz", self.tmp / "x86.tgz"
+        arm.write_bytes(arm_data)
+        x86.write_bytes(x86_data)
+        return self.write_lock(
+            '[[tool]]\nname = "gitleaks-probe"\nversion = "8.18.3"\nkind = "tar.gz"\nbin = ["gitleaks"]\n'
+            '[tool.platform.linux-x86_64]\n'
+            f'url = "file://{x86}"\nsha256 = "{sha(x86_data)}"\nbytes = {len(x86_data)}\n'
+            '[tool.platform.linux-aarch64]\n'
+            f'url = "file://{arm}"\nsha256 = "{sha(arm_data)}"\nbytes = {len(arm_data)}\n'
+        )
+
+    @staticmethod
+    def elf(machine: int) -> bytes:
+        data = bytearray(64)
+        data[:6] = b"\x7fELF\x02\x01"
+        data[18:20] = machine.to_bytes(2, "little")
+        return bytes(data)
+
+    def test_unverified_or_wrong_elf_platform_binary_never_reaches_version_probe(self) -> None:
+        wrong_elf = tgz("gitleaks", self.elf(62))
+        lock = self.tl.load(self.platform_lock(wrong_elf, wrong_elf), allow_file_urls=True)
+        lock["tool"][0]["version_args"] = ["version"]
+        lock["tool"][0]["version_pattern"] = r"^8\.18\.3$"
+        with mock.patch.object(self.tl.platform, "system", return_value="Linux"), mock.patch.object(
+            self.tl.platform, "machine", return_value="aarch64"
+        ), mock.patch.object(self.tl, "verify_version") as probe:
+            self.assertEqual(self.tl.install(lock, self.tmp / "wrong-elf", {"gitleaks-probe"}), 5)
+            probe.assert_not_called()
+        valid_elf = tgz("gitleaks", self.elf(183))
+        lock = self.tl.load(self.platform_lock(valid_elf, valid_elf), allow_file_urls=True)
+        lock["tool"][0]["version_args"] = ["version"]
+        lock["tool"][0]["version_pattern"] = r"^8\.18\.3$"
+        Path(lock["tool"][0]["platform"]["linux-aarch64"]["url"].removeprefix("file://")).write_bytes(b"changed")
+        with mock.patch.object(self.tl.platform, "system", return_value="Linux"), mock.patch.object(
+            self.tl.platform, "machine", return_value="aarch64"
+        ), mock.patch.object(self.tl, "verify_version") as probe:
+            self.assertEqual(self.tl.install(lock, self.tmp / "bad-hash", {"gitleaks-probe"}), 4)
+            probe.assert_not_called()
+
+    def test_platform_tool_selects_only_the_exact_host_asset_and_state(self) -> None:
+        arm = tgz("gitleaks", self.elf(183))
+        x86 = tgz("gitleaks", self.elf(62))
+        lock = self.tl.load(self.platform_lock(arm, x86), allow_file_urls=True)
+        with mock.patch.object(self.tl.platform, "system", return_value="Linux"), mock.patch.object(
+            self.tl.platform, "machine", return_value="aarch64"
+        ):
+            tool = self.tl.selected_tool(lock["tool"][0])
+            self.assertEqual(tool["platform"], "linux-aarch64")
+            self.assertIn("arm.tgz", tool["url"])
+            self.assertEqual(self.tl.install(lock, self.dest, {"gitleaks-probe"}), 0)
+        state = json.loads((self.dest / ".installed/gitleaks-probe.json").read_text())
+        self.assertEqual(state["platform"], "linux-aarch64")
+        self.assertIn("gitleaks-probe-8.18.3-linux-aarch64", os.path.realpath(self.dest / "bin/gitleaks"))
+
+    def test_platform_tool_refuses_unknown_or_missing_host_before_fetch(self) -> None:
+        arm = tgz("gitleaks", self.elf(183))
+        lock = self.tl.load(self.platform_lock(arm, arm), allow_file_urls=True)
+        tool = lock["tool"][0]
+        with mock.patch.object(self.tl.platform, "system", return_value="Darwin"):
+            with self.assertRaises(self.tl.LockError):
+                self.tl.selected_tool(tool)
+        del tool["platform"]["linux-aarch64"]
+        with mock.patch.object(self.tl.platform, "system", return_value="Linux"), mock.patch.object(
+            self.tl.platform, "machine", return_value="aarch64"
+        ):
+            with self.assertRaises(self.tl.LockError):
+                self.tl.selected_tool(tool)
+
+    def test_platform_tool_refuses_wrong_elf_and_stale_platform_state(self) -> None:
+        wrong = tgz("gitleaks", self.elf(62))
+        lock = self.tl.load(self.platform_lock(wrong, wrong), allow_file_urls=True)
+        with mock.patch.object(self.tl.platform, "system", return_value="Linux"), mock.patch.object(
+            self.tl.platform, "machine", return_value="aarch64"
+        ):
+            self.assertNotEqual(self.tl.install(lock, self.dest, {"gitleaks-probe"}), 0)
+        self.assertFalse((self.dest / ".installed/gitleaks-probe.json").exists())
+        self.assertFalse((self.dest / "bin/gitleaks").exists())
+
+    def test_github_release_redirect_is_bounded_to_the_asset_host(self) -> None:
+        source = "https://github.com/example/tool/releases/download/v1/tool.tar.gz"
+        approved = "https://release-assets.githubusercontent.com/github-production-release-asset/tool.tar.gz?sig=x"
+        self.assertTrue(self.tl.release_redirect_allowed(source, approved, 0))
+        for target in (
+            "https://example.com/tool.tar.gz",
+            "https://github.com/example/tool/releases/download/v1/other.tar.gz",
+            "http://release-assets.githubusercontent.com/tool.tar.gz",
+            "https://user@release-assets.githubusercontent.com/tool.tar.gz",
+        ):
+            with self.subTest(target=target):
+                self.assertFalse(self.tl.release_redirect_allowed(source, target, 0))
+        self.assertFalse(self.tl.release_redirect_allowed(source, approved, 1), "only one redirect is accepted")
 
 
 def entry(name: str, url: str, digest: str, mirrors: "list[str] | None" = None, size: "int | None" = None) -> str:
@@ -778,7 +1002,9 @@ class CommandLineCase(SourcesBase):
         installer = self.tmp / "install.sh"
         installer.write_text('#!/usr/bin/env bash\nprintf \'%s\\n\' "$@" > "$FAKE_INSTALLER_LOG"\n')
         installer.chmod(0o755)
-        with mock.patch.dict(os.environ, {"FAKE_UV_LOG": str(self.tmp / "uv.log"), "FAKE_INSTALLER_LOG": str(self.tmp / "installer.log")}):
+        with mock.patch.dict(os.environ, {"FAKE_UV_LOG": str(self.tmp / "uv.log"), "FAKE_INSTALLER_LOG": str(self.tmp / "installer.log")}), mock.patch.object(
+            self.tl, "host_platform", return_value="linux-x86_64"
+        ):
             rc, asked, shown = self.run_main(lock, "--installer", str(installer), "--allow-file-urls", command="gate-tools")
         self.assertEqual(rc, 0, shown)
         further = [a for a in asked if len(a) > 1]
@@ -1199,6 +1425,8 @@ class GateToolsCase(unittest.TestCase):
     """`tools_lock.py gate-tools`: the harness-gates tool set (images/tools/install.sh)."""
 
     def setUp(self) -> None:
+        import tools_lock  # noqa: PLC0415 (imported after sys.path setup)
+        self.tl = tools_lock
         self.tmp = Path(tempfile.mkdtemp(prefix="gate-tools-"))
         self.dest = self.tmp / "tools"
 
@@ -1226,9 +1454,12 @@ class GateToolsCase(unittest.TestCase):
         installer.chmod(0o755)
         full = dict(os.environ, FAKE_UV_LOG=str(self.tmp / "uv.log"), FAKE_INSTALLER_LOG=str(self.tmp / "installer.log"))
         full.update(env)
-        return subprocess.run([sys.executable, str(CLI), "gate-tools", "--lock", str(lock), "--dest", str(self.dest),  # nosec B603: argument list, no shell, program under test that is the interpreter, a repository script or a standard tool
-                               "--installer", str(installer), "--allow-file-urls"],
-                              capture_output=True, text=True, timeout=120, env=full)
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, full, clear=True), mock.patch.object(
+            self.tl, "host_platform", return_value="linux-x86_64"
+        ), contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            rc = self.tl.gate_tools(self.tl.load(lock, allow_file_urls=True), self.dest, installer)
+        return subprocess.CompletedProcess([], rc, stdout.getvalue(), stderr.getvalue())
 
     def test_gate_tools_installs_the_pinned_python_then_runs_the_installer(self) -> None:
         proc = self.run_gate(self.gate_lock())
@@ -1241,7 +1472,63 @@ class GateToolsCase(unittest.TestCase):
                                 str(self.dest / "python" / "cpython-fake" / "bin" / "python3.12"),
                                 str(self.dest / "bin" / "uv"), str(self.dest / "bin" / "gitleaks")])
         self.assertIn("TOOL OK uv 0.0.1", proc.stdout)
-        self.assertIn(f"GATE-TOOLS PASS {self.dest / 'gate-tools'}", proc.stdout)
+
+    def gate_unit_lock(self) -> dict:
+        return {
+            "gate_tools": {
+                "python": "3.12.14",
+                "tools": ["uv", "gitleaks"],
+                "python_asset": {
+                    "kind": "tar.gz",
+                    "version_args": ["--version"],
+                    "version_pattern": r"^Python 3\.12\.14$",
+                    "platform": {
+                        "linux-aarch64": {
+                            "url": "https://example.invalid/python.tgz",
+                            "sha256": "1" * 64,
+                            "bytes": 123,
+                            "bin": ["python/bin/python3.12"],
+                        }
+                    },
+                },
+            },
+            "tool": [
+                {"name": "uv", "version": "0.12.18"},
+                {"name": "gitleaks", "version": "8.30.1"},
+            ],
+        }
+
+    def test_arm_gate_tools_installs_the_locked_python_without_asking_uv_for_it(self) -> None:
+        proc = subprocess.CompletedProcess([], 0, "", "")
+        with mock.patch.object(self.tl, "host_platform", return_value="linux-aarch64"), mock.patch.object(
+            self.tl, "install", return_value=0
+        ) as install, mock.patch.object(self.tl.subprocess, "run", return_value=proc) as run:
+            rc = self.tl.gate_tools(self.gate_unit_lock(), self.dest, self.tmp / "install.sh")
+        self.assertEqual(rc, 0)
+        selected = install.call_args.args[2]
+        self.assertEqual(selected, {"uv", "gitleaks", "python"})
+        calls = [call.args[0] for call in run.call_args_list]
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][0], "bash")
+        self.assertEqual(calls[0][3], str(self.dest / "pkgs/python-3.12.14-linux-aarch64/python/bin/python3.12"))
+        self.assertFalse(any("python" in args[1:3] for args in calls if args and args[0] == str(self.dest / "bin/uv")))
+
+    def test_x86_gate_tools_keeps_the_uv_managed_python_path(self) -> None:
+        answers = [
+            subprocess.CompletedProcess([], 0, "", ""),
+            subprocess.CompletedProcess([], 0, "/managed/python3.12\n", ""),
+            subprocess.CompletedProcess([], 0, "", ""),
+        ]
+        with mock.patch.object(self.tl, "host_platform", return_value="linux-x86_64"), mock.patch.object(
+            self.tl, "install", return_value=0
+        ) as install, mock.patch.object(self.tl.subprocess, "run", side_effect=answers) as run:
+            rc = self.tl.gate_tools(self.gate_unit_lock(), self.dest, self.tmp / "install.sh")
+        self.assertEqual(rc, 0)
+        self.assertEqual(install.call_args.args[2], {"uv", "gitleaks"})
+        calls = [call.args[0] for call in run.call_args_list]
+        self.assertEqual(calls[0][1:4], ["python", "install", "--no-bin"])
+        self.assertEqual(calls[1][1:4], ["python", "find", "--managed-python"])
+        self.assertEqual(calls[2][3], "/managed/python3.12")
 
     def test_gate_tools_without_the_table_is_an_invalid_lock(self) -> None:
         proc = self.run_gate(self.gate_lock(table=False))

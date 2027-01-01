@@ -1,8 +1,7 @@
 # Toolchain pins of a Linux build host. They install under HAMH_TOOLS (the tools folder of the build host); nothing under /usr or /opt.
-# Host: x86_64 Linux with glibc 2.26 or later, so static musl builds are preferred.
-# Every sha256 below was computed from the download on 2026-09-25 (cargo-audit and osv-scanner on
-# 2026-09-26) and matched the upstream checksum file or the GitHub release asset digest, except
-# awscli (GPG .sig published, no checksum file).
+# Host: Linux x86_64 or aarch64; static musl builds are preferred where the release provides them.
+# Every sha256 below was computed from the named download and matched an upstream checksum file or the
+# GitHub release-asset digest, except awscli (GPG .sig published, no checksum file).
 schema = "1"
 
 [rust]
@@ -43,6 +42,19 @@ al2023_arm64 = "public.ecr.aws/amazonlinux/amazonlinux@sha256:0ed99536881b9e02ea
 # whose kernel answers errno 38, the helper's test with real processes skips with that reason.
 python = "3.12.14"
 tools = ["uv", "gitleaks"]
+
+[gate_tools.python_asset]
+# uv 0.12.18's immutable download metadata selects this official python-build-standalone release for Linux aarch64.
+# Linux x86_64 keeps the uv-managed Python path; the asset has no x86 row and selection never falls back.
+kind = "tar.gz"
+version_args = ["--version"]
+version_pattern = '^Python 3\.12\.14$'
+
+[gate_tools.python_asset.platform.linux-aarch64]
+url = "https://github.com/astral-sh/python-build-standalone/releases/download/20260901/cpython-3.12.14%2B20260901-aarch64-unknown-linux-gnu-install_only_stripped.tar.gz"
+sha256 = "577b4bec0793ad1ff0cbff9adbd0df078eddde38a4c41bf5d83ad381a85ee39d"
+bytes = 29199399
+bin = ["python/bin/python3.12"]
 
 [[tool]]
 name = "rustup-init"
@@ -99,10 +111,18 @@ bin = ["zig-x86_64-linux-0.16.0/zig"]
 [[tool]]
 name = "cargo-nextest"
 version = "0.9.146"
-url = "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.146/cargo-nextest-0.9.146-x86_64-unknown-linux-musl.tar.gz"
-sha256 = "b64617e8640624e8f9ba99819e37d7971154e97836d7ae4774fed4715501a6aa"
 kind = "tar.gz"
 bin = ["cargo-nextest"]
+version_args = ["--version"]
+version_pattern = '(?m)^cargo-nextest 0\.9\.146($| )'
+[tool.platform.linux-x86_64]
+url = "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.146/cargo-nextest-0.9.146-x86_64-unknown-linux-musl.tar.gz"
+sha256 = "b64617e8640624e8f9ba99819e37d7971154e97836d7ae4774fed4715501a6aa"
+bytes = 9732566
+[tool.platform.linux-aarch64]
+url = "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.146/cargo-nextest-0.9.146-aarch64-unknown-linux-gnu.tar.gz"
+sha256 = "b2e33d7c72de7ade0ff7b3a948ac37516b24f8a836b7a8870c1f634a94be9de9"
+bytes = 11402359
 
 [[tool]]
 name = "cargo-llvm-cov"
@@ -140,10 +160,18 @@ bin = ["gh_2.101.0_linux_amd64/bin/gh"]
 [[tool]]
 name = "gitleaks"
 version = "8.30.1"
-url = "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz"
-sha256 = "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
 kind = "tar.gz"
 bin = ["gitleaks"]
+version_args = ["--version"]
+version_pattern = '(?m)^gitleaks version 8\.30\.1$'
+[tool.platform.linux-x86_64]
+url = "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz"
+sha256 = "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+bytes = 8230402
+[tool.platform.linux-aarch64]
+url = "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_arm64.tar.gz"
+sha256 = "e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080"
+bytes = 7601421
 
 [[tool]]
 name = "jq"
@@ -175,13 +203,22 @@ kind = "tar.xz"
 bin = ["shellcheck-v0.11.0/shellcheck"]
 
 [[tool]]
-# The same uv version (aarch64-unknown-linux-musl) is pinned in images/codebuild/worker-python.yml.
+# The aarch64 musl build is also pinned in images/codebuild/worker-python.yml.
 name = "uv"
 version = "0.12.18"
+kind = "tar.gz"
+version_args = ["--version"]
+version_pattern = '(?m)^uv 0\.12\.18 \((aarch64|x86_64)-unknown-linux-musl\)$'
+[tool.platform.linux-x86_64]
 url = "https://github.com/astral-sh/uv/releases/download/0.12.18/uv-x86_64-unknown-linux-musl.tar.gz"
 sha256 = "e38d97460b98ebfd31b197de0fe9fa578add4bc8ba0179b203dd3f87b99f98e6"
-kind = "tar.gz"
+bytes = 22714365
 bin = ["uv-x86_64-unknown-linux-musl/uv"]
+[tool.platform.linux-aarch64]
+url = "https://github.com/astral-sh/uv/releases/download/0.12.18/uv-aarch64-unknown-linux-musl.tar.gz"
+sha256 = "0796973fb3eea8095078c3d0659bd17a5f6789a71b8dd85caff2483178f78ac3"
+bytes = 21175586
+bin = ["uv-aarch64-unknown-linux-musl/uv"]
 
 [[tool]]
 # Linked into DOCKER_CONFIG/cli-plugins by the bootstrap.
@@ -193,21 +230,42 @@ kind = "binary"
 bin = ["docker-buildx"]
 
 [[tool]]
-# The advisory check runs `cargo audit --json`. sha256 computed 2026-09-26; it
-# matched the GitHub release asset digest (the release publishes no checksum file).
+# Exact official release assets; platform selection is mandatory and x86 pin remains unchanged.
 name = "cargo-audit"
 version = "0.22.2"
+kind = "tar.gz"
+provenance = "tools/provenance/cargo-audit-0.22.2.json"
+version_args = ["--version"]
+version_pattern = '(^| )0\.22\.2($| )'
+
+[tool.platform.linux-x86_64]
 url = "https://github.com/rustsec/rustsec/releases/download/cargo-audit%2Fv0.22.2/cargo-audit-x86_64-unknown-linux-musl-v0.22.2.tgz"
 sha256 = "7fb9497f8594b389e5fce5ef9b92db08432996895b2e0c5a0167a69ed445c428"
-kind = "tar.gz"
+bytes = 6648968
 bin = ["cargo-audit-x86_64-unknown-linux-musl-v0.22.2/cargo-audit"]
 
+[tool.platform.linux-aarch64]
+url = "https://github.com/rustsec/rustsec/releases/download/cargo-audit%2Fv0.22.2/cargo-audit-aarch64-unknown-linux-gnu-v0.22.2.tgz"
+sha256 = "c6603814ddaa45e51263dafd31c0ac98808f688d26f7395804f9670b0fd599dd"
+bytes = 6027187
+bin = ["cargo-audit-aarch64-unknown-linux-gnu-v0.22.2/cargo-audit"]
+
 [[tool]]
-# The advisory check runs `osv-scanner --format json -r <directory>`. sha256 computed 2026-09-26; it matched
-# osv-scanner_SHA256SUMS and the GitHub release asset digest.
+# Exact official release binaries; platform selection is mandatory and x86 pin remains unchanged.
 name = "osv-scanner"
 version = "2.6.0"
-url = "https://github.com/google/osv-scanner/releases/download/v2.6.0/osv-scanner_linux_amd64"
-sha256 = "ca69b3d3cd08f889a49dc0a383122f71cc528b83803671df5fd874d97485b108"
 kind = "binary"
 bin = ["osv-scanner"]
+provenance = "tools/provenance/osv-scanner-2.6.0.json"
+version_args = ["--version"]
+version_pattern = '(?m)^osv-scanner version: 2\.6\.0$'
+
+[tool.platform.linux-x86_64]
+url = "https://github.com/google/osv-scanner/releases/download/v2.6.0/osv-scanner_linux_amd64"
+sha256 = "ca69b3d3cd08f889a49dc0a383122f71cc528b83803671df5fd874d97485b108"
+bytes = 57524384
+
+[tool.platform.linux-aarch64]
+url = "https://github.com/google/osv-scanner/releases/download/v2.6.0/osv-scanner_linux_arm64"
+sha256 = "2c71403eb443d05891c4f268c3ad771cf4f16e5443463fd7851ef8f454d3c7e4"
+bytes = 53608608

@@ -576,7 +576,7 @@ class HappyPathCase(Base):
         self.assertTrue(wheel.endswith("hamh_semgrep_rules-1.0.0-py3-none-any.whl"))
         client = rig.calls("client")[0]["argv"]
         self.assertEqual(client[1:], [BUCKET, BUILD_ID])
-        self.assertTrue(client[0].startswith(str(rig.work)))
+        self.assertTrue(Path(client[0]).resolve().is_relative_to(rig.work.resolve()))
 
     def test_another_stage_name_reaches_the_deploy_and_the_store(self) -> None:
         # Issue 1168: the stage name is a setting; a build of SETUP_STAGE=qa2 deploys stage qa2 and fills the store of qa2.
@@ -613,7 +613,7 @@ class HappyPathCase(Base):
         self.assertIsNone(deploy["HAMH_AWS_PROFILE"])
         self.assertIsNone(deploy["CAH_AWS_PROFILE"])  # COMPAT-CAH
         self.assertIsNone(deploy["CAH_ACCOUNTS_FILE"])  # COMPAT-CAH
-        self.assertTrue(deploy["HAMH_ACCOUNTS_FILE"].startswith(str(rig.work)))
+        self.assertTrue(Path(deploy["HAMH_ACCOUNTS_FILE"]).resolve().is_relative_to(rig.work.resolve()))
 
     def test_the_override_probe_reads_the_name_of_the_setting_under_either_prefix(self) -> None:
         # the archive's config.ts and build.rs may read the setting through a resolver that holds the name without one spelling of the prefix
@@ -626,11 +626,11 @@ class HappyPathCase(Base):
         rig = self.rig()
         rig.run()
         deploy = rig.calls("deploy")[0]["env"]
-        self.assertTrue(deploy["AWS_CONFIG_FILE"].startswith(str(rig.work)), "a config file of the build holds the profile of the account file")
+        self.assertTrue(Path(deploy["AWS_CONFIG_FILE"]).resolve().is_relative_to(rig.work.resolve()), "a config file of the build holds the profile of the account file")
         self.assertEqual(deploy["FAKE_TOOLCHAIN_ENV"], "1", "the env.sh of the toolchain installer is read")
         self.assertEqual(deploy["NODE_SH_IMAGE_MIRROR"], "public.ecr.aws/docker/library")
-        self.assertTrue(deploy["DEPLOY_RECORD_DIR"].startswith(str(rig.work)))
-        self.assertTrue(deploy["HAMH_ACCOUNTS_FILE"].startswith(str(rig.work)), "the generated file lies outside the source tree")
+        self.assertTrue(Path(deploy["DEPLOY_RECORD_DIR"]).resolve().is_relative_to(rig.work.resolve()))
+        self.assertTrue(Path(deploy["HAMH_ACCOUNTS_FILE"]).resolve().is_relative_to(rig.work.resolve()), "the generated file lies outside the source tree")
         self.assertEqual(json.loads(Path(deploy["HAMH_ACCOUNTS_FILE"]).read_bytes()), accounts_doc())
         self.assertEqual(deploy["NODE_SH_TOOLS"], deploy["HAMH_TOOLS"])
         gomod = rig.calls("gomod")[0]["env"]
@@ -938,6 +938,13 @@ class WorkFolderPathCase(Base):
                     self.assertNotIn("/./", value, f"{key}={value}")
         self.assertEqual(json.loads(Path(deploy["HAMH_ACCOUNTS_FILE"]).read_bytes()), accounts_doc())
 
+    def test_generated_account_path_is_physically_below_the_work_folder_across_home_aliases(self) -> None:
+        rig = self.rig()
+        proc = rig.run()
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        account = Path(rig.calls("deploy")[0]["env"]["HAMH_ACCOUNTS_FILE"])
+        self.assertEqual(account.parent.parent.resolve(), rig.work.resolve())
+
     def test_trigger_present_the_buildspec_names_the_work_folder_with_a_dotdot(self) -> None:
         self.assertIn("RUNNER_BUILD_WORK=$CODEBUILD_SRC_DIR/../hamh-setup-work", sup.BUILDSPEC_PATH.read_text(), "TRIGGER ABSENT: the buildspec no longer names a work folder with a ..")
 
@@ -1234,8 +1241,8 @@ class TemplateActionCase(Base):
         self.assertEqual(rig.run(SETUP_ACTION="bootstrap-template").returncode, 0)
         self.assertEqual(rig.calls("toolchain")[0]["env"]["RUNNER_TOOLCHAIN_ONLY"], "template")
         node = rig.calls("node")[0]
-        self.assertEqual(node["env"]["HAMH_ACCOUNTS_FILE"], str(rig.work / "account" / "accounts.json"))
-        self.assertEqual(node["env"]["AWS_CONFIG_FILE"], str(rig.work / "aws" / "config"))
+        self.assertEqual(Path(node["env"]["HAMH_ACCOUNTS_FILE"]).resolve(), (rig.work / "account" / "accounts.json").resolve())
+        self.assertEqual(Path(node["env"]["AWS_CONFIG_FILE"]).resolve(), (rig.work / "aws" / "config").resolve())
 
     def test_a_deploy_keeps_the_full_toolchain(self) -> None:
         rig = self.rig()

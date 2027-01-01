@@ -1,0 +1,13 @@
+{
+ "assets": {
+  "linux-aarch64": {"bytes": 53608608, "filename": "osv-scanner_linux_arm64", "sha256": "2c71403eb443d05891c4f268c3ad771cf4f16e5443463fd7851ef8f454d3c7e4", "url": "https://github.com/google/osv-scanner/releases/download/v2.6.0/osv-scanner_linux_arm64"},
+  "linux-x86_64": {"bytes": 57524384, "filename": "osv-scanner_linux_amd64", "sha256": "ca69b3d3cd08f889a49dc0a383122f71cc528b83803671df5fd874d97485b108", "url": "https://github.com/google/osv-scanner/releases/download/v2.6.0/osv-scanner_linux_amd64"}
+ },
+ "attestation": {"bytes": 23439, "filename": "multiple.intoto.jsonl", "sha256": "ca8bdfcccc7bad933d5dda5e1dca1bddccad783135afd44bf9359fef37725466"},
+ "build": {"path": ".goreleaser.yml", "bytes": 7592, "sha256": "c0e33f7edcb5889f6b561c9020c175e7130d029d0abdcdce42a9f3b2f09e6f74"},
+ "checksumManifest": {"bytes": 554, "filename": "osv-scanner_SHA256SUMS", "sha256": "29f6fbc8bdd02d977df4b0987705d046233c36b70469a7021c623e8c155c9ddc"},
+ "license": {"bytes": 11358, "path": "LICENSE", "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30", "spdx": "Apache-2.0"},
+ "package": "osv-scanner", "schema": 1,
+ "source": {"commit": "e840a6e8adb14b7777c78e26cfbf6e2abc1d1fc6", "ref": "v2.6.0", "tree": "36e1f6c7cd54f8670b11dbc7007924468882cd8f"},
+ "version": "2.6.0"
+}

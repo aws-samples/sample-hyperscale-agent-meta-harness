@@ -123,6 +123,7 @@ the workspace.
   test (`cargo fetch --locked`, then `cargo build --locked --offline`); it needs cargo and nothing else. A change to the registry config or to the headers is run through it first.
 - Tests run against fake HTTPS upstreams: `tests/common/mod.rs` makes a certificate authority per run with the `openssl` command
   (only options OpenSSL 1.0.2 takes) and never commits a key. Test tokens are built at run time (`security/AGENTS.md`).
+- The ignored real pnpm client probe takes `PKGPROXY_PNPM_TOOL_ROOT`, validates the exact pnpm 12.29.0 wrapper and this host's Linux executable package, mounts the seed read-only, and installs no public package to obtain its client. Its request ledger must stay entirely on the proxy and local fake upstream.
 
 ## Verification
 
