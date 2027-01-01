@@ -130,3 +130,27 @@ fn i1337_the_bundled_codex_profile_sets_the_remote_control_variable() {
         profile.env
     );
 }
+
+/// Issue 1531: Codex 0.172.0 writes every trace line of its AWS libraries into its log database, the session token among them, and no key sets
+/// that database's level. A `log_dir` that can be no folder leaves Codex without the database, and a launch without the key is refused.
+#[test]
+fn i1531_a_codex_session_has_no_folder_for_its_log_database_and_no_launch_without_that_key() {
+    let c = with_tree();
+    let env = emitted(&c);
+    let path = config_file(&c);
+    let doc = read_toml(&path).unwrap();
+    let dir = doc["log_dir"]
+        .as_str()
+        .expect("config.toml names no log_dir");
+    // Codex makes this folder before it opens the database. That fails for every user, root included.
+    assert!(std::fs::create_dir_all(dir).is_err(), "{dir} can be made");
+    check_kill_switches("codex", &env, None).unwrap();
+    let written = std::fs::read_to_string(&path).unwrap();
+    let line = format!("log_dir = \"{dir}\"\n");
+    assert!(written.contains(&line), "{written}");
+    for other in ["", "log_dir = \"/tmp\"\n"] {
+        std::fs::write(&path, written.replace(&line, other)).unwrap();
+        let err = check_kill_switches("codex", &env, None).unwrap_err();
+        assert!(err.contains("log_dir"), "{err}");
+    }
+}

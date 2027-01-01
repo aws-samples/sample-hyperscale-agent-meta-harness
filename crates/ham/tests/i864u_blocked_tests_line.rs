@@ -9,7 +9,7 @@ use crate::home;
 #[allow(unused_imports)]
 use crate::support;
 
-use ham::api::Api;
+use ham::api::{Api, Retry};
 use ham::https::HttpsPlane;
 use ham::sigv4::Signer;
 use ham::tui::{App, DirectSettings, Effect, perform};
@@ -171,4 +171,118 @@ async fn i864u_the_card_of_a_paused_run_shows_the_tests_of_its_zip() {
         watched(&fake, &run, code).await,
         [format!("Tests     {WORDS}")]
     );
+}
+
+/// Issue 1541: a blocked run has no zip, so its line sends nobody to a file of one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn i1541_the_line_of_a_blocked_run_names_no_file_of_a_zip() {
+    let fake = Fake::start().await;
+    let run = blocked(&fake, "i1541-evidence", false).await;
+    let mut r: TestReport = serde_json::from_slice(&report(&run, "pytest -q")).unwrap();
+    let left = harness_protocol::test_report::file_left_out_line(2, 102);
+    r.steps[0].output_tail = left;
+    let summary = r.summary();
+    let file = "EVIDENCE.md";
+    assert!(summary.sentence().contains(file), "TRIGGER PRESENT");
+    r.summary = Some(summary);
+    let body = serde_json::to_vec(&r).unwrap();
+    fake.mem
+        .put_object(&s3::evidence_test_report_key(&run), body);
+    let lines = watched(&fake, &run, 12).await;
+    assert!(lines[0].contains("left out 2 of the 102"), "{lines:?}");
+    assert!(!lines[0].contains(file), "{lines:?}");
+    assert!(lines[0].ends_with('.'), "{lines:?}");
+}
+
+/// Issue 1541: nor do the sentences of a report with more commands than they name.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn i1541_the_line_of_a_blocked_run_names_no_file_for_the_commands_it_counts() {
+    use harness_protocol::direct::{TestCommandSource, TestReportStatus, TestStep, TestStepRole};
+    let fake = Fake::start().await;
+    let file = "evidence/test-report.json";
+    for (label, stopped, says) in [
+        ("i1541-more", false, "3 more commands have no result;"),
+        ("i1541-cut", true, "more finished and more."),
+    ] {
+        let run = blocked(&fake, label, false).await;
+        let mut r: TestReport = serde_json::from_slice(&report(&run, "make a")).unwrap();
+        let first = r.steps[0].clone();
+        if stopped {
+            r.steps = (1..=20)
+                .map(|n| TestStep {
+                    command: format!("make t{n}"),
+                    ..first.clone()
+                })
+                .collect();
+            r.steps.push(TestStep {
+                command: "make slow".into(),
+                exit_code: None,
+                timed_out: true,
+                duration_ms: 300_007,
+                limit_s: Some(300),
+                counts: None,
+                counts_from: None,
+                ..first
+            });
+            r.status = TestReportStatus::TimedOut;
+            r.reason = Some("`make slow` was stopped after 300 s".into());
+        } else {
+            r.steps[0].exit_code = Some(1);
+            r.steps.extend((1..=5).map(|n| {
+                let why = format!("its result in session {n} could not be read");
+                let from = TestCommandSource::TestCommandFile;
+                TestStep::not_run(TestStepRole::Test, from, &format!("make t{n}"), &why, None)
+            }));
+        }
+        let summary = r.summary();
+        assert!(
+            summary.sentence().contains(file),
+            "TRIGGER PRESENT: {}",
+            summary.sentence()
+        );
+        r.summary = Some(summary);
+        let body = serde_json::to_vec(&r).unwrap();
+        fake.mem
+            .put_object(&s3::evidence_test_report_key(&run), body);
+        let lines = watched(&fake, &run, 12).await;
+        assert!(!lines[0].contains(file), "{lines:?}");
+        assert!(lines[0].contains(says), "{lines:?}");
+    }
+}
+
+/// Issue 1541: a stage that did not answer is asked again with the next read of the run; a run without a report is asked about once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn i1541_the_terminal_app_asks_again_for_a_report_it_could_not_read() {
+    use std::sync::atomic::Ordering;
+    let fake = Fake::start().await;
+    for (label, with_report, down, asked) in [
+        ("i1541-again", true, true, 2),
+        ("i1541-once", false, false, 1),
+    ] {
+        let run = blocked(&fake, label, with_report).await;
+        let plane = HttpsPlane::new(&fake.endpoint, Signer::new(REGION, creds())).unwrap();
+        let api = Api::new(Arc::new(plane)).with_retry(Retry {
+            attempts: 1,
+            base: std::time::Duration::from_millis(1),
+        });
+        let dir = support::scratch(label);
+        let mut app = App::new_direct("n".into(), None, DirectSettings::default());
+        let mut todo = app.open_run(&run);
+        let mut reads = 0;
+        for _ in 0..10 {
+            while let Some(e) = todo.pop() {
+                let read = matches!(e, Effect::ReadTests { .. });
+                reads += usize::from(read);
+                let fails = u32::from(read && down && reads == 1);
+                fake.faults.v1_fail_from.store(fails, Ordering::SeqCst);
+                let answer = perform(&api, &dir, e).await;
+                fake.faults.v1_fail_from.store(0, Ordering::SeqCst);
+                if let Some(m) = answer {
+                    todo.extend(app.update(m));
+                }
+            }
+            todo = app.tick();
+        }
+        assert_eq!(reads, asked, "{label}");
+    }
 }

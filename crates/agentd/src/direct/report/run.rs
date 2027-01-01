@@ -1239,7 +1239,7 @@ pub async fn runtime_socket_state(engine_env: &BTreeMap<String, String>) -> Opti
         Ok(Err(e)) => socket_error_words(&e),
     };
     let line = format!("socket {path}: {what}");
-    Some(first_chars(&redact(&line), RUNTIME_SOCKET_LINE_BYTES))
+    Some(super::parse::first_bytes(&redact(&line), RUNTIME_SOCKET_LINE_BYTES).0)
 }
 
 /// How a failed connect to the runtime's socket reads in the runtime block.
@@ -1252,17 +1252,6 @@ pub fn socket_error_words(e: &std::io::Error) -> String {
         std::io::ErrorKind::PermissionDenied => "permission denied".to_string(),
         _ => e.to_string(),
     }
-}
-
-fn first_chars(s: &str, max: usize) -> String {
-    if s.len() <= max {
-        return s.to_string();
-    }
-    let mut end = max;
-    while !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    s[..end].to_string()
 }
 
 /// Puts the runtime block after the `NOT RUN:` line of a step that was not run for want of a runtime: a line for the socket and the lines
@@ -1312,10 +1301,7 @@ pub fn mark_not_run(result: &mut TestStep, reason: &str, cap: usize) {
     let head = format!("{NOT_RUN_PREFIX}{reason}\n");
     let room = cap.saturating_sub(head.len());
     let tail = &result.output_tail;
-    let mut start = tail.len().saturating_sub(room);
-    while !tail.is_char_boundary(start) {
-        start += 1;
-    }
+    let start = tail.ceil_char_boundary(tail.len().saturating_sub(room));
     result.output_tail = format!("{head}{}", &tail[start..]);
     result.output_truncated |= start > 0;
     result.counts = None;

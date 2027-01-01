@@ -2029,6 +2029,10 @@ pub struct Snapshotter {
     gave_up: bool,
     /// What came of the first reading of the tree ([`Self::new_primed`]), for the caller's log ([`Self::take_prime_note`]).
     prime_note: Option<Result<Duration, String>>,
+    /// Issue 1541: the tree the first reading found. It can differ from the base's although nobody worked: git converts line ends.
+    first_tree: Option<String>,
+    /// Issue 1541: [`Self::nobody_worked`] was called.
+    untouched: bool,
     /// The copy just made holds the whole tree because the tree could not be staged in the index this repository keeps,
     /// twice ([`Self::current_tree`]): the reason, for the caller's log ([`Self::take_whole_note`]).
     whole_note: std::sync::Mutex<Option<String>>,
@@ -2215,8 +2219,6 @@ impl Snapshotter {
             .with_listed_gate();
         // No reflog keeps the commit of an earlier copy, and so its files, from `git prune` ([`ScratchRepo::tidy`]); a
         // repository an earlier session made keeps none either.
-        let gd: &Path = &git_dir;
-        let cwd = agent_data;
         for args in [
             &["config", "core.logAllRefUpdates", "false"][..],
             &[
@@ -2227,7 +2229,7 @@ impl Snapshotter {
                 "--all",
             ][..],
         ] {
-            git_with_env(cwd, args, &[("GIT_DIR", gd)])
+            git_with_env(agent_data, args, &[("GIT_DIR", git_dir.as_path())])
                 .await
                 .map_err(ws)?;
         }
@@ -2268,6 +2270,8 @@ impl Snapshotter {
             tidy_due: false,
             gave_up: false,
             prime_note: None,
+            first_tree: None,
+            untouched: false,
             whole_note: std::sync::Mutex::new(None),
             form: BundleForm::Whole,
             floors: Vec::new(),
@@ -2309,12 +2313,53 @@ impl Snapshotter {
         let read = self.scratch.tree().await;
         self.scratch.give_up = None;
         self.prime_note = Some(match read {
-            Ok(_) => Ok(started.elapsed()),
+            Ok(tree) => {
+                self.first_tree = Some(tree);
+                Ok(started.elapsed())
+            }
             Err(e) => {
                 self.clear_stale_locks();
                 Err(e)
             }
         });
+    }
+
+    /// Issue 1541: a first session ended and its engine had got no prompt, so what the first reading found is no work. Whoever does not know that
+    /// (a run that was cut off) does not call this, and every difference from the base stays work.
+    pub fn nobody_worked(&mut self) {
+        self.untouched = true;
+    }
+
+    /// Issue 1541: whether `tree` holds no work on the base: each path is as the base has it, or, after [`Self::nobody_worked`], as the first
+    /// reading found it.
+    async fn is_unworked(&self, tree: &str) -> Result<bool, String> {
+        let scratch = &self.scratch;
+        let differ = async |from: &str| {
+            let names = [
+                "diff-tree",
+                "-r",
+                "-z",
+                "--name-only",
+                "--no-renames",
+                // A moved submodule is work also when `.gitmodules` says `ignore = all`.
+                "--ignore-submodules=none",
+                from,
+                tree,
+            ];
+            let paths = scratch.read_bytes(&names).await?;
+            let paths = paths.split(|b| *b == 0).filter(|p| !p.is_empty());
+            Ok::<_, String>(
+                paths
+                    .map(<[u8]>::to_vec)
+                    .collect::<std::collections::BTreeSet<_>>(),
+            )
+        };
+        let changed = differ(&scratch.tree_of(&self.base).await?).await?;
+        Ok(changed.is_empty()
+            || match self.first_tree.as_ref().filter(|_| self.untouched) {
+                Some(first) => changed.is_disjoint(&differ(first).await?),
+                None => false,
+            })
     }
 
     /// What came of the first reading of the tree, once: how long it took, or why it was given up. `None` when none was made.
@@ -2866,6 +2911,8 @@ impl Snapshotter {
             tidy_due: false,
             gave_up: false,
             prime_note: None,
+            first_tree: None,
+            untouched: false,
             whole_note: std::sync::Mutex::new(None),
             form: BundleForm::Whole,
             floors: Vec::new(),
@@ -3133,7 +3180,7 @@ impl Snapshotter {
     /// from. Without one (the end commit failed, or agentd may run no git in the checkout) the copy is the tree as it is, on the last
     /// head a periodic copy read: no git call reads the engine's repository for it. When that head cannot
     /// be read any more (the engine removed or replaced `.git`) the copy holds the whole tree and has no parent ([`Self::commit_copy`]).
-    /// The base's own tree on the base makes no commit: the copy names the base (issue 1541).
+    /// A tree without work on the base ([`Self::is_unworked`]) makes no commit: the copy names the base (issue 1541).
     /// A copy is made whether or not the tree changed, so the newest record always says what the end state is.
     ///
     /// It starts with the clean-up a look left due ([`Self::tidy_if_due`]), after the lock files are cleared. Before
@@ -3208,9 +3255,8 @@ impl Snapshotter {
                     .last_parent
                     .clone()
                     .unwrap_or_else(|| self.base.clone());
-                // Issue 1541: the base's own tree on the base is the base, so the copy of a session that changed nothing is no work.
-                if parent == self.base && self.scratch.tree_of(&parent).await.as_ref() == Ok(&tree)
-                {
+                // Issue 1541: a tree without work on the base is the base, so the copy of a session that changed nothing is no work.
+                if parent == self.base && self.is_unworked(&tree).await == Ok(true) {
                     (parent, tree)
                 } else {
                     self.commit_copy(tree, Some(&parent), n).await?

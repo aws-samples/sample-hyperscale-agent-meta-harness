@@ -8,11 +8,11 @@ use crate::support;
 use aws_smithy_http_client::test_util::{ReplayEvent, StaticReplayClient};
 use aws_smithy_types::body::SdkBody;
 use harness_protocol::messages::{
-    Admission, ClaimResponse, MessageState, RejectReason, SealMode, SealResponse,
+    Admission, ClaimRefusal, ClaimResponse, MessageState, RejectReason, SealMode, SealResponse,
 };
 use harness_protocol::store::keys;
 use message_ledger::dynamo::DynamoTable;
-use message_ledger::{CloseReason, Ledger, LedgerError, ManualClock};
+use message_ledger::{CloseReason, Ledger, ManualClock};
 use serde_json::{Value, json};
 use support::*;
 
@@ -305,20 +305,37 @@ async fn i1510_a_taken_bad_item_that_names_no_worker_is_not_shown_as_being_taken
     assert_eq!(state, MessageState::DeliveryUnknown);
 }
 
-/// Issue 1541: a waiting message that can be read and that the list does not name is no bad item: the claim says that the two disagree, and does
-/// not answer (and log) that the message cannot be read.
+/// Issue 1541: a waiting message that can be read and that the list lost is no bad item: the claim does not call it unreadable. It cannot go out
+/// in this session, so a claim that names it is a refusal with the state it has, no fault that is asked again while the message behind it waits.
 #[tokio::test]
 async fn i1541_a_readable_message_the_list_does_not_name_is_not_called_unreadable() {
+    let r = rig();
+    r.session(1, "s1").await;
+    for n in 1..=2 {
+        r.admit(n, "m").await;
+    }
+    let mut ctl = r.table.item(&keys::run_pk(RUN), keys::MESSAGE_CTL).unwrap();
+    ctl["open"].as_array_mut().unwrap().remove(0);
+    r.table.put_raw(ctl);
+    let (g, lost, behind) = (gen_(1), mid(1), mid(2));
+    let claim = |id| r.ledger.claim(RUN, &g, "s1", Some(id), 1, false);
+    let state = MessageState::Pending;
+    assert_eq!(claim(&lost).await, Ok(ClaimResponse::NotPending { state }));
+    assert_eq!(ids(&claimed(claim(&behind).await.unwrap())), [behind]);
+}
+
+/// Issue 1541: on a closed run the answer stays that the run takes no claim, also for a message the list lost.
+#[tokio::test]
+async fn i1541_a_lost_message_of_a_closed_run_is_refused_for_the_close() {
     let r = rig();
     r.session(1, "s1").await;
     r.admit(1, "m").await;
     let mut ctl = r.table.item(&keys::run_pk(RUN), keys::MESSAGE_CTL).unwrap();
     ctl.insert("open".into(), json!([]));
     r.table.put_raw(ctl);
-    let (g, id) = (gen_(1), mid(1));
-    let c = r.ledger.claim(RUN, &g, "s1", Some(&id), 1, false).await;
-    assert!(
-        matches!(&c, Err(LedgerError::Unavailable(why)) if why.contains("does not list it")),
-        "{c:?}"
-    );
+    r.ledger.close(RUN, CloseReason::Cancel).await.unwrap();
+    let (g, lost) = (gen_(1), mid(1));
+    let c = r.ledger.claim(RUN, &g, "s1", Some(&lost), 1, false).await;
+    let reason = ClaimRefusal::AdmissionClosed;
+    assert_eq!(c, Ok(ClaimResponse::Refused { reason }));
 }

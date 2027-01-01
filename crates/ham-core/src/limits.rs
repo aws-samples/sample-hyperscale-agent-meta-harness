@@ -182,10 +182,11 @@ pub fn quota_use_line(list: &ModelList) -> Option<DoctorLine> {
     let mut parts: Vec<String> = Vec::new();
     let mut warn = false;
     let mut seen: Vec<(&str, &str)> = Vec::new();
-    for m in &list.models {
-        let Some(q) = m.tpm_quota.as_ref() else {
-            continue;
-        };
+    let quotas = list
+        .models
+        .iter()
+        .flat_map(|m| m.quotas().map(move |q| (m, q)));
+    for (m, q) in quotas {
         let Some(u) = q.used.as_ref() else { continue };
         if seen.contains(&(m.id.as_str(), q.region.as_str())) {
             continue;

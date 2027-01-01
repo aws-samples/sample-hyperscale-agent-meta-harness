@@ -334,6 +334,7 @@ async fn the_servers_refusal_of_a_model_is_shown_verbatim_and_not_retried() {
     let request = harness_protocol::api::v1::StartDirectRunRequest {
         check_wait_s: None,
         required_base_sha: None,
+        model_region: None,
         test_account: None,
         allowed_models: Vec::new(),
         tags: Vec::new(),

@@ -197,6 +197,12 @@ pub fn prompt_guard(engine: &str) -> Option<crate::acp::PromptGuard> {
     }
 }
 
+/// Whether `engine` is told at `initialize` that agentd takes notices (`session.notices`). Codex warns once in each process that it has no log
+/// database (issue 1531), and codex-acp 2.13.0 writes a warning as a message of the model to a client that takes none (`createWarningEvent`).
+pub fn takes_notices(engine: &str) -> bool {
+    engine == super::codex::ENGINE
+}
+
 /// Issue 1151: the release of the second engine on which [`content_filter_stop`] was read (the pin in `engine/sources/opencode.toml`). A
 /// test fails when the pin moves, so the stop is read again in the new release before the pin goes on.
 pub const CONTENT_FILTER_STOP_READ_ON: &str = "2.2.6";

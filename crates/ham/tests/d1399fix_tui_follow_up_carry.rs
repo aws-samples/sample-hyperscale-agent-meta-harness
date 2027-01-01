@@ -13,6 +13,7 @@ use ham::http::{ControlPlane, Response, TransportError};
 use ham::tui::ext::{Done, Job, perform_with_env};
 use ham::tui::{App, Effect, Msg};
 use harness_protocol::api::v1::RunDetail;
+use harness_protocol::envelope::Payload;
 use harness_protocol::start_inputs::StartInputs;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -224,4 +225,60 @@ async fn d1399fix_the_follow_up_start_sends_the_source_s_reads_and_compute() {
             .is_none_or(|a| a.as_array().is_some_and(Vec::is_empty)),
         "no file is sent again: {body}"
     );
+}
+
+/// Issue 1502: a follow-up sent before the summary of the finished run arrived keeps the Region that the run's session named. The first Region of the
+/// model is what a start without the member gets, so it is not named: the same follow-up after the summary is then the same request.
+#[test]
+fn i1502_a_follow_up_before_the_summary_keeps_the_region_of_the_session() {
+    assert_eq!(
+        region_kept_before_the_summary("us-west-2"),
+        [Some("us-west-2".to_string())]
+    );
+    assert_eq!(region_kept_before_the_summary("us-east-1"), [None]);
+}
+
+fn region_kept_before_the_summary(region: &str) -> Vec<Option<String>> {
+    let mut events = finished_events();
+    let Payload::Inline { value } = &mut events[1].payload else {
+        panic!("{events:?}");
+    };
+    value["region"] = json!(region);
+    let mut app = ready(events);
+    let mut clock = Clock::new();
+    send(&mut app, &mut clock, "now add the docs");
+    enter(&mut app, &mut clock, 400);
+    let start = app.update(found_none());
+    carried_of(&start)
+        .into_iter()
+        .map(|i| i.and_then(|i| i.model_region))
+        .collect()
+}
+
+/// Issue 1502: the follow-up that keeps the model of the run on screen keeps the Region that run named, and takes none of the file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn i1502_the_follow_up_of_the_app_keeps_the_region_of_the_run_on_screen() {
+    for region in [Some("us-east-1"), None] {
+        let plane = Arc::new(Scripted::default());
+        let job = Job::StartFollowUp {
+            run_id: RUN.into(),
+            text: "now add the docs".into(),
+            head: None,
+            engine: Some("cline".into()),
+            model: Some("us.anthropic.claude-opus-5-5".into()),
+            stage_models: Default::default(),
+            start_inputs: Some(serde_json::from_value(json!({"modelRegion": region})).unwrap()),
+        };
+        let done = perform_with_env(&Api::new(plane.clone()), job, &env_with_rules()).await;
+        assert!(
+            matches!(&done, Done::FollowUpStarted { result: Ok(_), .. }),
+            "{done:?}"
+        );
+        let body = &plane.calls.lock().unwrap()[0].2;
+        assert_eq!(
+            body.get("modelRegion"),
+            region.map(|r| json!(r)).as_ref(),
+            "{body}"
+        );
+    }
 }

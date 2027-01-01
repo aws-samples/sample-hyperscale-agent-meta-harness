@@ -1216,6 +1216,14 @@ const FROZEN: &[(&str, &str)] = &[
         "1.95.0",
         "dcbd3ea8078f7b22f0ea5361f0984b3e7d3fdb445180fb2aa6e88e96321a61a8",
     ),
+    // 1.96.0 (issue 1502), after release 5.86 published 1.95.0: a run names the inference Region of its model. The start gains `modelRegion`, a row
+    // of the model list `moreRegions` and the summary's `startInputs` `modelRegion` (openapi-v1.json; the Run item's in items.schema.json);
+    // `session.started` gains `region` (orchestration.schema.json). Each member is left out when absent, so every other body is byte for byte one
+    // of 1.95.0. Both OpenAPI documents change their info.version. The line is unreleased.
+    (
+        "1.96.0",
+        "724e5cd85f21b6baa59cad4973d97522820917ddd36ef1afd803fada0d77a8a1",
+    ),
 ];
 
 /// 1.26.0 adds one optional turn member after 1.25.0 shipped: the released line keeps its hash and
@@ -3260,6 +3268,21 @@ fn i894_frozen_1_95_0_is_a_new_line_and_the_1_94_0_line_did_not_move() {
         ["0b7061efaa9fe9fedcfb88fb7174e49ea0ddabdf8f6e8233a5aaaba93ecef138"]
     );
     assert_eq!(of("1.95.0").len(), 1, "one pinned line per version");
+    assert_eq!(next_line_after("1.95.0"), Some("1.96.0"));
+}
+
+/// 1.96.0 (issue 1502: the Region of a run's model) follows the 1.95.0 line, which release 5.86 published and which keeps its hash, and is the newest.
+#[test]
+fn i1502_frozen_1_96_0_is_a_new_line_and_the_1_95_0_line_did_not_move() {
+    let of = |version: &str| -> Vec<&str> {
+        let lines = FROZEN.iter().filter(|(v, _)| *v == version);
+        lines.map(|(_, hash)| *hash).collect()
+    };
+    assert_eq!(
+        of("1.95.0"),
+        ["dcbd3ea8078f7b22f0ea5361f0984b3e7d3fdb445180fb2aa6e88e96321a61a8"]
+    );
+    assert_eq!(of("1.96.0").len(), 1, "one pinned line per version");
     // The newest line is the one of the crate's own version: a table that gained a line without the raise fails here.
     assert_eq!(FROZEN.last().map(|(v, _)| *v), Some(PROTOCOL_VERSION));
 }

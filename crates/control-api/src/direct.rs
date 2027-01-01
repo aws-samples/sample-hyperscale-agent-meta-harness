@@ -140,14 +140,20 @@ pub fn engine_refusal(
             ),
         });
     }
-    if let Err(e) = catalog.check(engine, &r.model) {
-        return Some(EngineRefusal {
+    let refused = |code, message| {
+        Some(EngineRefusal {
             status: 422,
-            code: e.code(),
-            message: e.to_string(),
-        });
+            code,
+            message,
+        })
+    };
+    match catalog.check(engine, &r.model) {
+        Err(e) => refused(e.code(), e.to_string()),
+        Ok(m) => m
+            .region_for(r.model_region.as_deref())
+            .err()
+            .and_then(|e| refused(ham_core::models::REGION_NOT_OFFERED, e.to_string())),
     }
-    None
 }
 
 /// The refusal of settings that are for another engine than the run uses, or `None`. The engine of the run is the request's, or the default engine
@@ -1617,7 +1623,7 @@ pub(crate) async fn start_prepared<S: Store, B: Blobs, E: Execution>(
 /// Issue 1212: the quota read of a start (`crate::quota`): the row of the request's model on the request's engine, its `tpmQuotaCode` in its Region, in the
 /// stage's own account. `Ok(Some(line))` is a read whose outcome lets the run start, with its one log line; `Ok(None)` a row without a code or a client that
 /// reads no quota (no line); `Err` the 422 `model-quota-zero` of a quota of 0, with its line.
-async fn model_quota<S: Store, B: Blobs, E: Execution>(
+pub async fn model_quota<S: Store, B: Blobs, E: Execution>(
     request: &StartDirectRunRequest,
     deps: &Deps<S, B, E>,
 ) -> Result<Option<String>, Reply> {
@@ -1634,7 +1640,7 @@ async fn model_quota<S: Store, B: Blobs, E: Execution>(
     let Some(q) = crate::quota::read(
         &deps.execution,
         &deps.account,
-        &row.region,
+        request.model_region.as_deref().unwrap_or(&row.region),
         code,
         crate::quota::READ_BOUND,
     )

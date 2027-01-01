@@ -150,10 +150,8 @@ pub fn is_owed(step: &TestStep) -> bool {
 /// 1346) stays whole in front of it.
 pub fn cut_output(step: &mut TestStep) {
     super::run::keeping_disk_line(step, STOPPED_TAIL, |step, cap| {
-        let mut start = step.output_tail.len().saturating_sub(cap);
-        while !step.output_tail.is_char_boundary(start) {
-            start += 1;
-        }
+        let tail = &step.output_tail;
+        let start = tail.ceil_char_boundary(tail.len().saturating_sub(cap));
         step.output_tail.drain(..start);
         step.output_truncated |= start > 0;
     });

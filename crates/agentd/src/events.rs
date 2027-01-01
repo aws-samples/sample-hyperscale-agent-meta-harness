@@ -244,6 +244,8 @@ struct LiveFigure {
     /// The engine's log of its runs, and the model of a switch that waits for the next round.
     rounds: Option<RoundsReader>,
     next_model: Option<String>,
+    /// The rounds begun when a switch was asked for that is not confirmed yet.
+    rounds_at_switch: Option<u64>,
     /// The rounds and the runs begun when the newest prompt went out.
     rounds_at_prompt: u64,
     runs_at_prompt: u64,
@@ -300,6 +302,7 @@ impl Default for LiveFigure {
             by_model: BTreeMap::new(),
             rounds: None,
             next_model: None,
+            rounds_at_switch: None,
             rounds_at_prompt: 0,
             runs_at_prompt: 0,
         }
@@ -399,6 +402,13 @@ impl EventRecorder {
         self.live.lock().unwrap_or_else(|p| p.into_inner()).tally = tally;
     }
 
+    /// Issue 1541: a turn failed that used `usage`: the tally holds it before the next answer comes.
+    pub fn note_failed_turn(&self, usage: Usage) {
+        let mut live = self.live.lock().unwrap_or_else(|p| p.into_inner());
+        let so_far = live.tally.or(live.streamed).unwrap_or_default();
+        live.tally = Some(so_far.plus(usage));
+    }
+
     /// Issue 1335: the engine streamed a usage figure (the collector's latest).
     pub fn note_streamed(&self, usage: Usage) {
         self.live.lock().unwrap_or_else(|p| p.into_inner()).streamed = Some(usage);
@@ -434,13 +444,26 @@ impl EventRecorder {
         self.live.lock().unwrap_or_else(|p| p.into_inner()).rounds = Some(RoundsReader::new(log));
     }
 
+    /// The engine is asked to switch its model.
+    pub fn note_switch_asked(&self) {
+        let mut live = self.live.lock().unwrap_or_else(|p| p.into_inner());
+        live.look();
+        live.rounds_at_switch = live.rounds.as_ref().map(RoundsReader::rounds_begun);
+    }
+
     /// The engine confirmed a switch to `model`. It builds the model of a run at the run's start, so a round that is open stays on the model
-    /// it has and the switch counts from the next round; with no round open it counts at once.
+    /// it has and the switch counts from the next round; with no round open it counts at once. A round begun since the switch was asked for
+    /// counts as that next round (issue 1541): the log does not say on which side of the engine's own change it began.
     pub fn note_switch(&self, model: &str) {
         let mut live = self.live.lock().unwrap_or_else(|p| p.into_inner());
-        if live.look() || live.next_model.is_some() {
+        let open = live.look();
+        let asked = live.rounds_at_switch.take();
+        let log = live.rounds.as_ref();
+        let begun = log.is_some_and(|l| asked.is_some_and(|n| l.rounds_begun() > n));
+        if (open || live.next_model.is_some()) && !begun {
             live.next_model = Some(model.to_string());
         } else {
+            live.next_model = None;
             live.model = model.to_string();
         }
     }

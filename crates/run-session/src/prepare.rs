@@ -151,6 +151,21 @@ pub fn model_spec(model: &str) -> Res<DirectModelSpec> {
     model_spec_for(Engine::CLINE, model)
 }
 
+/// The row and the Region of the model of `request`: the Region it names, in every session of the run, else the first of the row (issue 1502).
+pub fn model_spec_of(catalog: &Catalog, request: &StartDirectRunRequest) -> Res<DirectModelSpec> {
+    let engine = Engine::or_default(request.engine);
+    let spec = model_spec_in(catalog, engine, &request.model)?;
+    let row = catalog.check(engine, &request.model);
+    let row = row.map_err(|e| RunSessionError::Invalid(e.to_string()))?;
+    let region = row
+        .region_for(request.model_region.as_deref())
+        .map_err(|e| RunSessionError::Invalid(e.to_string()))?;
+    Ok(DirectModelSpec {
+        region: region.to_string(),
+        ..spec
+    })
+}
+
 /// The row of `engine` for the request's model: the (engine, model) pair must have a row with a passing smoke record, else the start ends with
 /// the pair in the words.
 pub fn model_spec_for(engine: Engine, model: &str) -> Res<DirectModelSpec> {
@@ -170,50 +185,6 @@ pub fn model_spec_in(catalog: &Catalog, engine: Engine, model: &str) -> Res<Dire
         max_output_tokens: m.max_output_tokens,
         default_reasoning_effort: m.reasoning_default().map(str::to_string),
     })
-}
-
-/// The routes agentd may switch to when the run's own route fails, for the request's model:
-/// the model's other profile first, then the other supported models (`Models::failover_routes_for`). Every route has a smoke record. A model that needs
-/// AWS data review is a route only when the request carries `providerSharing: true`: the session credentials cover exactly these
-/// routes, so a run that did not agree to the review can never reach such a model by a switch.
-pub fn failover_specs(model: &str, sharing: bool) -> Vec<DirectModelSpec> {
-    failover_specs_for(Engine::CLINE, model, sharing)
-}
-
-/// The routes of a run of `engine`: only pairs that engine has a smoke record for.
-pub fn failover_specs_for(engine: Engine, model: &str, sharing: bool) -> Vec<DirectModelSpec> {
-    failover_specs_in(builtin_catalog(), engine, model, sharing)
-}
-
-/// [`failover_specs_for`] over any catalog.
-pub fn failover_specs_in(
-    catalog: &Catalog,
-    engine: Engine,
-    model: &str,
-    sharing: bool,
-) -> Vec<DirectModelSpec> {
-    catalog.failover_routes_for(engine, model, sharing)
-}
-
-/// Issue 277: the chain of vendors of a run of `engine` on `model` (`Catalog::content_filter_chain_for`): each member with its routes and the
-/// ids of the failover routes the session leaves out once it is on that member. The failover routes are not part of it, and the chain is
-/// empty for a model whose row names no next vendor, so the run ends at a content filter as it did.
-pub fn content_filter_chain_for(
-    engine: Engine,
-    model: &str,
-    sharing: bool,
-) -> Vec<ham_core::models::ChainStep> {
-    content_filter_chain_in(builtin_catalog(), engine, model, sharing)
-}
-
-/// [`content_filter_chain_for`] over any catalog.
-pub fn content_filter_chain_in(
-    catalog: &Catalog,
-    engine: Engine,
-    model: &str,
-    sharing: bool,
-) -> Vec<ham_core::models::ChainStep> {
-    catalog.content_filter_chain_for(engine, model, sharing)
 }
 
 /// Issue 277: the invocation's `contentFilterChain` for a chain: one entry for each route of each member, in order, with the ids that the
@@ -425,7 +396,7 @@ where
             "the stored request's target differs from the Run item of {run_id}"
         )));
     }
-    let model = model_spec_for(Engine::or_default(request.engine), &request.model)?;
+    let model = model_spec_of(builtin_catalog(), &request)?;
     let base_ref = request.base_ref.clone().or(run.base_ref.clone());
     // A follow-up starts from the head an earlier run delivered. control-api checked the source and stored the head it
     // resolved; the stored request is a file the control plane wrote, so the owner, the target and the head are checked again here. The

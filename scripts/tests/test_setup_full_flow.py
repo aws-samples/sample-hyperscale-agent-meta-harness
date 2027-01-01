@@ -566,6 +566,13 @@ class FullRunNamesPlanCase(FullBase):
         self.assertIn("You export HAMH_UTILITY_MODEL=off before setup to turn names and prompt help off.", line)
         self.assertNotIn("tags", line)
 
+    def test_i1541_the_plan_names_risk_scoring_when_the_stage_serves_it(self) -> None:
+        self.with_catalog()
+        self.with_registry()
+        for env, named in (({}, True), ({"HAMH_UTILITY_PURPOSES": "run-name,risk-score"}, True), ({"HAMH_UTILITY_PURPOSES": "run-name"}, False)):
+            with self.subTest(env):
+                self.assertIs("scores the risk of each delivered change, which the same export turns off." in self.line_with("us-east-1", **env), named)
+
     def test_b668_an_exported_list_is_followed_where_the_model_does_not_run_too(self) -> None:
         self.with_catalog()
         self.with_registry()

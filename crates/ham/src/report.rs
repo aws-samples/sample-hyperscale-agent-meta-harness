@@ -188,15 +188,25 @@ pub(crate) fn screen_text(summary: &TestReportSummary) -> String {
     sanitize_line(&tests_text(summary))
 }
 
-/// Issue 864: the words of the `Tests` line of the blocked run `run_id`, from the report its stage stored: such a run has no zip. `None` for a
-/// run without a report, a stage before the route and a read that failed. The secret scan of a delivery never read this report, so
-/// token-shaped text is hidden here.
+/// Issue 864: the words of the `Tests` line of the blocked run `run_id`, from the report its stage stored: such a run has no zip, so the line
+/// names no file of one (issue 1541). Empty for a run without a report and on a stage before the route; `None` when the read failed. The
+/// secret scan of a delivery never read this report, so token-shaped text is hidden here.
 pub(crate) async fn tests_of_blocked<P: ControlPlane>(
     api: &Api<P>,
     run_id: &str,
 ) -> Option<String> {
-    let summary = api.test_report(run_id).await.ok()?;
-    Some(redact_tokens(&screen_text(&summary)))
+    let mut words = match api.test_report(run_id).await {
+        Ok(summary) => redact_tokens(&screen_text(&summary)),
+        Err(e) => return (e.status() == Some(404)).then(String::new),
+    };
+    for file in [
+        "; details are in EVIDENCE.md",
+        "; see evidence/test-report.json",
+        "; evidence/test-report.json lists every step",
+    ] {
+        words = words.replace(file, "");
+    }
+    Some(words)
 }
 
 /// The report in the zip `pulled` names, when it is the delivered zip and holds one: for a caller that needs the

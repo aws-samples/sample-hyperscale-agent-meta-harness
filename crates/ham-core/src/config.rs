@@ -281,7 +281,7 @@ pub struct RunTable {
     /// The goal loop (`--goal on|off`); unset leaves the stage's default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal: Option<bool>,
-    /// `false` sends no rules and no skills, like `--no-rules`.
+    /// `false` is `--no-rules`, which sends skills only with `--skills <dir>`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rules: Option<bool>,
     /// `false` sends no skills, like `--no-skills`.
@@ -395,6 +395,10 @@ pub struct RunTable {
     /// the stage's value; the request carries it as `providerSilenceS`, in seconds. `--silence-minutes` wins over it for one run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub silence_minutes: Option<u32>,
+    /// The inference Region of the model of every new run (issue 1502), one the model has. Unset: the model's first Region. The request carries it as
+    /// `modelRegion`; `--model-region` wins over it for one run, and a follow-up keeps the Region of the run it continues.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_region: Option<String>,
     /// Whole minutes back that the stall rule looks for a command using CPU, for every run, 0 to 1,440; 0 judges each sample
     /// interval alone. Unset leaves the stage's window; the request carries it as `commandWindowS`, in seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -723,7 +727,7 @@ pub enum ConfigError {
 }
 
 /// The settable keys as `(file name, name `ham config` prints)`. A key of a table is dotted in both columns.
-pub const KEYS: [(&str, &str); 89] = [
+pub const KEYS: [(&str, &str); 90] = [
     ("apiEndpoint", "api_endpoint"),
     ("region", "region"),
     ("awsProfile", "aws_profile"),
@@ -828,6 +832,7 @@ pub const KEYS: [(&str, &str); 89] = [
     ("ui.failed_output_lines", "ui.failed_output_lines"),
     ("ui.decisions_days", "ui.decisions_days"),
     ("run.rust_on_instances", "run.rust_on_instances"),
+    ("run.model_region", "run.model_region"),
 ];
 
 /// Issue 1350: the threshold of `no_progress` transitions from the file, in seconds: `run.watch_no_progress_after_minutes`; `None` when unset.

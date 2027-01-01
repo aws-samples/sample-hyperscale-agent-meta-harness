@@ -365,7 +365,9 @@ const START_OPTIONS: [&str; 20] = [
 ];
 
 /// Every option word of any form of any command: the candidates the parser is asked about.
-const CANDIDATES: [&str; 35] = [
+const CANDIDATES: [&str; 37] = [
+    "--older-than",
+    "--yes",
     "--probes",
     "--no-download",
     "--once",
@@ -444,7 +446,11 @@ fn every_option_a_command_accepts_is_in_its_help_and_nothing_else_is_offered() {
         ("cancel", vec!["cancel", RUN], set(&[])),
         ("models", vec!["models"], set(&["--server"])),
         ("pr", vec!["pr", RUN], set(&[])),
-        ("pr", vec!["pr", "close"], set(&["--repo"])),
+        (
+            "pr",
+            vec!["pr", "close"],
+            set(&["--older-than", "--repo", "--yes"]),
+        ),
         (
             "pull",
             vec!["pull", RUN],

@@ -440,6 +440,10 @@ async fn start_follow_up<P: ControlPlane>(
     let (cfg, _) = crate::config_cmd::load(env)?;
     let mut args = follow_up_args(run_id, text, target, engine);
     let _ = ham_core::continue_inputs::carry(&mut args, run_id, start_inputs);
+    // Issue 1502: the Region goes with the model.
+    args.model_region = start_inputs
+        .filter(|_| model.is_some())
+        .and_then(|i| i.model_region.clone());
     // A follow-up reads the file afresh and inherits no flag of the source run: the goal loop, research, rules, skills, wait and
     // report switch are what the file says now; the engine and the model are the source run's (issue 1490) (the same function the command line and the composer call).
     // The stage's default models are the ones the app read when it started; the resolver lets the one of the
@@ -512,6 +516,7 @@ pub(crate) fn follow_up_args(
         stall_window_minutes: None,
         command_grace_minutes: None,
         silence_minutes: None,
+        model_region: None,
         // Issue 1354: no hold of its own; the file's run.check_wait_minutes decides.
         check_wait: None,
         // Issue 16: no context window of its own; the engine file's context.window_tokens decides.

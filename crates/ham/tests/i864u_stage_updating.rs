@@ -97,11 +97,26 @@ async fn i864u_several_backends_name_the_one_that_updates() {
         [format!("WARN stage-updating spare: {WORDS}")]
     );
     assert_eq!(json_of(&h, &["doctor", "--json"]).await["updating"], true);
-    // The list asks the backend it names, else the default one or the first.
+    // The list asks the backend it names, else each one (issue 1541).
+    for (args, updates) in [
+        (&["runs", "--json"][..], true),
+        (&["runs", "--backend", "spare", "--json"], true),
+        (&["runs", "--backend", "work", "--json"], false),
+    ] {
+        let v = json_of(&h, args).await;
+        assert_eq!(v.get("updating").is_some(), updates, "{args:?}: {v}");
+    }
+}
+
+/// Issue 1541: the ones that update are named in the order of the config file, as every list of backends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn i1541_the_backends_that_update_are_named_in_the_order_of_the_config() {
+    let (work, spare) = (Fake::start().await, Fake::start().await);
+    let h = two(&work, &spare, "i1541-order");
+    answers(&work, json!({"updating": true}));
+    answers(&spare, json!({"updating": true}));
     let v = json_of(&h, &["runs", "--json"]).await;
-    assert_eq!(v.get("updating"), None, "{v}");
-    let v = json_of(&h, &["runs", "--backend", "spare", "--json"]).await;
-    assert_eq!(v["updating"], true, "{v}");
+    assert_eq!(v["updatingBackends"], json!(["work", "spare"]), "{v}");
 }
 
 /// The read of whether the stage updates comes after the list. When it fails, the backend is not named as one that did not answer.
@@ -158,6 +173,39 @@ fn i864u_the_note_row_of_the_runs_screen_says_that_the_stage_is_updating() {
     app.update(limits(true));
     app.update(Msg::Limits(Err("no such route".into())));
     assert_eq!(note(&app), usual);
+}
+
+/// Issue 1541: a run that waits for the person comes before the word of the update.
+#[test]
+fn i1541_the_note_of_a_stage_that_updates_says_first_how_many_runs_need_input() {
+    let run = |id: &str| {
+        serde_json::from_value(json!({"runId": id, "status": "active", "phase": "green", "target": {"mode": "s3-only"},
+            "createdAt": "2026-10-14T19:30:00Z", "ownerPrincipalArn": "arn:aws:sts::1:assumed-role/A/b",
+            "needsInput": {"requestId": "01M5A2R7K3C9XJ4D8E6FQ0WT1N", "reason": "engine_stop", "title": "Cline stopped",
+                "expiresAt": "2026-10-14T20:30:00Z"}}))
+        .unwrap()
+    };
+    let mut app = App::new_direct("n".into(), None, DirectSettings::default());
+    let runs = ["01K6A0000000000000000000A1", "01K6A0000000000000000000B2"];
+    app.update(Msg::Runs(Ok(runs.map(run).to_vec())));
+    app.update(limits(true));
+    let want = format!("2 need input · {WORDS}");
+    assert!(note(&app).contains(&want), "{}", note(&app));
+}
+
+/// Issue 1541: the read after the list has a few seconds, and a stage that does not answer holds up no other one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn i1541_runs_json_asks_every_backend_at_once_and_waits_a_few_seconds() {
+    let (work, spare) = (Fake::start().await, Fake::start().await);
+    let h = two(&work, &spare, "i1541-runs-hang");
+    answers(&spare, json!({"updating": true}));
+    work.faults.v1_hang_from.store(2, Ordering::SeqCst);
+    let began = std::time::Instant::now();
+    let v = json_of(&h, &["runs", "--json"]).await;
+    let took = began.elapsed().as_secs();
+    assert!(took < 12, "the answer came after {took} s");
+    assert_eq!(v["updating"], true, "{v}");
+    assert_eq!(v["updatingBackends"], json!(["spare"]), "{v}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

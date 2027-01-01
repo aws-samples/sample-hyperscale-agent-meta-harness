@@ -15,7 +15,7 @@ use ham_core::input::{
     ignored_phrase, no_session_planned, outcome_phrase, resolve_offered, way_on_ended,
 };
 use ham_core::lost_session::{DELIVERS_NOTHING, THEN_END};
-use ham_core::models;
+use ham_core::models::{self, Catalog};
 use ham_core::render::model_name;
 use ham_core::sanitize::sanitize_line;
 use ham_core::saved_copy::{ClearedCopy, cleared_work};
@@ -26,10 +26,12 @@ use harness_protocol::direct::{
     DIRECT_AGENT_ID, InstructAction, PROGRESS_INPUT_CLOSED, PROGRESS_INPUT_IGNORED,
     PROGRESS_INPUT_RECEIVED,
 };
-use harness_protocol::direct_input::{AnswerState, CLOSED_SESSION_ENDED, CLOSED_SESSION_LOST};
+use harness_protocol::direct_input::{
+    AnswerState, CLOSED_SESSION_ENDED, CLOSED_SESSION_LOST, NeedsInputModel,
+};
 use harness_protocol::envelope::{Authority, Envelope, EventType, Payload};
 use harness_protocol::goal::GoalStatus;
-use harness_protocol::messages::MessageMode;
+use harness_protocol::messages::{MessageMode, SendMessageRequest};
 use harness_protocol::store::event_shard;
 use harness_protocol::target::RunTarget;
 use serde_json::json;
@@ -782,6 +784,60 @@ async fn wait_for_ack<P: ControlPlane>(
     }
 }
 
+/// The full id of the model `want` names: of the routes `offered` by the question, else of the model list.
+fn asked_model(want: &Want, offered: Option<&[NeedsInputModel]>) -> Result<Option<String>, String> {
+    let Want::TryModel { model, .. } = want else {
+        return Ok(None);
+    };
+    Ok(Some(match offered {
+        Some(models) => resolve_offered(model, models)?.id.clone(),
+        None => models::builtin()
+            .find(model)
+            .map_or_else(|| model.trim().to_string(), |m| m.id.clone()),
+    }))
+}
+
+/// Issue 1502: why the run cannot switch to the model that `typed` names, on any of its routes ([`RunView::switch_refusal`]). `None` for a model that the
+/// question offers (`offered`): it is a route of the run, whatever `catalog` says.
+fn no_route(
+    catalog: &Catalog,
+    view: &RunView,
+    typed: &str,
+    offered: Option<&[NeedsInputModel]>,
+) -> Option<String> {
+    if offered.is_some_and(|m| resolve_offered(typed, m).is_ok()) {
+        return None;
+    }
+    let list = models::builtin();
+    let row = list.find(typed).or_else(|| list.find_route(typed.trim()))?;
+    let others = row.alternate_routes.iter().map(|a| &a.id);
+    let refused: Option<Vec<String>> = std::iter::once(&row.id)
+        .chain(others)
+        .map(|id| view.switch_refusal(catalog, id))
+        .collect();
+    refused?.into_iter().next()
+}
+
+/// `request` asking for `model` (`--model`), or the words that refuse it before anything is sent: a name the model list does not know, or (issue 1502) a
+/// model with no record in the Region of the run.
+fn on_model(
+    catalog: &Catalog,
+    view: &RunView,
+    request: SendMessageRequest,
+    model: Option<&str>,
+) -> Result<SendMessageRequest, String> {
+    let Some(model) = model else {
+        return Ok(request);
+    };
+    let request = ham_core::messages::with_model(request, model)
+        .map_err(|e| format!("{e}; the message was not sent"))?;
+    let refused = request.model.as_deref();
+    match refused.and_then(|id| view.switch_refusal(catalog, id)) {
+        Some(why) => Err(why),
+        None => Ok(request),
+    }
+}
+
 /// Answers the run's open question with `want`: finds the question from the run's events, checks the answer against what the question
 /// offers, sends it, and (unless `--no-wait`) waits for Cline's acknowledgement.
 pub async fn answer<P: ControlPlane>(
@@ -823,11 +879,6 @@ pub async fn answer<P: ControlPlane>(
         (None, None) => again().ok_or_else(|| AnswerError::NotWaiting(not_waiting(&view)))?,
     };
     let question = open.filter(|q| q.request_id == request_id);
-    if let Some(q) = question
-        && !q.offers(action)
-    {
-        return Err(AnswerError::Refused(not_offered(q, action)));
-    }
     // The routes of the question, also of one that has an answer already: a repeated switch must name the route the first one named.
     let offered = question.map(|q| &q.models).or_else(|| {
         view.input
@@ -835,20 +886,18 @@ pub async fn answer<P: ControlPlane>(
             .filter(|h| h.request_id == request_id)
             .map(|h| &h.models)
     });
-    let model = match (want, offered) {
-        (Want::TryModel { model, .. }, Some(models)) => Some(
-            resolve_offered(model, models)
-                .map_err(AnswerError::Refused)?
-                .id
-                .clone(),
-        ),
-        (Want::TryModel { model, .. }, None) => Some(
-            models::builtin()
-                .find(model)
-                .map_or_else(|| model.trim().to_string(), |m| m.id.clone()),
-        ),
-        _ => None,
-    };
+    let offered = offered.map(Vec::as_slice);
+    if let Want::TryModel { model, .. } = want
+        && let Some(why) = no_route(models::builtin_catalog(), &view, model, offered)
+    {
+        return Err(AnswerError::Refused(why));
+    }
+    if let Some(q) = question
+        && !q.offers(action)
+    {
+        return Err(AnswerError::Refused(not_offered(q, action)));
+    }
+    let model = asked_model(want, offered).map_err(AnswerError::Refused)?;
     let answer = InputAnswer {
         request_id: request_id.clone(),
         action,
@@ -1204,14 +1253,10 @@ async fn say_message<P: ControlPlane>(
     }
     let message_id = mint_message_id();
     let request = ham_core::messages::plain(message_id.clone(), text, mode);
-    // Issue 1281: `--model` asks for the next turn on that model, named by its full id; a name the model list does not know is refused here
-    // and nothing is sent. The stage holds it to the run's routes and its approved list.
-    let request = match model {
-        Some(m) => match ham_core::messages::with_model(request, m) {
-            Ok(r) => r,
-            Err(e) => return fail(out, format!("{e}; the message was not sent")),
-        },
-        None => request,
+    // Issue 1281: `--model` asks for the next turn on that model, named by its full id. The stage holds it to the run's routes and its approved list.
+    let request = match on_model(models::builtin_catalog(), &view, request, model) {
+        Ok(r) => r,
+        Err(e) => return fail(out, e),
     };
     // Issue 1393: `--fetch-branch` brings a branch of the run's own repository into the session before the text; a name that is no branch
     // is refused here and nothing is sent. The stage stages the branch and refuses one the repository does not hold.
@@ -1518,4 +1563,80 @@ pub async fn cmd_finish<P: ControlPlane>(
     out: &Output,
 ) -> i32 {
     cmd_answer(api, run_id, &Want::Finish, opts, json, out).await
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod model_region_tests {
+    //! Issue 1502: the Region of a run stays, so ham refuses a model with no record there before it sends the message or the answer. No shipped row has a
+    //! second Region, so the list of these tests gives Claude Opus 5.5 one.
+    use super::*;
+
+    const RUN: &str = "01M88EMAFQ41X2S6X4YFVRNTG2";
+    const OPUS: &str = "us.anthropic.claude-opus-5-5";
+    const SONNET: &str = "global.anthropic.claude-sonnet-5-5";
+
+    fn catalog() -> Catalog {
+        let text = include_str!("../../../engine/catalog/models.json");
+        let mut v: serde_json::Value = serde_json::from_str(text).unwrap();
+        let rows = v["models"].as_array_mut().unwrap();
+        for row in rows.iter_mut() {
+            row.as_object_mut().unwrap().remove("moreRegions");
+        }
+        let row = rows.iter_mut().find(|m| m["id"] == OPUS).unwrap();
+        row["moreRegions"] = json!([{"region": "us-west-2", "smokeRecordId": "test:west"}]);
+        Catalog::parse(&v.to_string()).unwrap()
+    }
+
+    /// The view of a run on Claude Opus 5.5 whose session names `region`.
+    fn view(region: &str) -> RunView {
+        let session = json!({
+            "schemaVersion": 1, "eventId": "01M5A2R7K3C9XJ4D8E6F000001", "runId": RUN, "agentId": "direct", "seq": 1, "ts": "2026-12-10T04:20:45Z",
+            "type": "session.started", "authority": "harness",
+            "payload": {"kind": "inline", "value": {"modelId": OPUS, "region": region}}
+        });
+        let mut state = RunState::new(RUN);
+        state.apply(serde_json::from_value(session).unwrap());
+        state.view()
+    }
+
+    fn message(view: &RunView, model: &str) -> Result<Option<String>, String> {
+        let plain = ham_core::messages::plain("m".into(), "go on", MessageMode::Next);
+        on_model(&catalog(), view, plain, Some(model)).map(|r| r.model)
+    }
+
+    #[test]
+    fn i1502_a_model_with_no_record_in_the_region_of_the_run_is_refused_before_it_is_sent() {
+        let want = format!(
+            "Model {SONNET} is not one of the models this run can switch to in us-west-2 ({OPUS}), so the run stays on its model."
+        );
+        let west = view("us-west-2");
+        assert_eq!(message(&west, "sonnet"), Err(want.clone()));
+        assert_eq!(
+            no_route(&catalog(), &west, "sonnet", None),
+            Some(want.clone())
+        );
+        assert_eq!(no_route(&catalog(), &west, "sonnet", Some(&[])), Some(want));
+    }
+
+    #[test]
+    fn i1502_a_model_that_the_question_offers_is_not_refused() {
+        let sonnet: NeedsInputModel = serde_json::from_value(json!({"id": SONNET})).unwrap();
+        let west = view("us-west-2");
+        assert_eq!(no_route(&catalog(), &west, "sonnet", Some(&[sonnet])), None);
+    }
+
+    /// The run's own model, a model of its Region, and a run in a Region that this list does not have for its model: the stage decides.
+    #[test]
+    fn i1502_what_the_list_cannot_refuse_goes_to_the_stage() {
+        for (region, model, id) in [
+            ("us-west-2", "opus", OPUS),
+            ("us-east-1", "sonnet", SONNET),
+            ("us-east-2", "sonnet", SONNET),
+        ] {
+            let run = view(region);
+            assert_eq!(message(&run, model), Ok(Some(id.to_string())), "{region}");
+            assert_eq!(no_route(&catalog(), &run, model, None), None, "{region}");
+        }
+    }
 }

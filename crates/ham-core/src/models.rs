@@ -30,9 +30,11 @@
 //! id, alias or route id of any list ([`Models::parse`] refuses it), [`Models::find`] and [`Models::check`] do not know it (a run record never
 //! replays it as today's model), and a start request carries the concrete id.
 
-pub use harness_protocol::api::v1::{ModelList, ModelQuota, ModelRow, QuotaState};
+use harness_protocol::api::v1::StartDirectRunRequest;
+pub use harness_protocol::api::v1::{ModelList, ModelQuota, ModelRegion, ModelRow, QuotaState};
 use harness_protocol::common::{Engine, Protocol};
 use harness_protocol::direct::{DirectModelSpec, MAX_DIRECT_ROUTES, REASONING_LEVELS};
+use harness_protocol::model_choice::{allows, not_a_route_in_sentence};
 use serde::Deserialize;
 use std::sync::OnceLock;
 
@@ -65,6 +67,17 @@ pub struct AlternateRoute {
     pub id: String,
     pub region: String,
     pub smoke_record_id: String,
+    #[serde(default)]
+    pub smoked_at: Option<String>,
+}
+
+/// Another inference Region of a row's own route (issue 1502), with a smoke record of its own. Without one a run cannot choose it.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MoreRegion {
+    pub region: String,
+    #[serde(default)]
+    pub smoke_record_id: Option<String>,
     #[serde(default)]
     pub smoked_at: Option<String>,
 }
@@ -184,7 +197,11 @@ pub struct Model {
     pub default_with_review: bool,
     pub base_model_id: String,
     pub protocol: Protocol,
+    /// The first inference Region of the row: the one of a run that names none.
     pub region: String,
+    /// The other Regions a run can name (issue 1502).
+    #[serde(default)]
+    pub more_regions: Vec<MoreRegion>,
     pub context_tokens: u32,
     pub max_output_tokens: u32,
     #[serde(default)]
@@ -239,9 +256,34 @@ impl Model {
 
     /// A passing smoke record exists, so the model may be chosen.
     pub fn selectable(&self) -> bool {
-        self.smoke_record_id
-            .as_deref()
-            .is_some_and(|s| !s.trim().is_empty())
+        recorded(self.smoke_record_id.as_deref())
+    }
+
+    /// The Regions a run can use this model in, the first one first: each has a passing smoke record.
+    pub fn regions(&self) -> Vec<&str> {
+        let more = self.more_regions.iter();
+        std::iter::once((&self.region, &self.smoke_record_id))
+            .chain(more.map(|r| (&r.region, &r.smoke_record_id)))
+            .filter(|(_, record)| recorded(record.as_deref()))
+            .map(|(region, _)| region.as_str())
+            .collect()
+    }
+
+    /// The Region of a run that names `named`: that one when the row offers it, the first of the row for a run that names none.
+    pub fn region_for<'a>(&'a self, named: Option<&'a str>) -> Result<&'a str, RegionRefusal> {
+        let Some(region) = named else {
+            return Ok(&self.region);
+        };
+        let offered = self.regions();
+        if offered.contains(&region) {
+            return Ok(region);
+        }
+        Err(RegionRefusal {
+            name: self.name.clone(),
+            id: self.id.clone(),
+            region: region.to_string(),
+            offered: offered.join(", "),
+        })
     }
 
     /// Whether a run whose AWS data review is `on` may use this model: a model that needs the review is refused while it is off, and a model
@@ -256,6 +298,26 @@ impl Model {
         Ok(())
     }
 }
+
+fn recorded(record: Option<&str>) -> bool {
+    record.is_some_and(|s| !s.trim().is_empty())
+}
+
+/// A run that names a Region its model has no passing smoke record in (issue 1502). `ham` says it before anything is sent, control-api with
+/// 422 [`REGION_NOT_OFFERED`].
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "{name} ({id}) has no passing smoke record in Region {region:?}; its Regions are: {offered} (--model-region or run.model_region names one)"
+)]
+pub struct RegionRefusal {
+    pub name: String,
+    pub id: String,
+    pub region: String,
+    pub offered: String,
+}
+
+/// The `error.code` of control-api's refusal of a Region.
+pub const REGION_NOT_OFFERED: &str = "model-region-not-offered";
 
 /// A run on a model that needs AWS data review while the run does not agree to it. `ham` makes this refusal before anything is sent
 /// (its [`Display`](std::fmt::Display) text); control-api makes it again for a request that lacks `providerSharing: true` (400
@@ -396,6 +458,76 @@ fn read_doc(text: &str) -> Result<ModelsDoc, ModelsError> {
     Ok(doc)
 }
 
+/// The other Regions of the rows (issue 1502): named once each, and none on a model that needs AWS data review.
+fn check_more_regions(models: &[Model]) -> Result<(), ModelsError> {
+    let invalid = |why: String| Err(ModelsError::Invalid(why));
+    for m in models.iter().filter(|m| !m.more_regions.is_empty()) {
+        // ham reads and switches the account's data retention mode in the stage's Region only.
+        if m.requires_provider_sharing {
+            return invalid(format!(
+                "model {} needs AWS data review, so it has one Region and no moreRegions",
+                m.id
+            ));
+        }
+        let mut regions = vec![m.region.as_str()];
+        for r in &m.more_regions {
+            if r.region.trim().is_empty() || regions.contains(&r.region.as_str()) {
+                return invalid(format!(
+                    "model {}: moreRegions holds {:?}, a blank or repeated Region",
+                    m.id, r.region
+                ));
+            }
+            regions.push(&r.region);
+        }
+    }
+    Ok(())
+}
+
+/// The other profiles of the rows, each a route of its own model with a smoke record: `seen`, the ids of the rows, with theirs.
+fn check_alternate_routes<'a>(
+    models: &'a [Model],
+    seen: &[&'a str],
+) -> Result<Vec<&'a str>, ModelsError> {
+    let invalid = |why: String| Err(ModelsError::Invalid(why));
+    let mut route_ids: Vec<&str> = seen.to_vec();
+    for m in models {
+        for a in &m.alternate_routes {
+            if a.id.trim().is_empty() || a.id.chars().any(char::is_whitespace) {
+                return invalid(format!(
+                    "model {}: alternate route id {:?} must be non-empty with no whitespace",
+                    m.id, a.id
+                ));
+            }
+            if route_ids.contains(&a.id.as_str()) {
+                return invalid(format!(
+                    "model {}: alternate route {} repeats a model or another route",
+                    m.id, a.id
+                ));
+            }
+            route_ids.push(&a.id);
+            if base_model(&a.id) != base_model(&m.id) {
+                return invalid(format!(
+                    "model {}: alternate route {} is another model, not another profile of this one",
+                    m.id, a.id
+                ));
+            }
+            if a.smoke_record_id.trim().is_empty() {
+                return invalid(format!(
+                    "model {}: alternate route {} has no passing smoke record, so it is never offered",
+                    m.id, a.id
+                ));
+            }
+            if a.region.trim().is_empty() {
+                return invalid(format!(
+                    "model {}: alternate route {} needs a Region",
+                    m.id, a.id
+                ));
+            }
+        }
+    }
+    Ok(route_ids)
+}
+
 impl Models {
     /// Parses and checks a `models.json` document and returns the default engine's list: the rows that name no engine or name the default one. The rows of another
     /// engine are the business of [`Catalog::parse`], which checks them; every caller that predates the engine dimension keeps the list it had.
@@ -469,42 +601,8 @@ impl Models {
                 ));
             }
         }
-        let mut route_ids: Vec<&str> = seen.clone();
-        for m in &doc.models {
-            for a in &m.alternate_routes {
-                if a.id.trim().is_empty() || a.id.chars().any(char::is_whitespace) {
-                    return invalid(format!(
-                        "model {}: alternate route id {:?} must be non-empty with no whitespace",
-                        m.id, a.id
-                    ));
-                }
-                if route_ids.contains(&a.id.as_str()) {
-                    return invalid(format!(
-                        "model {}: alternate route {} repeats a model or another route",
-                        m.id, a.id
-                    ));
-                }
-                route_ids.push(&a.id);
-                if base_model(&a.id) != base_model(&m.id) {
-                    return invalid(format!(
-                        "model {}: alternate route {} is another model, not another profile of this one",
-                        m.id, a.id
-                    ));
-                }
-                if a.smoke_record_id.trim().is_empty() {
-                    return invalid(format!(
-                        "model {}: alternate route {} has no passing smoke record, so it is never offered",
-                        m.id, a.id
-                    ));
-                }
-                if a.region.trim().is_empty() {
-                    return invalid(format!(
-                        "model {}: alternate route {} needs a Region",
-                        m.id, a.id
-                    ));
-                }
-            }
-        }
+        check_more_regions(&doc.models)?;
+        let route_ids = check_alternate_routes(&doc.models, &seen)?;
         // Issue 277: the next vendor's model that a content filter step names is a row of this list and of another vendor.
         for m in &doc.models {
             let Some(next) = m.content_filter_next.as_deref() else {
@@ -773,6 +871,15 @@ impl Models {
                     requires_provider_sharing: m.requires_provider_sharing,
                     // Issue 1212: the stage adds the quota it read; the compiled list carries none, so `ham models --json` prints what it always printed.
                     tpm_quota: None,
+                    more_regions: m
+                        .more_regions
+                        .iter()
+                        .map(|r| ModelRegion {
+                            region: r.region.clone(),
+                            selectable: recorded(r.smoke_record_id.as_deref()),
+                            tpm_quota: None,
+                        })
+                        .collect(),
                 })
                 .collect(),
         }
@@ -797,8 +904,19 @@ impl Models {
 
     /// [`Models::failover_routes`] for a run whose request carries AWS data review `sharing`: a model whose row has
     /// `requires_provider_sharing` is a route only for a run that is on such a model itself and has sharing on. A run on a model that needs nothing never
-    /// switches to one, whatever its setting says: it did not agree to AWS data review for that model. The chosen model's own other profiles are always routes.
+    /// switches to one, whatever its setting says: it did not agree to AWS data review for that model. The chosen model's own other profiles need no agreement.
     pub fn failover_routes_for(&self, chosen: &str, sharing: bool) -> Vec<DirectModelSpec> {
+        self.failover_routes_in(chosen, sharing, None)
+    }
+
+    /// [`Models::failover_routes_for`] of a run in the Region `named`, else the first of the chosen model's row: a run stays in its Region (issue 1502), so
+    /// every route is one there.
+    fn failover_routes_in(
+        &self,
+        chosen: &str,
+        sharing: bool,
+        named: Option<&str>,
+    ) -> Vec<DirectModelSpec> {
         let Some(home) = self
             .models
             .iter()
@@ -806,6 +924,7 @@ impl Models {
         else {
             return Vec::new();
         };
+        let region = named.unwrap_or(&home.region);
         let allow_sharing = sharing && home.requires_provider_sharing;
         let others: Vec<&Model> = self
             .models
@@ -821,15 +940,15 @@ impl Models {
         let mut own_vendor: Vec<DirectModelSpec> = others
             .iter()
             .filter(|m| m.vendor == home.vendor)
-            .flat_map(|m| routes_of(m))
+            .flat_map(|m| routes_in(m, region))
             .collect();
         let left_out = own_vendor.split_off(own_vendor.len().min(SAME_VENDOR_ROUTES_MAX));
         let other_vendors = others
             .iter()
             .filter(|m| m.vendor != home.vendor)
-            .flat_map(|m| routes_of(m));
+            .flat_map(|m| routes_in(m, region));
         let mut out: Vec<DirectModelSpec> = Vec::new();
-        for spec in routes_of(home)
+        for spec in routes_in(home, region)
             .into_iter()
             .chain(own_vendor)
             .chain(other_vendors)
@@ -852,6 +971,17 @@ impl Models {
     /// routes of a model whose switch with the member was not measured). `chosen` is a model id or the id of one of its alternate routes; an
     /// unknown id has no chain.
     pub fn content_filter_chain_for(&self, chosen: &str, sharing: bool) -> Vec<ChainStep> {
+        self.content_filter_chain_in(chosen, sharing, None)
+    }
+
+    /// [`Models::content_filter_chain_for`] of a run in the Region `named`, else the first of the chosen model's row (issue 1502): a row with no route there
+    /// is skipped as one that is not selectable.
+    fn content_filter_chain_in(
+        &self,
+        chosen: &str,
+        sharing: bool,
+        named: Option<&str>,
+    ) -> Vec<ChainStep> {
         let Some(home) = self
             .models
             .iter()
@@ -860,7 +990,8 @@ impl Models {
             return Vec::new();
         };
         let allow_sharing = sharing && home.requires_provider_sharing;
-        let failover = self.failover_routes_for(chosen, sharing);
+        let region = named.unwrap_or(&home.region);
+        let failover = self.failover_routes_in(chosen, sharing, named);
         let mut vendors: Vec<&str> = vec![home.vendor.as_str()];
         let mut held: Vec<&Model> = vec![home];
         let mut out: Vec<ChainStep> = Vec::new();
@@ -878,7 +1009,8 @@ impl Models {
                 break;
             }
             at = next;
-            let usable = next.selectable()
+            let routes = routes_in(next, region);
+            let usable = !routes.is_empty()
                 && (allow_sharing || !next.requires_provider_sharing)
                 && !held.iter().any(|h| switch_unmeasured(&h.id, &next.id));
             if !usable {
@@ -896,7 +1028,7 @@ impl Models {
                 .collect();
             out.push(ChainStep {
                 model_id: next.id.clone(),
-                routes: routes_of(next),
+                routes,
                 leaves_out,
             });
         }
@@ -1095,6 +1227,52 @@ impl Catalog {
 }
 
 impl Catalog {
+    /// The failover routes of the run `r` starts ([`Catalog::failover_routes_for`]), all in the Region of the run (issue 1502).
+    pub fn failover_of(&self, r: &StartDirectRunRequest) -> Vec<DirectModelSpec> {
+        let sharing = r.provider_sharing == Some(true);
+        self.for_engine(Engine::or_default(r.engine))
+            .map(|l| l.failover_routes_in(&r.model, sharing, r.model_region.as_deref()))
+            .unwrap_or_default()
+    }
+
+    /// The chain of vendors of the run `r` starts ([`Catalog::content_filter_chain_for`]), all in the Region of the run (issue 1502).
+    pub fn content_filter_chain_of(&self, r: &StartDirectRunRequest) -> Vec<ChainStep> {
+        let sharing = r.provider_sharing == Some(true);
+        self.for_engine(Engine::or_default(r.engine))
+            .map(|l| l.content_filter_chain_in(&r.model, sharing, r.model_region.as_deref()))
+            .unwrap_or_default()
+    }
+
+    /// Whether `id` is a route of `engine` in `region` (issue 1502); `None` for a model that engine does not list.
+    pub fn has_route_in(&self, engine: Engine, id: &str, region: &str) -> Option<bool> {
+        let row = self.for_engine(engine)?.find_route(id)?;
+        Some(routes_in(row, region).iter().any(|r| r.id == id))
+    }
+
+    /// Issue 1502: the sentence that refuses `asked` to a run of `engine` on `own` in the Region `region` (`None`: the first of its row), whose approved
+    /// list is `allowed`: it is no route of the run. `None`: the run can switch to it. The stage and `ham` both say it.
+    pub fn switch_refusal(
+        &self,
+        engine: Engine,
+        (own, region): (&str, Option<&str>),
+        sharing: bool,
+        allowed: &[String],
+        asked: &str,
+    ) -> Option<String> {
+        let list = self.for_engine(engine);
+        let others = list.map(|l| l.failover_routes_in(own, sharing, region));
+        let routes: Vec<String> = std::iter::once(own.to_string())
+            .chain(others.unwrap_or_default().into_iter().map(|m| m.id))
+            .filter(|m| allows(allowed, m))
+            .collect();
+        if routes.iter().any(|id| id == asked) {
+            return None;
+        }
+        let first = || Some(list?.find_route(own)?.region.as_str());
+        let region = region.or_else(first).unwrap_or("its Region");
+        Some(not_a_route_in_sentence(asked, region, &routes))
+    }
+
     /// Issue 277: the chain of a run of `engine` on `chosen` ([`Models::content_filter_chain_for`] of that engine's list): the chain never mixes the
     /// rows of two engines. Empty for an engine with no rows.
     pub fn content_filter_chain_for(
@@ -1129,6 +1307,16 @@ pub fn builtin() -> &'static Models {
 pub fn own_list(id: &str) -> Option<&'static Models> {
     crate::engines::models_only_of(id)?;
     builtin_catalog().for_engine(Engine::new(id).ok()?)
+}
+
+/// The row of `model` on `engine`: each engine has smoke records of its own, so its row may offer other Regions (issue 1502). `model` itself when the
+/// engine lists no such model, and for the default engine, whose list it comes from.
+pub fn row_on(engine: Engine, model: &Model) -> &Model {
+    Some(engine)
+        .filter(|e| *e != Engine::DEFAULT)
+        .and_then(|e| builtin_catalog().for_engine(e))
+        .and_then(|l| l.models().iter().find(|m| m.id == model.id))
+        .unwrap_or(model)
 }
 
 /// Which layer a chosen model came from.
@@ -1237,6 +1425,9 @@ pub enum ModelError {
     /// Issue 1281: the chosen model is not on the run's approved list (`run.allowed_models`): the sentence the stage refuses it with.
     #[error("{sentence}")]
     NotAllowed { sentence: String },
+    /// Issue 1502: the chosen model has no passing smoke record in the Region the run names.
+    #[error(transparent)]
+    Region(RegionRefusal),
 }
 
 /// The model for a run: `flag` (an explicit `--model` value, even an empty one), else `prefs.env`, else `prefs.config`, else the
@@ -1605,7 +1796,7 @@ pub fn render_models_with(
             notes.push("pending: no passing smoke record, not selectable".into());
         }
         // Issue 1212: the stage read the model's tokens-per-minute quota in its own account and it is 0, so a run on it is refused.
-        if let Some(q) = m.tpm_quota.as_ref().filter(|q| q.state == QuotaState::Zero) {
+        if let Some(q) = m.zero_everywhere() {
             notes.push(format!(
                 "cannot run on this stage: tokens-per-minute quota {} is 0 in account {} ({})",
                 q.code, q.account, q.region
@@ -1634,14 +1825,8 @@ pub fn render_models_with(
             ));
         }
     }
-    if list.models.iter().any(|m| m.requires_provider_sharing) {
-        out.push_str(
-            &format!(
-                "\nAWS data review:\n  A model marked \"needs AWS data review\" can be chosen only with run.provider_sharing on (`ham config set run.provider_sharing on`, or --provider-sharing on for one run).\n  With it on, {}.\n  The AWS account must also be in a mode that lets the model run (aws_review, or the legacy mode provider_data_share, which needs no change); before such a run ham switches default or inherit to aws_review with your credentials, and `ham doctor` shows the mode.\n",
-                crate::sharing::MEANING
-            ),
-        );
-    }
+    out.push_str(&regions_block(list, lead));
+    out.push_str(&review_block(list));
     out.push_str(&quota_block(list));
     let own = own_list(engine.as_str()).unwrap_or_else(builtin).models();
     let named = |f: fn(&Model) -> bool| own.iter().find(|m| f(m)).map(|m| m.name.as_str());
@@ -1657,21 +1842,50 @@ pub fn render_models_with(
     out
 }
 
+/// The models by their Regions (issue 1502), one line for the models that share a list; `lead` names the engine of a row where the list has two.
+fn regions_block(list: &ModelList, lead: impl Fn(&ModelRow) -> String) -> String {
+    let mut regions: Vec<(String, Vec<&str>)> = Vec::new();
+    for m in &list.models {
+        let of = m.regions().map(|(region, smoked)| {
+            let pending = if smoked { "" } else { " (pending)" };
+            format!("{region}{pending}")
+        });
+        let of = lead(m) + &of.collect::<Vec<_>>().join(", ");
+        let name = m.alias.as_deref().unwrap_or(&m.id);
+        match regions.iter_mut().find(|(r, _)| *r == of) {
+            Some((_, names)) => names.push(name),
+            None => regions.push((of, vec![name])),
+        }
+    }
+    let mut out = String::from("\nRegions (a run uses the first; --model-region names another):\n");
+    for (of, names) in regions {
+        out.push_str(&format!("  {of}: {}\n", names.join(", ")));
+    }
+    out
+}
+
+/// What the note "needs AWS data review" asks for, when a row has it.
+fn review_block(list: &ModelList) -> String {
+    if !list.models.iter().any(|m| m.requires_provider_sharing) {
+        return String::new();
+    }
+    format!(
+        "\nAWS data review:\n  A model marked \"needs AWS data review\" can be chosen only with run.provider_sharing on (`ham config set run.provider_sharing on`, or --provider-sharing on for one run).\n  With it on, {}.\n  The AWS account must also be in a mode that lets the model run (aws_review, or the legacy mode provider_data_share, which needs no change); before such a run ham switches default or inherit to aws_review with your credentials, and `ham doctor` shows the mode.\n",
+        crate::sharing::MEANING
+    )
+}
+
 /// Issue 1212: the block under the table of `ham models --server` that names each model whose tokens-per-minute quota the stage read as 0 (a run on it is refused)
 /// and each model whose quota it could not read, with the reason; each model once, whatever the engines that list it. Empty for a list whose rows carry no
 /// quota (the compiled list, and a stage before protocol 1.82.0) or whose quotas are all above 0.
 pub fn quota_block(list: &ModelList) -> String {
-    let mut seen: Vec<(&str, &str)> = Vec::new();
     let mut lines: Vec<String> = Vec::new();
-    for m in &list.models {
-        let Some(q) = m.tpm_quota.as_ref() else {
-            continue;
-        };
-        if q.state == QuotaState::Available || seen.contains(&(m.id.as_str(), q.code.as_str())) {
-            continue;
-        }
-        seen.push((m.id.as_str(), q.code.as_str()));
-        lines.push(match q.state {
+    let quotas = list
+        .models
+        .iter()
+        .flat_map(|m| m.quotas().map(move |q| (m, q)));
+    for (m, q) in quotas.filter(|(_, q)| q.state != QuotaState::Available) {
+        let line = match q.state {
             QuotaState::Zero => format!(
                 "  {} ({}): quota {} is 0 in account {} ({}); a run on it is refused. The account owner can raise it in Service Quotas.",
                 m.name, m.id, q.code, q.account, q.region
@@ -1685,7 +1899,10 @@ pub fn quota_block(list: &ModelList) -> String {
                 q.region,
                 q.reason.as_deref().unwrap_or("no reason given")
             ),
-        });
+        };
+        if !lines.contains(&line) {
+            lines.push(line);
+        }
     }
     if lines.is_empty() {
         return String::new();
@@ -1711,6 +1928,17 @@ pub fn routes_of(m: &Model) -> Vec<DirectModelSpec> {
     };
     let mut v = vec![spec(&m.id, &m.region)];
     v.extend(m.alternate_routes.iter().map(|a| spec(&a.id, &a.region)));
+    v
+}
+
+/// The routes of `m` in `region` (issue 1502): its own route when it has a smoke record there, and its other profiles of that Region.
+fn routes_in(m: &Model, region: &str) -> Vec<DirectModelSpec> {
+    let mut v = routes_of(m);
+    let own = v.first_mut().filter(|_| m.regions().contains(&region));
+    if let Some(own) = own {
+        own.region = region.to_string();
+    }
+    v.retain(|r| r.region == region);
     v
 }
 

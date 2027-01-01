@@ -707,6 +707,7 @@ impl<P: ControlPlane> Backends<P> {
         skip: &str,
         model: &str,
         engine: Option<harness_protocol::common::Engine>,
+        region: Option<&str>,
     ) -> Vec<(String, ModelRead)> {
         if !self.multi() {
             return Vec::new();
@@ -766,7 +767,7 @@ impl<P: ControlPlane> Backends<P> {
                     }
                     Some(Ok(resp)) => {
                         match serde_json::from_slice::<ham_core::models::ModelList>(&resp.body) {
-                            Ok(list) => model_read_of(&list, model, engine),
+                            Ok(list) => model_read_of(&list, model, engine, region),
                             Err(e) => ModelRead::NotRead(format!("unreadable answer: {e}")),
                         }
                     }

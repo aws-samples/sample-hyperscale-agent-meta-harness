@@ -60,6 +60,7 @@ fn the_direct_request_round_trips_with_rules_nudge_and_base_ref() {
     let r = StartDirectRunRequest {
         check_wait_s: None,
         required_base_sha: None,
+        model_region: None,
         test_account: None,
         allowed_models: Vec::new(),
         pr_into_base: None,
@@ -235,6 +236,7 @@ fn row(id: &str, alias: Option<&str>, note: Option<&str>) -> ModelRow {
         selectable: true,
         default: alias == Some("one"),
         default_with_review: false,
+        more_regions: Vec::new(),
         note: note.map(str::to_string),
         engine: None,
         requires_provider_sharing: false,

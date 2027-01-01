@@ -36,6 +36,8 @@ enum List {
     Fine,
     /// The same list with the quota of GLM 5.3 at 0.
     GlmZero,
+    /// The same list with GLM 5.3 in another Region than this build's.
+    GlmElsewhere,
     /// HTTP 500.
     Broken,
 }
@@ -82,6 +84,10 @@ fn list_json(list: List) -> Value {
         let zero = matches!(list, List::GlmZero) && row["id"] == GLM;
         row["tpmQuota"] = json!({"code": "L-0123ABCD", "account": "222222222222", "region": "us-east-1",
             "state": if zero { "zero" } else { "available" }, "value": if zero { 0 } else { 30_000_000 }});
+        if matches!(list, List::GlmElsewhere) && row["id"] == GLM {
+            row["region"] = json!("eu-west-1");
+            row["tpmQuota"]["region"] = json!("eu-west-1");
+        }
     }
     v
 }
@@ -322,6 +328,23 @@ async fn r4b_a_backend_whose_quota_of_the_model_is_zero_too_is_not_offered() {
         r.err
     );
     assert!(s.writes().is_empty(), "{:?}", s.calls());
+}
+
+/// Issue 1502: a run that names its Region is offered no backend whose list has the model in other Regions alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn i1502_a_backend_without_the_region_of_the_run_is_not_offered() {
+    for (extra, offered) in [(&[][..], true), (&["--model-region", "us-east-1"], false)] {
+        let (w, s) = (
+            serve(work(true)).await,
+            serve(spare(List::GlmElsewhere)).await,
+        );
+        let h = home("i1502-region", &two(&w.endpoint, &s.endpoint));
+        let r = run(&h, &start(extra)).await;
+        assert_eq!(r.code, 1, "{}", r.err);
+        let lines = rule_lines(&r.err);
+        assert_eq!(lines.len(), 1, "{}", r.err);
+        assert_eq!(lines[0].contains("--backend spare"), offered, "{}", r.err);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

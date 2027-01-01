@@ -112,7 +112,8 @@ pub(crate) fn validate(a: &InputAnswer, engine: &str) -> Result<(), Reply> {
 
 /// The catalog check of a `try_model` target: a route (the model's own or an alternate one) of a model with a passing smoke
 /// record. The question's `models` list holds the run's routes, alternates included, so the check accepts what the question
-/// offers; agentd then checks the id against the routes of this run (`input-ignored bad-model`).
+/// offers. A route the question does not offer is held to the stored request then ([`crate::messages::admit_answer`]), and agentd checks the id against the
+/// routes of its session (`input-ignored bad-model`).
 pub(crate) fn check_model(model: &str) -> Result<(), Reply> {
     // Before the run is read the engine is not known: the model must be a choice of some engine of the catalog, and the refusal is Cline's (the first
     // list) when no engine takes it. The run's own engine is checked once the run is read ([`check_model_for`]).
@@ -496,15 +497,25 @@ pub struct NewestEvent {
     pub ts: String,
 }
 
+/// What [`active_tail`] gives.
+pub(crate) type Tail = (Asked, Option<NewestEvent>);
+
 /// What one tail read of an active run's direct-agent shard gives the run list: its last question (`needsInput` while it is open,
 /// `answeredInput` once it has an answer), folded, and the newest event (its `ts` is the run's last activity; issue 1350: its id and `ts` are the summary's `progress`).
+/// Issue 1548: a page of the list takes the events as they were up to a second ago, a read of one run (`fresh`) as they are now.
 pub(crate) async fn active_tail<S: Store>(
     store: &S,
     run_id: &str,
-) -> Result<(Asked, Option<NewestEvent>), StoreError> {
-    let mut events = store
-        .latest_events(run_id, direct_shard(), TAIL_EVENTS)
-        .await?;
+    fresh: bool,
+) -> Result<Tail, StoreError> {
+    let tail = async |shard, limit| {
+        if fresh {
+            store.latest_events(run_id, shard, limit).await
+        } else {
+            store.recent_events(run_id, shard, limit).await
+        }
+    };
+    let mut events = tail(direct_shard(), TAIL_EVENTS).await?;
     let newest = events.last().map(|e| NewestEvent {
         event_id: e.event_id.clone(),
         ts: e.ts.clone(),
@@ -515,7 +526,8 @@ pub(crate) async fn active_tail<S: Store>(
     // that is on the harness shard. It is read for a run that shows a question only, so a run without one costs one read as before.
     // Issue 1375: the service's word that it accepted an answer is on that shard too.
     if asked != Asked::default() {
-        events.extend(harness_tail(store, run_id).await?);
+        let service = event_shard(Authority::Harness, None);
+        events.extend(tail(service, HARNESS_TAIL_EVENTS).await?);
         asked = asked_in(&events);
     }
     Ok((asked, newest))

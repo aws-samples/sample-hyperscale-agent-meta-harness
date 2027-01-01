@@ -14,7 +14,11 @@ use harness_protocol::common::{is_ulid, rfc3339_of_unix};
 use harness_protocol::goal::GoalStatus;
 use harness_protocol::target::RepoTarget;
 use serde_json::{Value, json};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
+use tokio::sync::{Notify, Semaphore};
+use tokio::task::JoinSet;
 
 /// The code of a repository of the allowlist that someone deleted.
 pub(crate) const GONE: &str = "RepositoryDoesNotExistException";
@@ -22,17 +26,13 @@ pub(crate) const GONE: &str = "RepositoryDoesNotExistException";
 const CLOSED: &str = "InvalidPullRequestStatusUpdateException";
 /// The code of a stage with no AWS account behind it (a stand-in).
 pub(crate) const NO_ACCOUNT: &str = "no-account";
+/// How many repositories are read at once.
+pub(crate) const AT_ONCE: usize = 16;
 
 /// An operation CodeCommit did not do: its error code and one sentence for the person.
 pub(crate) struct Refused {
     pub code: String,
     pub said: String,
-}
-
-impl From<Refused> for String {
-    fn from(r: Refused) -> Self {
-        r.said
-    }
 }
 
 /// The error code of an answer, without the namespace in front of it; empty for an answer that is no error.
@@ -82,45 +82,51 @@ async fn ask<P: ControlPlane>(
 const WAITS: u32 = 60;
 const WAIT: Duration = Duration::from_secs(5);
 
-/// Where the person reads, once, that CodeCommit asks to slow down and the command goes on; without it a call is not asked again.
-#[derive(Default)]
-pub(crate) struct Patience<'a>(Option<&'a Output>, bool);
+/// How often `ham pr close` says that it still works (issue 1541).
+const WORD: Duration = Duration::from_secs(10);
 
-impl Patience<'_> {
-    async fn ask<P: ControlPlane>(
-        &mut self,
-        api: &Api<P>,
-        operation: &str,
-        input: &Value,
-    ) -> Result<Value, Refused> {
-        if let Some(out) = self.0 {
-            for _ in 0..WAITS {
-                match ask(api, operation, input).await {
-                    Err(e) if is_throttle_code(&e.code) => {}
-                    answer => return answer,
-                }
-                if !std::mem::replace(&mut self.1, true) {
-                    out.err_line(
-                        "ham: CodeCommit asks to slow down; this goes on and takes longer",
-                    );
-                }
-                tokio::time::sleep(WAIT).await;
+/// What `ham pr close` is at, shared by what reads at once.
+#[derive(Default)]
+pub(crate) struct Work {
+    read: AtomicUsize,
+    /// The allowlist is read, so `left` counts.
+    listed: AtomicBool,
+    left: AtomicUsize,
+    closed: AtomicUsize,
+    /// CodeCommit asked to slow down.
+    slow: Notify,
+}
+
+/// [`ask`], again for as long as CodeCommit asks to slow down; without `work` a call is not asked again.
+async fn patient<P: ControlPlane>(
+    api: &Api<P>,
+    operation: &str,
+    input: &Value,
+    work: Option<&Work>,
+) -> Result<Value, Refused> {
+    if let Some(work) = work {
+        for _ in 0..WAITS {
+            match ask(api, operation, input).await {
+                Err(e) if is_throttle_code(&e.code) => {}
+                answer => return answer,
             }
+            work.slow.notify_one();
+            tokio::time::sleep(WAIT).await;
         }
-        ask(api, operation, input).await
     }
+    ask(api, operation, input).await
 }
 
 /// The ids of the open pull requests of the repository `name`.
 pub(crate) async fn open_ids<P: ControlPlane>(
     api: &Api<P>,
     name: &str,
-    patience: &mut Patience<'_>,
+    work: Option<&Work>,
 ) -> Result<Vec<String>, Refused> {
     let mut input = json!({"repositoryName": name, "pullRequestStatus": "OPEN"});
     let mut ids = Vec::new();
     loop {
-        let page = patience.ask(api, "ListPullRequests", &input).await?;
+        let page = patient(api, "ListPullRequests", &input, work).await?;
         let of_page = page["pullRequestIds"].as_array().into_iter().flatten();
         ids.extend(of_page.filter_map(Value::as_str).map(str::to_string));
         match page["nextToken"].as_str() {
@@ -139,7 +145,7 @@ pub(crate) fn name_of(target: RepoTarget) -> Option<String> {
 }
 
 /// Whether the run ended, read as its owner and else as an operator. A run the stage does not know, or does not show to the caller, has not.
-async fn ended<P: ControlPlane>(api: &Api<P>, run_id: &str) -> Result<bool, String> {
+async fn ended<P: ControlPlane>(api: &Api<P>, run_id: &str) -> Result<bool, Refused> {
     let read = match api.get_run(run_id).await {
         Err(e) if e.status() == Some(404) => api.admin_run(run_id).await,
         read => read,
@@ -147,13 +153,38 @@ async fn ended<P: ControlPlane>(api: &Api<P>, run_id: &str) -> Result<bool, Stri
     match read {
         Ok(d) => Ok(d.summary.status != GoalStatus::Active),
         Err(e) if matches!(e.status(), Some(403 | 404)) => Ok(false),
-        Err(e) => Err(format!("run {run_id}: {e}")),
+        Err(e) => Err(Refused {
+            code: String::new(),
+            said: format!("run {run_id}: {e}"),
+        }),
     }
 }
 
 /// `ham pr close`.
 pub async fn close<P: ControlPlane>(api: &Api<P>, c: &PrClose, json: bool, out: &Output) -> i32 {
-    match close_old(api, c, json, out).await {
+    let work = Arc::new(Work::default());
+    let mut closing = std::pin::pin!(close_old(api, c, json, out, &work));
+    let mut told = false;
+    let ended = loop {
+        tokio::select! {
+            ended = &mut closing => break ended,
+            () = work.slow.notified(), if !told => {
+                told = true;
+                out.err_line("ham: CodeCommit asks to slow down; this goes on and takes longer");
+            }
+            () = tokio::time::sleep(WORD) => out.err_line(if work.listed.load(Ordering::Relaxed) {
+                format!(
+                    "ham: still working: pull requests read: {}, closed: {}; repositories left: {}",
+                    work.read.load(Ordering::Relaxed),
+                    work.closed.load(Ordering::Relaxed),
+                    work.left.load(Ordering::Relaxed)
+                )
+            } else {
+                "ham: still working: the list of repositories is being read".to_string()
+            }),
+        }
+    };
+    match ended {
         Ok(()) => 0,
         Err(said) => {
             let said = sanitize_line(&said);
@@ -164,11 +195,43 @@ pub async fn close<P: ControlPlane>(api: &Api<P>, c: &PrClose, json: bool, out: 
     }
 }
 
+/// The pull requests of `name` that `ham pr close` closes, and how many older ones stay open.
+async fn old_of<P: ControlPlane>(
+    api: &Api<P>,
+    name: &str,
+    before: u64,
+    work: &Work,
+) -> Result<(Vec<Value>, usize), Refused> {
+    let (mut old, mut left_open) = (Vec::new(), 0);
+    for id in open_ids(api, name, Some(work)).await? {
+        let input = json!({"pullRequestId": id});
+        let pr = patient(api, "GetPullRequest", &input, Some(work)).await?;
+        work.read.fetch_add(1, Ordering::Relaxed);
+        let pr = &pr["pullRequest"];
+        let source = pr["pullRequestTargets"][0]["sourceReference"].as_str();
+        let run_id = source.and_then(|s| s.strip_prefix("refs/heads/harness/"));
+        let created = pr["creationDate"].as_f64().map(|s| s as u64);
+        match (run_id, created) {
+            (Some(run_id), Some(at)) if is_ulid(run_id) && at < before => {
+                if ended(api, run_id).await? {
+                    let at = rfc3339_of_unix(i64::try_from(at).unwrap_or_default());
+                    old.push(json!({"repository": name, "pullRequestId": id, "runId": run_id, "createdAt": at, "closed": false}));
+                } else {
+                    left_open += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok((old, left_open))
+}
+
 async fn close_old<P: ControlPlane>(
     api: &Api<P>,
     c: &PrClose,
     json: bool,
     out: &Output,
+    work: &Arc<Work>,
 ) -> Result<(), String> {
     let api = crate::sharing::aimed(api, Followed::default()).await?;
     let names = match &c.repo {
@@ -181,33 +244,30 @@ async fn close_old<P: ControlPlane>(
         }
     };
     let before = crate::doctor::unix_now().saturating_sub(c.older_than_days.saturating_mul(86_400));
-    let (mut old, mut left_open) = (Vec::new(), 0);
-    let mut patience = Patience(Some(out), false);
-    for name in names {
-        let ids = match open_ids(&api, &name, &mut patience).await {
-            Err(e) if e.code == GONE && c.repo.is_none() => continue,
-            ids => ids.map_err(|e| format!("cc:{name}: {}", e.said))?,
-        };
-        for id in ids {
-            let input = json!({"pullRequestId": id});
-            let pr = patience.ask(&api, "GetPullRequest", &input).await?;
-            let pr = &pr["pullRequest"];
-            let source = pr["pullRequestTargets"][0]["sourceReference"].as_str();
-            let run_id = source.and_then(|s| s.strip_prefix("refs/heads/harness/"));
-            let created = pr["creationDate"].as_f64().map(|s| s as u64);
-            match (run_id, created) {
-                (Some(run_id), Some(at)) if is_ulid(run_id) && at < before => {
-                    if ended(&api, run_id).await? {
-                        let at = rfc3339_of_unix(i64::try_from(at).unwrap_or_default());
-                        old.push(json!({"repository": name, "pullRequestId": id, "runId": run_id, "createdAt": at, "closed": false}));
-                    } else {
-                        left_open += 1;
-                    }
-                }
-                _ => {}
-            }
+    work.left.store(names.len(), Ordering::Relaxed);
+    work.listed.store(true, Ordering::Relaxed);
+    let turns = Arc::new(Semaphore::new(AT_ONCE));
+    let mut set = JoinSet::new();
+    for (i, name) in names.into_iter().enumerate() {
+        let (api, work, turns) = (api.clone(), work.clone(), turns.clone());
+        set.spawn(async move {
+            let _turn = turns.acquire().await;
+            let found = old_of(&api, &name, before, &work).await;
+            work.left.fetch_sub(1, Ordering::Relaxed);
+            (i, name, found)
+        });
+    }
+    let mut read = Vec::new();
+    while let Some(one) = set.join_next().await {
+        match one.map_err(|e| e.to_string())? {
+            (_, _, Err(e)) if e.code == GONE && c.repo.is_none() => {}
+            (i, _, Ok(found)) => read.push((i, found)),
+            (_, name, Err(e)) => return Err(format!("cc:{name}: {}", e.said)),
         }
     }
+    read.sort_unstable_by_key(|(i, _)| *i); // the order of the allowlist
+    let left_open: usize = read.iter().map(|(_, (_, n))| n).sum();
+    let mut old: Vec<Value> = read.into_iter().flat_map(|(_, (old, _))| old).collect();
     let mut stopped = None;
     for pr in &mut old {
         let word = |member: &str| pr[member].as_str().unwrap_or_default().to_string();
@@ -220,7 +280,7 @@ async fn close_old<P: ControlPlane>(
         );
         if c.yes {
             let input = json!({"pullRequestId": id, "pullRequestStatus": "CLOSED"});
-            let answer = patience.ask(&api, "UpdatePullRequestStatus", &input).await;
+            let answer = patient(&api, "UpdatePullRequestStatus", &input, Some(work)).await;
             match answer {
                 // It is closed already: someone closed or merged it since the list, or the answer of an earlier try was lost.
                 Err(e) if e.code != CLOSED => {
@@ -230,6 +290,7 @@ async fn close_old<P: ControlPlane>(
                 _ => {}
             }
             pr["closed"] = json!(true);
+            work.closed.fetch_add(1, Ordering::Relaxed);
         }
         if !json {
             out.out_line(format!("{}{line}", if c.yes { "closed " } else { "" }));

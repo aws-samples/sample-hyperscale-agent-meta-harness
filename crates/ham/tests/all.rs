@@ -963,3 +963,7 @@ mod i1527_report_shown;
 
 mod i1544_full_repository;
 mod i637_machine_shown;
+
+mod i1502_model_region;
+
+mod i1548_one_run_read;

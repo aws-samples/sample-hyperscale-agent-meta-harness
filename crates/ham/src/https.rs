@@ -6,6 +6,7 @@
 use crate::http::{ControlPlane, Response, RetentionAnswer, TransportError, redact_url};
 use crate::sigv4::{Signer, error_chain};
 use bytes::Bytes;
+use ham_core::throttle::{jittered, later_status};
 use http_body_util::{BodyExt, Full};
 use hyper_rustls::HttpsConnector;
 use hyper_util::client::legacy::Client;
@@ -14,8 +15,10 @@ use hyper_util::rt::TokioExecutor;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::pin::Pin;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 use std::time::Duration;
+use tokio::time::Instant;
 
 /// A `/v1` call answers within this time or is a timeout.
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(30);
@@ -28,7 +31,15 @@ pub struct HttpsPlane {
     client: Client<HttpsConnector<HttpConnector>, Full<Bytes>>,
     /// The same connector for a PUT whose body is a file read as the connection takes it (issue 1146).
     upload_client: Client<HttpsConnector<HttpConnector>, FileBody>,
+    /// Issue 1548: until when the stage, which refused a call with a wait (`Retry-After`), is asked nothing more.
+    busy: Mutex<Option<Instant>>,
+    /// Issue 1548: the part of a named wait that this client adds to it, 0 to 1. Drawn once: of a draw for each refused call the latest would
+    /// count, which is close to 1 for every client with many calls.
+    share: f64,
 }
+
+/// Issue 1548: the longest wait of a stage that `ham` keeps to, in seconds.
+const MAX_BUSY_S: u64 = 60;
 
 /// The body of a PUT of one file (issue 1146): the file read in pieces of 1 MiB as the connection takes them, with its exact length, so a file
 /// of gigabytes is never held in memory. A file that ends before its length is an error: it changed after `ham` read it.
@@ -158,6 +169,8 @@ impl HttpsPlane {
             signer,
             client: Client::builder(TokioExecutor::new()).build(https.clone()),
             upload_client: Client::builder(TokioExecutor::new()).build(https),
+            busy: Mutex::default(),
+            share: jittered(Duration::from_secs(1)).as_secs_f64(),
         })
     }
 
@@ -172,6 +185,21 @@ impl HttpsPlane {
     ) -> Result<Response, TransportError> {
         exchange(&self.client, req, what, timeout, stage_host).await
     }
+
+    fn busy(&self) -> MutexGuard<'_, Option<Instant>> {
+        self.busy.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Issue 1548: how long a stage that answered `r` is asked nothing: the wait it named with a refusal (429 or 5xx), and the client's `share` of
+/// it again, so the clients it refused together do not come back together. `None` for any other answer.
+fn busy_for(r: &Response, share: f64) -> Option<Duration> {
+    let named = r
+        .headers
+        .get("retry-after")
+        .filter(|_| later_status(r.status));
+    let wait = Duration::from_secs(named?.parse::<u64>().ok()?.min(MAX_BUSY_S));
+    Some(wait + wait.mul_f64(share))
 }
 
 /// One request through `client` and its whole answer within `timeout`; see [`HttpsPlane::send`] for `stage_host`.
@@ -306,6 +334,14 @@ impl ControlPlane for HttpsPlane {
         let what = format!("{method} {}", redact_url(&url));
         let uri = check_url(&url)?;
         let host = uri.host().unwrap_or_default().to_string();
+        // A refusal that arrives while this call sleeps can move the end of the wait, so it looks again.
+        loop {
+            let busy = *self.busy();
+            let Some(until) = busy.filter(|until| *until > Instant::now()) else {
+                break;
+            };
+            tokio::time::sleep_until(until).await;
+        }
         let signed = self.signer.sign(method, &url, headers, &body).await?;
         let mut builder = http::Request::builder().method(method).uri(uri);
         for (k, v) in headers.iter().chain(signed.iter()) {
@@ -317,6 +353,10 @@ impl ControlPlane for HttpsPlane {
         let answer = self.send(req, &what, CALL_TIMEOUT, Some(&host)).await?;
         // Every answer of the control plane says which backend sent it (the tag on each screen reads it); a presigned fetch below is S3's.
         crate::version::note_answer(answer.status, &answer.headers);
+        if let Some(wait) = busy_for(&answer, self.share) {
+            let mut busy = self.busy();
+            *busy = (*busy).max(Some(Instant::now() + wait));
+        }
         Ok(answer)
     }
 
@@ -371,5 +411,40 @@ impl ControlPlane for HttpsPlane {
             None,
         )
         .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    #[test]
+    fn i1548_only_a_refusal_with_a_wait_makes_a_wait_and_never_more_than_two_minutes() {
+        let of = |status, wait: Option<&str>, share| {
+            let r = Response {
+                status,
+                headers: wait
+                    .map(|w| ("retry-after".into(), w.into()))
+                    .into_iter()
+                    .collect(),
+                body: Vec::new(),
+            };
+            busy_for(&r, share).map(|w| w.as_secs())
+        };
+        for (status, wait) in [
+            (200, Some("5")),
+            (409, Some("120")),
+            (503, None),
+            (503, Some("soon")),
+        ] {
+            assert_eq!(of(status, wait, 1.0), None, "{status} {wait:?}");
+        }
+        for status in [429, 503] {
+            assert_eq!(of(status, Some("5"), 0.0), Some(5), "{status}");
+            assert_eq!(of(status, Some("5"), 1.0), Some(10), "{status}");
+        }
+        assert_eq!(of(503, Some("18446744073709551615"), 1.0), Some(120));
     }
 }

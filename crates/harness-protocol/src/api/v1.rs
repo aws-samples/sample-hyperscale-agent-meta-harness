@@ -55,6 +55,13 @@ pub struct StartDirectRunRequest {
     pub required_base_sha: Option<String>,
     /// An `id` of the static model list (`engine/catalog/models.json`); anything else is 422 `unknown-model`.
     pub model: String,
+    /// Protocol 1.96.0: the inference Region the run calls `model` in, from `--model-region` or `run.model_region`: the row's own `region` or one of
+    /// its `moreRegions` with a passing smoke record; any other is 422 `model-region-not-offered`, before anything is written. It holds for every session
+    /// of the run, a resume and a retry; a switch goes only to a model with a record in that Region. Absent means the row's first Region and is left out
+    /// of the stored request, so a request without it is byte for byte a request of 1.95.0. A stage that predates the member refuses a request that
+    /// holds it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_region: Option<String>,
     /// The user's rules, a flat list of `.md` files (`ham_core::rules` validates them); they become Cline's global rules.
     #[serde(default)]
     pub rules: Vec<RuleFile>,
@@ -482,6 +489,58 @@ pub struct ModelRow {
     /// start (422 `model-quota-zero`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tpm_quota: Option<ModelQuota>,
+    /// Protocol 1.96.0: the model's other inference Regions, which a start can name in `modelRegion`; `region` is the first, the default. Left out when
+    /// the row has one Region, so such a row is byte for byte a row of 1.95.0, and a client before 1.96.0 ignores it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub more_regions: Vec<ModelRegion>,
+}
+
+/// Protocol 1.96.0: another inference Region of a [`ModelRow`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelRegion {
+    pub region: String,
+    /// The model has a passing smoke record in this Region; a start that names a `false` one is refused.
+    pub selectable: bool,
+    /// The tokens-per-minute quota of the route in this Region, as [`ModelRow::tpm_quota`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tpm_quota: Option<ModelQuota>,
+}
+
+impl ModelRow {
+    /// Each Region of the row, the first one first, and whether a run can use the model there.
+    pub fn regions(&self) -> impl Iterator<Item = (&str, bool)> {
+        let more = self.more_regions.iter();
+        std::iter::once((self.region.as_str(), self.selectable))
+            .chain(more.map(|r| (r.region.as_str(), r.selectable)))
+    }
+
+    /// The quota the stage read in each Region of the row.
+    pub fn quotas(&self) -> impl Iterator<Item = &ModelQuota> {
+        let more = self.more_regions.iter().map(|r| &r.tpm_quota);
+        std::iter::once(&self.tpm_quota).chain(more).flatten()
+    }
+
+    /// The quota the stage read in `region` (`None`: the first Region of the row).
+    pub fn quota_in(&self, region: Option<&str>) -> Option<&ModelQuota> {
+        let region = region.unwrap_or(&self.region);
+        self.quotas().find(|q| q.region == region)
+    }
+
+    /// The quota of the first Region when the row cannot run on the stage: it is 0, and so is that of every other Region a run can choose.
+    pub fn zero_everywhere(&self) -> Option<&ModelQuota> {
+        let zero = |q: &&ModelQuota| q.state == QuotaState::Zero;
+        let mut others = self.more_regions.iter().filter(|r| r.selectable);
+        let none_left = others.all(|r| r.tpm_quota.as_ref().filter(zero).is_some());
+        self.tpm_quota.as_ref().filter(zero).filter(|_| none_left)
+    }
+
+    /// Each Region of the row with the place of its quota.
+    pub fn quota_places(&mut self) -> impl Iterator<Item = (&str, &mut Option<ModelQuota>)> {
+        let more = self.more_regions.iter_mut();
+        std::iter::once((self.region.as_str(), &mut self.tpm_quota))
+            .chain(more.map(|r| (r.region.as_str(), &mut r.tpm_quota)))
+    }
 }
 
 /// Issue 1212 (protocol 1.82.0): the tokens-per-minute quota of one model route in the stage's own account, read at the time of the answer.
@@ -492,7 +551,7 @@ pub struct ModelQuota {
     pub code: String,
     /// The AWS account the stage read the quota in: the stage's own.
     pub account: String,
-    /// The Region of the read: the row's own.
+    /// The Region of the read: the one of the row, or of its `moreRegions`, that holds this quota.
     pub region: String,
     pub state: QuotaState,
     /// The value Service Quotas answered, in tokens per minute, as a whole number; present when the quota was read.

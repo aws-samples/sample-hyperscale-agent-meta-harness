@@ -1,7 +1,8 @@
 //! The service's answer about a run names the engine the run is on, in the run list and in the answer about
 //! the one run, and only for a run that is not on the default engine. The answer about a run on the default engine, and about a run
 //! that was stored before the Run item named an engine, is byte for byte the answer of release 5.34: the two bodies below are the ones
-//! release 5.34's service gave for these stored runs, and the tests that compare them passed against it.
+//! release 5.34's service gave for these stored runs, and the tests that compare them passed against it. Issue 1548 added one member to the
+//! answer about the one run since: `row`, empty for a run without a search item.
 
 #![allow(clippy::unwrap_used)]
 
@@ -39,10 +40,10 @@ fn list_of_5_34(n: u64) -> String {
     )
 }
 
-/// The answer of release 5.34 about the one stored run `n`.
+/// The answer of release 5.34 about the one stored run `n`, and the empty `row` of issue 1548.
 fn run_of_5_34(n: u64) -> String {
     format!(
-        r#"{{"summary":{{"runId":"{}","status":"complete","phase":"green","target":{{"mode":"s3-only"}},"createdAt":"{}","ownerPrincipalArn":"{ME}"}},"tokensUsed":0,"costUsd":0.0,"links":{{}}}}"#,
+        r#"{{"summary":{{"runId":"{}","status":"complete","phase":"green","target":{{"mode":"s3-only"}},"createdAt":"{}","ownerPrincipalArn":"{ME}"}},"tokensUsed":0,"costUsd":0.0,"links":{{}},"row":{{}}}}"#,
         ulid(n),
         at(n)
     )

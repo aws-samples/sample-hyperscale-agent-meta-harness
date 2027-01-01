@@ -976,6 +976,10 @@ pub async fn bind(port: u16) -> Result<tokio::net::TcpListener, String> {
         .await
 }
 
+/// The longest [`self_check_addr`] waits (issue 1541). An answer takes about a millisecond, but a machine that is busy or reads from a slow disk
+/// can hold it back for seconds, and a check that gives up costs the run its tools. It fits the minute a module has to start.
+const SELF_CHECK_LIMIT: Duration = Duration::from_secs(20);
+
 /// Whether the server at `addr` is this server: a fresh connection, a `ping`, and the answer a ping gets here (200, the same id, an empty
 /// result). A port that something else holds, or that answers with something else, fails. The hook asks it after `start` and before it writes
 /// the engine's settings file, so that the file never names a port that another process serves.
@@ -1000,7 +1004,7 @@ pub async fn self_check_addr(addr: SocketAddr) -> bool {
             .then_some(())
     };
     matches!(
-        tokio::time::timeout(Duration::from_secs(2), probe).await,
+        tokio::time::timeout(SELF_CHECK_LIMIT, probe).await,
         Ok(Some(()))
     )
 }

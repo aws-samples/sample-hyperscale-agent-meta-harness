@@ -20,6 +20,11 @@
 //!   (issue 1337): every app-server of 0.172.0 otherwise starts a remote-control loop that checks a login with the vendor's backend every
 //!   second; only the value `1` turns it off, and `features.remote_control` is a removed key that does nothing. The adapter starts its
 //!   app-server with its own environment, so the variable reaches every app-server, restarts included.
+//! - `log_dir` = [`NO_LOG_DIR`] (issue 1531): Codex's log database `logs_2.sqlite` holds every trace line of the AWS libraries, the session
+//!   token among them. Its filter is fixed (`codex-rs/state/src/log_db.rs`, `default_filter`), and `RUST_LOG` reaches the error stream only. A
+//!   configured `log_dir` moves that database alone, and Codex runs without one when it cannot make the folder (`codex-rs/state/src/runtime.rs`,
+//!   `init_inner`; its test in `sqlite_tests.rs` puts a file at the path). It then warns once in each process
+//!   (`super::super::config::takes_notices`). Read in the source of the tag `rust-v0.172.0`; read it again before the pin moves.
 //! - `[skills.bundled] enabled = false`: Codex otherwise writes its bundled skills into `$CODEX_HOME/skills/.system`, which is the run's
 //!   placed skills folder (`super::launch`), and offers them beside the run's.
 //! - `[projects."<work tree>"] trust_level = "untrusted"`: an untrusted project skips the repository's `.codex/config.toml` and its `AGENTS.md`
@@ -74,6 +79,10 @@ pub const SWITCHES: [(&str, &str); 17] = [
     ("features.plugins", "false"),
     ("skills.bundled.enabled", "false"),
 ];
+
+/// The `log_dir` of a session: a path that no user can make a folder of, so Codex writes no log database. [`check`] requires it. It is no row of
+/// [`SWITCHES`]: the isolation probe reports each of those from inside a session, and this key it does not report.
+const NO_LOG_DIR: &str = "\"/dev/null\"";
 
 /// The variable of codex-acp 2.13.0 that turns off its suggestions of a next prompt, a model call of the adapter's own, with its value (read in
 /// the pinned bundle: only `false` turns them off). The kill-switch table requires it in the launch.
@@ -177,6 +186,7 @@ pub fn document(ctx: &EmitContext, worktree: &Path) -> io::Result<String> {
         ("sandbox_mode", quoted("danger-full-access")),
         ("web_search", quoted("disabled")),
         ("check_for_update_on_startup", "false".to_string()),
+        ("log_dir", NO_LOG_DIR.to_string()),
     ];
     if let Some(window) = ctx.window() {
         top.push(("model_context_window", window.to_string()));
@@ -392,7 +402,7 @@ pub fn read(text: &str) -> Option<BTreeMap<Vec<String>, String>> {
 }
 
 /// The read-back of the switches before the engine starts: the file in the launch's `CODEX_HOME` must be a plain file, must read as the part
-/// of TOML [`document`] writes, must hold every key of `switches` with its value, and must hold a project entry, every one of them
+/// of TOML [`document`] writes, must hold every key of `switches` and `log_dir` with its value, and must hold a project entry, every one of them
 /// untrusted. A failure names the key and never the file's text.
 pub fn check(switches: &[(&str, &str)], env: &BTreeMap<String, String>) -> Result<(), String> {
     let home = env
@@ -405,7 +415,7 @@ pub fn check(switches: &[(&str, &str)], env: &BTreeMap<String, String>) -> Resul
         .flatten()
         .and_then(|t| read(&t))
         .ok_or("kill switches: the config.toml of codex is missing or cannot be read")?;
-    for (key, want) in switches {
+    for (key, want) in switches.iter().chain(&[("log_dir", NO_LOG_DIR)]) {
         let path: Vec<String> = key.split('.').map(str::to_string).collect();
         match keys.get(&path) {
             Some(got) if got == want => {}

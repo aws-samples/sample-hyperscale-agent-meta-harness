@@ -1,11 +1,11 @@
 //! Typed `/v1` calls over a [`ControlPlane`]. Calls that are safe to
 //! repeat are retried on network errors, 429 and 5xx with exponential backoff; `POST /v1/direct/runs` is
-//! one of them because every retry carries the same `Idempotency-Key`. Event reads are
+//! one of them because every retry carries the same `Idempotency-Key`. The event reads of a follow are
 //! single attempts: the polling loop is itself the retry.
 
 use crate::http::{ControlPlane, Response, RetentionAnswer, TransportError};
 use ham_core::poll::PollPlan;
-use ham_core::run_index::percent_encode;
+use ham_core::run_index::{RunDetailRow, percent_encode};
 use ham_core::runfilter::{IndexEntry, IndexedRead, Pages, Refresh, RunsRead};
 use ham_core::runtag::wire::{TagEditRequest, TagEditResponse};
 use ham_core::settings::Key;
@@ -162,6 +162,168 @@ fn names_member(error: &WireError, body: &[u8], member: &str) -> bool {
         .is_some_and(|sent| sent.ends_with(quoted.as_bytes()))
 }
 
+/// A member of a start, the code of its refusal and, when the request carries it, the words.
+type MemberRow = (&'static str, &'static str, Option<String>);
+
+/// The answer 400 of a stage to a start, in the words of this `ham` when the stage does not know a member the request carries. The request is never
+/// sent again without the member: the run would do something else than the user asked for.
+fn predates_member(req: &StartDirectRunRequest, error: WireError, body: &[u8]) -> WireError {
+    let mut rows = switched_off(req).into_iter().chain(asked_for(req));
+    let row = rows.find(|(member, _, words)| words.is_some() && names_member(&error, body, member));
+    let Some((_, code, Some(message))) = row else {
+        return error;
+    };
+    WireError {
+        code: code.into(),
+        message,
+        request_id: error.request_id,
+    }
+}
+
+/// The members that a setting which is off by the user's choice puts into a start; a user who keeps the default sends none of them.
+fn switched_off(req: &StartDirectRunRequest) -> [MemberRow; 8] {
+    let off = |v: Option<bool>, words: fn() -> String| (v == Some(false)).then(words);
+    [
+        (
+            "deliveryNote",
+            "stage-predates-delivery-note",
+            off(req.delivery_note, predates_delivery_note_words),
+        ),
+        (
+            "recoverAfterStop",
+            "stage-predates-recover-after-stop",
+            off(req.recover_after_stop, predates_recover_after_stop_words),
+        ),
+        (
+            "removeEarlierRecords",
+            "stage-predates-remove-earlier-records",
+            off(
+                req.remove_earlier_records,
+                predates_remove_earlier_records_words,
+            ),
+        ),
+        (
+            "promptAsGoal",
+            "stage-predates-prompt-as-goal",
+            off(
+                req.goal.and_then(|g| g.prompt_as_goal),
+                predates_prompt_as_goal_words,
+            ),
+        ),
+        (
+            "contentFilterSwitch",
+            "stage-predates-content-filter-switch",
+            off(
+                req.content_filter_switch,
+                predates_content_filter_switch_words,
+            ),
+        ),
+        (
+            "contentFilterLowerEffort",
+            "stage-predates-content-filter-lower-effort",
+            off(
+                req.content_filter_lower_effort,
+                predates_content_filter_lower_effort_words,
+            ),
+        ),
+        (
+            "contentFilterOtherVendor",
+            "stage-predates-content-filter-other-vendor",
+            off(
+                req.content_filter_other_vendor,
+                predates_content_filter_other_vendor_words,
+            ),
+        ),
+        (
+            "prIntoBase",
+            "stage-predates-pr-into-base",
+            off(req.pr_into_base, predates_pr_into_base_words),
+        ),
+    ]
+}
+
+/// The members that an option or a setting of the run puts into a start.
+fn asked_for(req: &StartDirectRunRequest) -> [MemberRow; 13] {
+    [
+        (
+            "memoryGuard",
+            "stage-predates-memory-guard",
+            req.memory_guard
+                .map(|m| predates_memory_guard_words(&memory_guard_keys(&m))),
+        ),
+        (
+            "idleTimeoutRetries",
+            "stage-predates-idle-timeout-retries",
+            req.idle_timeout_retries
+                .map(predates_idle_timeout_retries_words),
+        ),
+        (
+            "deliveryWorkflowFiles",
+            "stage-predates-delivery-workflow-files",
+            (req.delivery_workflow_files == Some(true))
+                .then(predates_delivery_workflow_files_words),
+        ),
+        (
+            "modelRegion",
+            "stage-predates-model-region",
+            req.model_region
+                .as_ref()
+                .map(|r| predates_model_region_words(r)),
+        ),
+        (
+            "providerSilenceS",
+            "stage-predates-run-silence",
+            req.provider_silence_s
+                .map(|seconds| predates_run_silence_words(seconds / 60)),
+        ),
+        (
+            "testCommand",
+            "stage-predates-test-command",
+            req.test_command.is_some().then(predates_test_command_words),
+        ),
+        (
+            "readRepos",
+            "stage-predates-read-repos",
+            (!req.read_repos.is_empty()).then(predates_read_repos_words),
+        ),
+        (
+            "fetchBranches",
+            "stage-predates-fetch-branches",
+            (!req.fetch_branches.is_empty()).then(predates_fetch_branches_words),
+        ),
+        (
+            "requiredBaseSha",
+            "stage-predates-required-base",
+            req.required_base_sha
+                .is_some()
+                .then(predates_required_base_words),
+        ),
+        (
+            "allowAttachedSecrets",
+            "stage-predates-allow-attached-secrets",
+            req.allow_attached_secrets
+                .then(predates_allow_attached_secrets_words),
+        ),
+        (
+            "testAccount",
+            "stage-predates-test-account",
+            (req.test_account == Some(true)).then(predates_test_account_words),
+        ),
+        (
+            "watchSession",
+            "stage-predates-session-watch",
+            req.watch_session
+                .is_some()
+                .then(predates_session_watch_words),
+        ),
+        (
+            "uploads",
+            "stage-predates-uploads",
+            (!req.uploads.is_empty()).then(predates_uploads_words),
+        ),
+    ]
+}
+
 // The texts below say that the stage is older than this `ham`. Each keeps its direction, "update the stage", and names the command and
 // who can run it: `(run ham update; ask the person who runs the stage if that is not you)`. `ham update` updates a stage with the caller's own
 // AWS identity, so a person who uses a stage that someone else runs cannot update it. Each sentence stays one string literal: the documents
@@ -234,6 +396,14 @@ pub fn predates_delivery_workflow_files_words() -> String {
 pub fn predates_run_silence_words(minutes: u32) -> String {
     format!(
         "this stage predates a per-run silence limit, so it cannot start a run with run.silence_minutes = {minutes} (or --silence-minutes {minutes}); run `ham config unset run.silence_minutes`, drop --silence-minutes, or update the stage (run ham update; ask the person who runs the stage if that is not you)"
+    )
+}
+
+/// What `ham` says when the stage predates the Region of a run's model (issue 1502). The request is not sent again without the member: the run
+/// would call its model in another Region.
+pub fn predates_model_region_words(region: &str) -> String {
+    format!(
+        "this stage predates the Region of a run's model, so it cannot start a run in {region}; drop --model-region, run `ham config unset run.model_region`, or update the stage (run ham update; ask the person who runs the stage if that is not you)"
     )
 }
 
@@ -1379,6 +1549,9 @@ impl<P: ControlPlane> Api<P> {
     /// And for a run's own silence limit (issue 1355, the `providerSilenceS` member of `run.silence_minutes` or `--silence-minutes`): the code
     /// `stage-predates-run-silence` and the words of [`predates_run_silence_words`].
     ///
+    /// And for the Region of the run's model (issue 1502, the `modelRegion` member of `--model-region` or `run.model_region`): the code
+    /// `stage-predates-model-region` and the words of [`predates_model_region_words`].
+    ///
     /// And for a pinned start commit (issue 1365, the `requiredBaseSha` member of `--base <branch>@<commit>`): the code
     /// `stage-predates-required-base` and the words of [`predates_required_base_words`].
     ///
@@ -1587,106 +1760,6 @@ impl<P: ControlPlane> Api<P> {
             }
             (other, _) => other,
         };
-        // The switch of the delivery note, the `deliveryNote` member of `run.delivery_note = false`. The request is not sent again
-        // without the member: a stage that predates it cannot leave the block out, and the run must not look as if it had.
-        let result = match (result, req.delivery_note) {
-            (Err(ApiError::Http { status: 400, error }), Some(false))
-                if names_member(&error, &body, "deliveryNote") =>
-            {
-                return Err(ApiError::Http {
-                    status: 400,
-                    error: WireError {
-                        code: "stage-predates-delivery-note".into(),
-                        message: predates_delivery_note_words(),
-                        request_id: error.request_id,
-                    },
-                });
-            }
-            (other, _) => other,
-        };
-        // The switch of reading a stopped session's storage back, the `recoverAfterStop` member of `run.recover_after_stop = false`.
-        let result = match (result, req.recover_after_stop) {
-            (Err(ApiError::Http { status: 400, error }), Some(false))
-                if names_member(&error, &body, "recoverAfterStop") =>
-            {
-                return Err(ApiError::Http {
-                    status: 400,
-                    error: WireError {
-                        code: "stage-predates-recover-after-stop".into(),
-                        message: predates_recover_after_stop_words(),
-                        request_id: error.request_id,
-                    },
-                });
-            }
-            (other, _) => other,
-        };
-        // Issue 888: the switch for the earlier run's records, the `removeEarlierRecords` member of `run.remove_earlier_records =
-        // false`. A follow-up and a first request carry it; a user who keeps the default sends neither and never meets this refusal.
-        let result = match (result, req.remove_earlier_records) {
-            (Err(ApiError::Http { status: 400, error }), Some(false))
-                if names_member(&error, &body, "removeEarlierRecords") =>
-            {
-                return Err(ApiError::Http {
-                    status: 400,
-                    error: WireError {
-                        code: "stage-predates-remove-earlier-records".into(),
-                        message: predates_remove_earlier_records_words(),
-                        request_id: error.request_id,
-                    },
-                });
-            }
-            (other, _) => other,
-        };
-        // The switch of the goal text, `promptAsGoal` in the `goal` member of `run.prompt_as_goal = false`.
-        let result = match (result, req.goal.and_then(|g| g.prompt_as_goal)) {
-            (Err(ApiError::Http { status: 400, error }), Some(false))
-                if names_member(&error, &body, "promptAsGoal") =>
-            {
-                return Err(ApiError::Http {
-                    status: 400,
-                    error: WireError {
-                        code: "stage-predates-prompt-as-goal".into(),
-                        message: predates_prompt_as_goal_words(),
-                        request_id: error.request_id,
-                    },
-                });
-            }
-            (other, _) => other,
-        };
-        // The settings of the worker's memory guard, the `memoryGuard` member. The request is not sent again without the
-        // member: a stage that predates it runs no guard, and the run must not look as if it had taken the settings.
-        let result = match (result, req.memory_guard) {
-            (Err(ApiError::Http { status: 400, error }), Some(m))
-                if names_member(&error, &body, "memoryGuard") =>
-            {
-                return Err(ApiError::Http {
-                    status: 400,
-                    error: WireError {
-                        code: "stage-predates-memory-guard".into(),
-                        message: predates_memory_guard_words(&memory_guard_keys(&m)),
-                        request_id: error.request_id,
-                    },
-                });
-            }
-            (other, _) => other,
-        };
-        // Issues 1130 and 1138: the retries after the engine's idle timeout, the `idleTimeoutRetries` member. The request is not sent again
-        // without the member.
-        let result = match (result, req.idle_timeout_retries) {
-            (Err(ApiError::Http { status: 400, error }), Some(n))
-                if names_member(&error, &body, "idleTimeoutRetries") =>
-            {
-                return Err(ApiError::Http {
-                    status: 400,
-                    error: WireError {
-                        code: "stage-predates-idle-timeout-retries".into(),
-                        message: predates_idle_timeout_retries_words(n),
-                        request_id: error.request_id,
-                    },
-                });
-            }
-            (other, _) => other,
-        };
         // Issue 1145: a held run, the `startWhen` member. The request is not sent again without the member.
         let result = match (result, req.schedule.as_ref()) {
             // Row R43: a stage that predates the `schedule` member (its strict type refuses it), or one that declares it and does not serve
@@ -1727,108 +1800,6 @@ impl<P: ControlPlane> Api<P> {
             }
             (other, _) => other,
         };
-        // Issue 1151: the switch of the move to the same vendor's next model after a content filter, the `contentFilterSwitch` member of
-        // `run.content_filter_switch = false`. The request is not sent again without the member.
-        let result = match (result, req.content_filter_switch) {
-            (Err(ApiError::Http { status: 400, error }), Some(false))
-                if names_member(&error, &body, "contentFilterSwitch") =>
-            {
-                return Err(ApiError::Http {
-                    status: 400,
-                    error: WireError {
-                        code: "stage-predates-content-filter-switch".into(),
-                        message: predates_content_filter_switch_words(),
-                        request_id: error.request_id,
-                    },
-                });
-            }
-            (other, _) => other,
-        };
-        // Issue 1198: the switch of the one more try at `high` after a content filter, the `contentFilterLowerEffort` member of
-        // `run.content_filter_lower_effort = false`. The request is not sent again without the member.
-        let result = match (result, req.content_filter_lower_effort) {
-            (Err(ApiError::Http { status: 400, error }), Some(false))
-                if names_member(&error, &body, "contentFilterLowerEffort") =>
-            {
-                return Err(ApiError::Http {
-                    status: 400,
-                    error: WireError {
-                        code: "stage-predates-content-filter-lower-effort".into(),
-                        message: predates_content_filter_lower_effort_words(),
-                        request_id: error.request_id,
-                    },
-                });
-            }
-            (other, _) => other,
-        };
-        // Issue 277: the step to the next vendor's model after a content filter, the `contentFilterOtherVendor` member of
-        // `run.content_filter_other_vendor = false`. The request is not sent again without the member.
-        let result = match (result, req.content_filter_other_vendor) {
-            (Err(ApiError::Http { status: 400, error }), Some(false))
-                if names_member(&error, &body, "contentFilterOtherVendor") =>
-            {
-                return Err(ApiError::Http {
-                    status: 400,
-                    error: WireError {
-                        code: "stage-predates-content-filter-other-vendor".into(),
-                        message: predates_content_filter_other_vendor_words(),
-                        request_id: error.request_id,
-                    },
-                });
-            }
-            (other, _) => other,
-        };
-        // Issue 1319: the setting that lets a delivery to a repository take workflow files, the `deliveryWorkflowFiles` member of
-        // `run.delivery_workflow_files = true`. The request is not sent again without the member.
-        let result = match (result, req.delivery_workflow_files) {
-            (Err(ApiError::Http { status: 400, error }), Some(true))
-                if names_member(&error, &body, "deliveryWorkflowFiles") =>
-            {
-                return Err(ApiError::Http {
-                    status: 400,
-                    error: WireError {
-                        code: "stage-predates-delivery-workflow-files".into(),
-                        message: predates_delivery_workflow_files_words(),
-                        request_id: error.request_id,
-                    },
-                });
-            }
-            (other, _) => other,
-        };
-        // Issue 1355: a run's own silence limit, the `providerSilenceS` member of `run.silence_minutes` or `--silence-minutes`. The request is
-        // not sent again without the member.
-        let result = match (result, req.provider_silence_s) {
-            (Err(ApiError::Http { status: 400, error }), Some(seconds))
-                if names_member(&error, &body, "providerSilenceS") =>
-            {
-                return Err(ApiError::Http {
-                    status: 400,
-                    error: WireError {
-                        code: "stage-predates-run-silence".into(),
-                        message: predates_run_silence_words(seconds / 60),
-                        request_id: error.request_id,
-                    },
-                });
-            }
-            (other, _) => other,
-        };
-        // Issue 1114: the switch of where the pull request of a run started from another branch points, the `prIntoBase` member of
-        // `run.pr_into_base = false`. The request is not sent again without the member.
-        let result = match (result, req.pr_into_base) {
-            (Err(ApiError::Http { status: 400, error }), Some(false))
-                if names_member(&error, &body, "prIntoBase") =>
-            {
-                return Err(ApiError::Http {
-                    status: 400,
-                    error: WireError {
-                        code: "stage-predates-pr-into-base".into(),
-                        message: predates_pr_into_base_words(),
-                        request_id: error.request_id,
-                    },
-                });
-            }
-            (other, _) => other,
-        };
         // Protocol 1.69.0: an attachment that is not text, the `encoding` member of an item of `attachments`. The request is not sent
         // again without the member: a stage that predates it cannot place the file's bytes.
         let binary: Vec<&str> = req
@@ -1852,57 +1823,6 @@ impl<P: ControlPlane> Api<P> {
             }
             other => other,
         };
-        // The run's own test command file, the `testCommand` member. The request is not sent again without the member: a stage that
-        // predates it would run the repository's own commands, and the run must not look as if it had taken the user's.
-        let result = match (result, req.test_command.is_some()) {
-            (Err(ApiError::Http { status: 400, error }), true)
-                if names_member(&error, &body, "testCommand") =>
-            {
-                return Err(ApiError::Http {
-                    status: 400,
-                    error: WireError {
-                        code: "stage-predates-test-command".into(),
-                        message: predates_test_command_words(),
-                        request_id: error.request_id,
-                    },
-                });
-            }
-            (other, _) => other,
-        };
-        // The repositories the run reads, the `readRepos` member (protocol 1.71.0). The request is not sent again without the member: a stage
-        // that predates it would start the run without the copies the prompt may count on.
-        let result = match (result, !req.read_repos.is_empty()) {
-            (Err(ApiError::Http { status: 400, error }), true)
-                if names_member(&error, &body, "readRepos") =>
-            {
-                return Err(ApiError::Http {
-                    status: 400,
-                    error: WireError {
-                        code: "stage-predates-read-repos".into(),
-                        message: predates_read_repos_words(),
-                        request_id: error.request_id,
-                    },
-                });
-            }
-            (other, _) => other,
-        };
-        // Issue 1193: the branches the session's clone gets, the `fetchBranches` member (protocol 1.80.0). The request is not sent again
-        // without the member: a stage that predates it would start the run without the branches the prompt may count on.
-        let result = match (result, !req.fetch_branches.is_empty()) {
-            (Err(ApiError::Http { status: 400, error }), true)
-                if names_member(&error, &body, "fetchBranches") =>
-            {
-                return Err(ApiError::Http {
-                    status: 400,
-                    error: WireError {
-                        code: "stage-predates-fetch-branches".into(),
-                        message: predates_fetch_branches_words(),
-                        request_id: error.request_id,
-                    },
-                });
-            }
-            (other, _) => other,
-        };
         // Issue 1503: a review of a later commit names a pinned branch beside `continueFrom`. A stage before the option refuses the two
         // together (400 `invalid-base`, in the words below), and one before protocol 1.89.0 does not know the pin.
         let result = match (
@@ -1919,74 +1839,6 @@ impl<P: ControlPlane> Api<P> {
                     error: WireError {
                         code: "stage-predates-review-head".into(),
                         message: predates_review_head_words(),
-                        request_id: error.request_id,
-                    },
-                });
-            }
-            (other, _) => other,
-        };
-        // Issue 1365: the commit the run must start from, the `requiredBaseSha` member of `--base <branch>@<commit>` (protocol 1.89.0). The
-        // request is not sent again without the member: a stage that predates it would start the run from whatever the branch holds.
-        let result = match (result, req.required_base_sha.is_some()) {
-            (Err(ApiError::Http { status: 400, error }), true)
-                if names_member(&error, &body, "requiredBaseSha") =>
-            {
-                return Err(ApiError::Http {
-                    status: 400,
-                    error: WireError {
-                        code: "stage-predates-required-base".into(),
-                        message: predates_required_base_words(),
-                        request_id: error.request_id,
-                    },
-                });
-            }
-            (other, _) => other,
-        };
-        // Issue 1400: the switch of the scan of attached files, the `allowAttachedSecrets` member of `--allow-attached-secrets` (protocol
-        // 1.90.0). The request is not sent again without the member: a stage that predates it has no scan to allow.
-        let result = match (result, req.allow_attached_secrets) {
-            (Err(ApiError::Http { status: 400, error }), true)
-                if names_member(&error, &body, "allowAttachedSecrets") =>
-            {
-                return Err(ApiError::Http {
-                    status: 400,
-                    error: WireError {
-                        code: "stage-predates-allow-attached-secrets".into(),
-                        message: predates_allow_attached_secrets_words(),
-                        request_id: error.request_id,
-                    },
-                });
-            }
-            (other, _) => other,
-        };
-        // Issue 773: the ask for the stage's test-account access, the `testAccount` member (protocol 1.90.0). The request is not sent again
-        // without the member: a stage that predates it would start the run without the access it asked for.
-        let result = match (result, req.test_account == Some(true)) {
-            (Err(ApiError::Http { status: 400, error }), true)
-                if names_member(&error, &body, "testAccount") =>
-            {
-                return Err(ApiError::Http {
-                    status: 400,
-                    error: WireError {
-                        code: "stage-predates-test-account".into(),
-                        message: predates_test_account_words(),
-                        request_id: error.request_id,
-                    },
-                });
-            }
-            (other, _) => other,
-        };
-        // Issue 1245: the watch session of the run, the `watchSession` member (protocol 1.82.0). The request is not sent again without the
-        // member: a stage that predates it would start a run that no watch of the session reports.
-        let result = match (result, req.watch_session.is_some()) {
-            (Err(ApiError::Http { status: 400, error }), true)
-                if names_member(&error, &body, "watchSession") =>
-            {
-                return Err(ApiError::Http {
-                    status: 400,
-                    error: WireError {
-                        code: "stage-predates-session-watch".into(),
-                        message: predates_session_watch_words(),
                         request_id: error.request_id,
                     },
                 });
@@ -2032,23 +1884,6 @@ impl<P: ControlPlane> Api<P> {
             }
             (other, _) => other,
         };
-        // Issue 1146: the files that do not fit in one request, the `uploads` member (protocol 1.74.0). The request is not sent again without
-        // the member: a stage that predates it would start the run without the files the prompt may count on.
-        let result = match (result, !req.uploads.is_empty()) {
-            (Err(ApiError::Http { status: 400, error }), true)
-                if names_member(&error, &body, "uploads") =>
-            {
-                return Err(ApiError::Http {
-                    status: 400,
-                    error: WireError {
-                        code: "stage-predates-uploads".into(),
-                        message: predates_uploads_words(),
-                        request_id: error.request_id,
-                    },
-                });
-            }
-            (other, _) => other,
-        };
         match (result, &req.engine_config, req.engine) {
             (Err(ApiError::Http { status: 400, error }), _, Some(engine))
                 if names_engine_member(&error) =>
@@ -2074,6 +1909,10 @@ impl<P: ControlPlane> Api<P> {
                     },
                 })
             }
+            (Err(ApiError::Http { status: 400, error }), _, _) => Err(ApiError::Http {
+                status: 400,
+                error: predates_member(req, error, &body),
+            }),
             (other, _, _) => other,
         }
     }
@@ -2515,6 +2354,11 @@ impl<P: ControlPlane> Api<P> {
     }
 
     pub async fn get_run(&self, run_id: &str) -> Result<RunDetail, ApiError> {
+        self.get_run_row(run_id).await.map(|r| r.detail)
+    }
+
+    /// [`Api::get_run`] with what the list's row of the run says (issue 1548).
+    pub async fn get_run_row(&self, run_id: &str) -> Result<RunDetailRow, ApiError> {
         self.retried("RunDetail", "GET", &format!("/v1/runs/{run_id}"), &[], &[])
             .await
     }
@@ -2681,16 +2525,6 @@ impl<P: ControlPlane> Api<P> {
         raw.into_page().map(|page| (page, sent))
     }
 
-    /// Every event of one shard after the cursor: full pages are followed at once.
-    async fn drain(
-        &self,
-        run_id: &str,
-        shard: u8,
-        after: Option<String>,
-    ) -> Result<EventsPage, ApiError> {
-        self.drain_with(run_id, shard, after, false).await
-    }
-
     /// [`Api::events_counted`], with `retried` asked again like [`Api::retried`] asks a call again.
     async fn events_counted_with(
         &self,
@@ -2706,7 +2540,7 @@ impl<P: ControlPlane> Api<P> {
             .await
     }
 
-    /// [`Api::drain`], each page retried when `retried` is set.
+    /// Every event of one shard after the cursor: full pages are followed at once, each retried when `retried` is set.
     async fn drain_with(
         &self,
         run_id: &str,
@@ -2739,11 +2573,21 @@ impl<P: ControlPlane> Api<P> {
         run_id: &str,
         cursors: &[(u8, Option<String>)],
     ) -> (Vec<(u8, EventsPage)>, Option<ApiError>) {
+        self.fetch_pages_with(run_id, cursors, false).await
+    }
+
+    /// [`Api::fetch_pages`], each page retried when `retried` is set.
+    async fn fetch_pages_with(
+        &self,
+        run_id: &str,
+        cursors: &[(u8, Option<String>)],
+        retried: bool,
+    ) -> (Vec<(u8, EventsPage)>, Option<ApiError>) {
         let mut set = tokio::task::JoinSet::new();
         for (shard, after) in cursors.iter().cloned() {
             let api = self.clone();
             let run_id = run_id.to_string();
-            set.spawn(async move { (shard, api.drain(&run_id, shard, after).await) });
+            set.spawn(async move { (shard, api.drain_with(&run_id, shard, after, retried).await) });
         }
         let mut pages = Vec::new();
         let mut first_error = None;
@@ -2766,8 +2610,19 @@ impl<P: ControlPlane> Api<P> {
 
     /// One polling cycle over all 32 shards into `state`; returns the events it accepted.
     pub async fn poll(&self, state: &mut RunState) -> Result<usize, ApiError> {
+        self.poll_all(state, false).await
+    }
+
+    /// [`Api::poll`], each page retried like [`Api::get_run`] when `retried` is set (issue 1548: a reader that reads once).
+    pub(crate) async fn poll_all(
+        &self,
+        state: &mut RunState,
+        retried: bool,
+    ) -> Result<usize, ApiError> {
         let before = state.view().events;
-        let (pages, error) = self.fetch_pages(state.run_id(), &cursors(state)).await;
+        let (pages, error) = self
+            .fetch_pages_with(state.run_id(), &cursors(state), retried)
+            .await;
         let run_id = state.run_id().to_string();
         for (shard, page) in pages {
             // An envelope of another run is refused by the state; the API never sends one.

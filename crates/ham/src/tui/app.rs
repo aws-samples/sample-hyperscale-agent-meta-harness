@@ -398,7 +398,7 @@ pub enum Msg {
     /// The answer to [`Effect::LoadDetail`]: the detail is boxed, because the members of protocol 1.84.0 made it the largest variant by far
     /// (clippy's `large_enum_variant`).
     Detail(Result<Box<RunDetail>, String>),
-    /// The answer to [`Effect::ReadTests`]; `None` for a run without a report.
+    /// The answer to [`Effect::ReadTests`]; empty for a run without a report, `None` after a failed read.
     Tests {
         run_id: String,
         words: Option<String>,
@@ -528,22 +528,13 @@ pub enum Field {
     Backend,
     /// The one model of the run.
     Model,
+    /// The inference Region of the model, drawn only while there is one to choose ([`App::region_choice`], issue 1502).
+    Region,
     Submit,
 }
 
-/// The composer's fields, in Tab order.
-const FIELDS: [Field; 7] = [
-    Field::Prompt,
-    Field::Target,
-    Field::Repo,
-    Field::Base,
-    Field::Options,
-    Field::Model,
-    Field::Submit,
-];
-
-/// The composer's fields in Tab order while the client holds two backends or more: the Backend field comes before the Model.
-const FIELDS_MULTI: [Field; 8] = [
+/// The composer's fields, in Tab order. The Backend and the Region are fields only while the screen draws them.
+const FIELDS: [Field; 9] = [
     Field::Prompt,
     Field::Target,
     Field::Repo,
@@ -551,6 +542,7 @@ const FIELDS_MULTI: [Field; 8] = [
     Field::Options,
     Field::Backend,
     Field::Model,
+    Field::Region,
     Field::Submit,
 ];
 
@@ -707,6 +699,7 @@ pub(crate) const BOX_MODEL: u16 = 5;
 /// The composer's Submit line: a press starts the run, as Ctrl-S does.
 pub(crate) const BOX_SUBMIT: u16 = 6;
 pub(crate) const BOX_BACKEND: u16 = 7;
+pub(crate) const BOX_REGION: u16 = 8;
 /// The run screen's message box.
 pub(crate) const BOX_MESSAGE: u16 = 0;
 
@@ -732,6 +725,8 @@ pub struct Composer {
     /// Issue 524: the id of the model picked by hand on this form, the pick on every engine that lists it, and the engine that shows it now (none,
     /// the empty word, while an engine that does not list it is in the box).
     pub hand: Option<(String, &'static str)>,
+    /// The Region picked here for the model (issue 1502); `None` leaves `run.model_region` of the file, then the model's first Region.
+    pub region: Option<String>,
     /// The engine the run will start on: drawn in the Engine box beside the Target and changed with the up and down keys on the
     /// Target field.
     pub engine: EnginePick,
@@ -824,8 +819,26 @@ struct Direct {
     /// decides the default model of the form with the stage's mark, unless the Options box says otherwise; both decide its line about the setting.
     agrees: bool,
     allowed_models: Vec<String>,
+    /// `run.model_region` of the file.
+    model_region: Option<String>,
     /// Runs this session started: the Idempotency-Key nonce moves on after each, so the same prompt sent twice is two runs.
     started: u32,
+}
+
+impl Direct {
+    fn new(models: &'static Models, settings: DirectSettings) -> Self {
+        Self {
+            models,
+            base_models: models,
+            settings,
+            stage_models: Default::default(),
+            started_stage_models: Default::default(),
+            agrees: false,
+            allowed_models: Vec::new(),
+            model_region: None,
+            started: 0,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1285,16 +1298,7 @@ impl App {
         default_repo: Option<String>,
         settings: DirectSettings,
     ) -> Self {
-        let direct = Direct {
-            models,
-            base_models: models,
-            settings,
-            stage_models: Default::default(),
-            started_stage_models: Default::default(),
-            agrees: false,
-            allowed_models: Vec::new(),
-            started: 0,
-        };
+        let direct = Direct::new(models, settings);
         Self {
             screen: Screen::Runs,
             composer: Composer::new(default_repo.as_deref(), &direct),
@@ -1645,6 +1649,62 @@ impl App {
         self.direct.agrees = agrees;
         self.direct.allowed_models = allowed_models;
         self.repick_default_model();
+    }
+
+    /// `run.model_region` of the file (issue 1502).
+    pub fn set_model_region(&mut self, region: Option<String>) {
+        self.direct.model_region = region;
+    }
+
+    /// The Region the form names for its model: picked here, else the file's; `None` is the model's first.
+    fn form_region(&self) -> Option<&str> {
+        let c = &self.composer;
+        c.region
+            .as_ref()
+            .or(self.direct.model_region.as_ref())
+            .map(String::as_str)
+    }
+
+    /// The Regions of the form's model and the position of the one the run uses, when there is one to choose: the model has more than one, or it lacks
+    /// the Region that is named (no position then).
+    pub(crate) fn region_choice(&self) -> Option<(Vec<&'static str>, Option<usize>)> {
+        let row = self
+            .direct
+            .models
+            .models()
+            .get(self.composer.direct.index)?;
+        let regions = ham_core::models::row_on(self.form_engine(), row).regions();
+        let at = match self.form_region() {
+            Some(named) => regions.iter().position(|r| *r == named),
+            None => Some(0),
+        };
+        let choice = regions.len() > 1 || (at.is_none() && !regions.is_empty());
+        choice.then_some((regions, at))
+    }
+
+    /// A key on the Region box.
+    fn region_key(&mut self, code: KeyCode) {
+        let forward = match code {
+            KeyCode::Right | KeyCode::Down | KeyCode::Char(' ') => true,
+            KeyCode::Left | KeyCode::Up => false,
+            _ => return,
+        };
+        if let Some((regions, at)) = self.region_choice() {
+            let n = regions.len();
+            let step = if forward { 1 } else { n - 1 };
+            let next = at.map_or(0, |i| (i + step) % n);
+            self.composer.region = Some(regions[next].to_string());
+            // The Region is picked for this model, so a default that changes later brings no other one under it.
+            self.pick_by_hand(self.composer.direct.index);
+        }
+        self.leave_hidden_region();
+    }
+
+    /// The focus goes from the Region box to the Model box once there is no Region to choose.
+    fn leave_hidden_region(&mut self) {
+        if self.composer.focus == Field::Region && self.region_choice().is_none() {
+            self.composer.focus = Field::Model;
+        }
     }
 
     /// The dashboard's mode.
@@ -2071,6 +2131,7 @@ impl App {
                     BOX_OPTIONS => Field::Options,
                     BOX_MODEL => Field::Model,
                     BOX_BACKEND => Field::Backend,
+                    BOX_REGION => Field::Region,
                     // The Submit line is a button: it starts the run (a missing prompt is said on the form) and moves no focus. A second
                     // press before the form is drawn again (a double click) starts nothing more.
                     BOX_SUBMIT if self.composer.submitting => return vec![],
@@ -2083,6 +2144,7 @@ impl App {
                     self.composer.view = ComposerView::Form;
                 }
                 self.composer.focus = field;
+                self.leave_hidden_region();
             }
             // The search bar owns every key while it is open.
             Screen::Dashboard if self.mode == Mode::Browse && !self.search.is_active() => {
@@ -2119,6 +2181,7 @@ impl App {
                 self.pick_by_hand(index);
                 self.composer.direct.saved = None;
                 self.composer.direct.fallback = false;
+                self.composer.region = None;
                 self.composer.focus = Field::Model;
             }
         }
@@ -2950,7 +3013,7 @@ impl App {
             Field::Repo => c.repo.insert_str(text),
             Field::Base => c.base.insert_str(text),
             Field::Options => c.options.insert_str(text),
-            Field::Target | Field::Backend | Field::Model | Field::Submit => {
+            Field::Target | Field::Backend | Field::Model | Field::Region | Field::Submit => {
                 c.notice = Some(
                     "paste ignored: this field takes keys; paste into the Prompt, Repository or Base ref box"
                         .to_string(),
@@ -2991,7 +3054,11 @@ impl App {
                     Field::Repo => &mut c.repo,
                     Field::Base => &mut c.base,
                     Field::Options => &mut c.options,
-                    Field::Target | Field::Backend | Field::Model | Field::Submit => return false,
+                    Field::Target
+                    | Field::Backend
+                    | Field::Model
+                    | Field::Region
+                    | Field::Submit => return false,
                 };
                 if b.is_empty() {
                     return false;
@@ -3114,6 +3181,7 @@ impl App {
         self.composer.direct = self.default_pick();
         let c = &mut self.composer;
         c.hand = None;
+        c.region = None;
         c.focus = Field::Prompt;
         c.error = None;
         c.notice = None;
@@ -3165,6 +3233,11 @@ impl App {
     /// engine. Issue 524: a model picked by hand stays on an engine that lists it, by any route; another engine takes its default with a note
     /// that names the replaced pick, which comes back with an engine that lists it.
     fn repick_default_model(&mut self) {
+        self.repick_model();
+        self.leave_hidden_region();
+    }
+
+    fn repick_model(&mut self) {
         self.sync_composer_models();
         let Some((id, on)) = self.composer.hand.clone() else {
             self.composer.direct = self.default_pick();
@@ -3228,6 +3301,7 @@ impl App {
         c.direct.index = index;
         c.direct.source = PickSource::Here;
         c.direct.note = None;
+        self.leave_hidden_region();
     }
 
     /// The form's pick when nobody picked a model on it: the user's default, else the default of the engine for a run that agrees to AWS data review
@@ -3337,6 +3411,7 @@ impl App {
             id: all[j].id,
             chosen: true,
         };
+        self.composer.region = None;
         self.drop_typed_latest();
         self.repick_default_model();
     }
@@ -5001,6 +5076,7 @@ impl App {
         }
         c.base.set_text(args.base.as_deref().unwrap_or(""));
         c.options.set_text(&option_text(args));
+        c.region.clone_from(&args.model_region);
         self.repick_default_model();
         // Issue 518: `--model latest` resolves as the shell does: the typed flag beats `HAMH_MODEL` and `default_model`, then the stage's
         // default or the list's default row decides (`models::choose` with the flag, [`Self::pick_typed_latest`]).
@@ -5759,11 +5835,14 @@ impl App {
     }
 
     fn move_focus(&mut self, forward: bool) {
-        let fields: &[Field] = if self.backend_choices().len() >= 2 {
-            &FIELDS_MULTI
-        } else {
-            &FIELDS
-        };
+        let fields: Vec<Field> = FIELDS
+            .into_iter()
+            .filter(|f| match f {
+                Field::Backend => self.backend_choices().len() >= 2,
+                Field::Region => self.region_choice().is_some(),
+                _ => true,
+            })
+            .collect();
         let i = fields
             .iter()
             .position(|f| *f == self.composer.focus)
@@ -5959,6 +6038,7 @@ impl App {
         }
         self.composer.direct.saved = None;
         self.composer.direct.fallback = false;
+        self.composer.region = None;
         // Issue 518: a key that picks a row is a pick by hand, also when the row stays: a typed latest no longer holds Submit.
         self.drop_typed_latest();
     }
@@ -6049,18 +6129,18 @@ impl App {
             (Field::Target, KeyCode::Left) => c.kind = c.kind.prev(),
             (Field::Target, KeyCode::Down) => self.pick_engine(true),
             (Field::Target, KeyCode::Up) => self.pick_engine(false),
-            (Field::Backend, KeyCode::Right | KeyCode::Down | KeyCode::Char(' ')) => {
-                self.pick_backend(true);
-                return self.backend_models_for_pick(false);
-            }
-            (Field::Backend, KeyCode::Left | KeyCode::Up) => {
-                self.pick_backend(false);
+            (
+                Field::Backend,
+                KeyCode::Right | KeyCode::Down | KeyCode::Char(' ') | KeyCode::Left | KeyCode::Up,
+            ) => {
+                self.pick_backend(!matches!(key.code, KeyCode::Left | KeyCode::Up));
                 return self.backend_models_for_pick(false);
             }
             // `r` reads the picked backend's models again (issue 1271).
             (Field::Backend, KeyCode::Char('r')) if calm => {
                 return self.backend_models_for_pick(true);
             }
+            (Field::Region, code) => self.region_key(code),
             (Field::Model, KeyCode::Up | KeyCode::Left) => self.pick_model(PickMove::Up),
             (Field::Model, KeyCode::Down | KeyCode::Right) => self.pick_model(PickMove::Down),
             (Field::Model, KeyCode::Home | KeyCode::PageUp) => self.pick_model(PickMove::First),
@@ -6186,7 +6266,9 @@ impl App {
         if let Some(why) = self
             .picked_backend_list()
             .zip(harness_protocol::common::Engine::new(self.composer.engine.id).ok())
-            .and_then(|(list, engine)| super::backend_models::refusal(list, engine, &model))
+            .and_then(|(list, engine)| {
+                super::backend_models::refusal(list, engine, &model, self.form_region())
+            })
         {
             self.composer.error = Some(why);
             return None;
@@ -6199,6 +6281,9 @@ impl App {
             }
         };
         argv.extend(["--direct".to_string(), "--model".to_string(), model]);
+        if let Some(region) = &self.composer.region {
+            argv.extend(["--model-region".to_string(), region.clone()]);
+        }
         // The engine goes into the start when the person chose one, and when the box shows the stage's own default engine (issue 1065), which the
         // start does not read for itself: the file's `default_engine` decides otherwise, at the start.
         let alone = ham_core::engines::resolve_with_stage(None, self.file_engine.as_deref(), None)
@@ -6988,7 +7073,8 @@ impl App {
 
     fn tests_read(&mut self, run_id: &str, words: Option<String>) -> Vec<Effect> {
         if self.focused_run() == Some(run_id) {
-            self.tests = Some(words.unwrap_or_default());
+            // Issue 1541: after a failed read the next answer about the run asks again.
+            self.tests = words;
         }
         vec![]
     }
@@ -7464,6 +7550,8 @@ impl App {
         let engine = snap.default_engine.clone();
         let quiet = snap.watch_no_progress_after_s;
         let (agrees, allowed) = (snap.provider_sharing, snap.allowed_models.clone());
+        let row = snap.rows.iter().find(|r| r.key == key);
+        let in_file = row.and_then(|r| r.in_file.clone());
         match key {
             SettingKey::UiNotify => self.set_notify(notify),
             SettingKey::UiBell => self.set_bell(bell),
@@ -7472,6 +7560,7 @@ impl App {
             SettingKey::UiMascot => self.head = Head::for_mode(mascot, self.env_look),
             SettingKey::UiMascotMotion => self.set_mascot_motion(snap_motion),
             SettingKey::UiNewRunLayout => self.set_new_run_layout(snap_layout),
+            SettingKey::RunModelRegion => self.set_model_region(in_file),
             SettingKey::DefaultModel => self.direct.settings.prefs.config = model,
             // Issue 1490: the agreement to AWS data review and the approved list decide the default model of the form and its line, as a restart would.
             SettingKey::RunProviderSharing | SettingKey::RunAllowedModels => {
@@ -7914,6 +8003,7 @@ impl Composer {
             // A fresh composer is on the default engine, so the stage's default model of that engine applies.
             direct: initial_pick(d, harness_protocol::common::Engine::DEFAULT, d.agrees),
             hand: None,
+            region: None,
             engine: EnginePick::default_pick(),
             sharing: None,
             help: None,
@@ -8192,6 +8282,11 @@ fn option_words(text: &str) -> Result<Vec<String>, String> {
             "--context" => wants_value = Some("--context"),
             "--provider-sharing" => wants_value = Some("--provider-sharing"),
             "--attach" => wants_value = Some("--attach"),
+            "--model-region" => {
+                return Err(takes(
+                    "choose the Region in the Region box, which shows for a model with more than one",
+                ));
+            }
             "--engine" => {
                 return Err(takes(
                     "choose the engine in the Engine box: the up and down keys on the Target field",
@@ -8342,5 +8437,244 @@ mod engine_word_tests {
             text.contains("New runs start on Cline (your choice for this session)."),
             "{text}"
         );
+    }
+}
+
+#[cfg(test)]
+mod model_region_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use ham_core::models::Models;
+
+    const OPUS: &str = "us.anthropic.claude-opus-5-5";
+
+    /// The New run form over the shipped list with a second Region on Claude Opus 5.5.
+    fn form() -> App {
+        let text = include_str!("../../../../engine/catalog/models.json");
+        let mut v: serde_json::Value = serde_json::from_str(text).unwrap();
+        let rows = v["models"].as_array_mut().unwrap();
+        for m in rows.iter_mut() {
+            m.as_object_mut().unwrap().remove("moreRegions");
+        }
+        let row = rows.iter_mut().find(|m| m["id"] == OPUS).unwrap();
+        row["moreRegions"] =
+            serde_json::json!([{"region": "us-west-2", "smokeRecordId": "test:west"}]);
+        let two: &'static Models = Box::leak(Box::new(Models::parse(&v.to_string()).unwrap()));
+        let settings = DirectSettings {
+            prefs: ModelPrefs::default(),
+            rules: None,
+            no_rules: true,
+        };
+        let mut app = App::new_direct("nonce-1".into(), Some("cc:x".into()), settings);
+        app.direct.base_models = two;
+        app.direct.models = two;
+        press(&mut app, KeyCode::Char('n'));
+        app.composer.view = ComposerView::Form;
+        app
+    }
+
+    fn press(app: &mut App, code: KeyCode) -> Vec<Effect> {
+        app.handle_key(KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    /// An engine that serves only the models of its own list, so its default is another model.
+    fn own_list_engine() -> Option<String> {
+        let mut all = ham_core::engines::available().into_iter();
+        let own = all.find(|e| ham_core::models::own_list(e.id).is_some());
+        Some(own.unwrap().id.to_string())
+    }
+
+    fn drawn(app: &App) -> String {
+        let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 40)).unwrap();
+        t.draw(|f| app.draw(f)).unwrap();
+        let cells = t.backend().buffer().content.iter();
+        cells.map(ratatui::buffer::Cell::symbol).collect()
+    }
+
+    fn sent(app: &mut App) -> Option<String> {
+        app.composer.prompt.set_text("build x");
+        let effects = app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL));
+        match effects.as_slice() {
+            [Effect::SubmitDirect { args, .. }] => args.model_region.clone(),
+            other => panic!("{other:?} {:?}", app.composer.error),
+        }
+    }
+
+    /// Issue 1502: the Region box shows for a model with two Regions, the arrows pick one, the start names it, and another model drops it.
+    #[test]
+    fn i1502_the_form_offers_the_regions_of_its_model_and_starts_in_the_picked_one() {
+        let mut app = form();
+        assert!(drawn(&app).contains("us-east-1"), "{}", drawn(&app));
+        assert_eq!(sent(&mut app), None, "no pick names no Region");
+
+        let mut app = form();
+        for _ in 0..FIELDS.len() {
+            if app.composer.focus != Field::Region {
+                app.move_focus(true);
+            }
+        }
+        assert_eq!(app.composer.focus, Field::Region);
+        press(&mut app, KeyCode::Right);
+        assert!(drawn(&app).contains("us-west-2"), "{}", drawn(&app));
+        assert_eq!(sent(&mut app).as_deref(), Some("us-west-2"));
+
+        let mut app = form();
+        app.composer.region = Some("us-west-2".into());
+        app.composer.focus = Field::Model;
+        press(&mut app, KeyCode::Down);
+        assert_eq!((app.region_choice(), &app.composer.region), (None, &None));
+        assert!(!drawn(&app).contains("Region ("), "{}", drawn(&app));
+    }
+
+    /// Issue 1502: a Region of the file that the model lacks shows the box, so that the form can start in one it has.
+    #[test]
+    fn i1502_a_region_of_the_file_that_the_model_lacks_can_be_changed_in_the_form() {
+        let mut app = form();
+        app.set_model_region(Some("us-east-2".into()));
+        assert!(
+            drawn(&app).contains("not one of the model's"),
+            "{}",
+            drawn(&app)
+        );
+        app.region_key(KeyCode::Right);
+        assert_eq!(sent(&mut app).as_deref(), Some("us-east-1"));
+    }
+
+    /// Issue 1502: the box goes away when the pick leaves one Region, or when a message gives the form another model: the focus goes to the Model box.
+    #[test]
+    fn i1502_the_focus_leaves_the_region_box_that_goes_away() {
+        let mut app = form();
+        app.set_model_region(Some("us-east-2".into()));
+        app.composer.focus = Field::Model;
+        press(&mut app, KeyCode::Down);
+        app.composer.focus = Field::Region;
+        press(&mut app, KeyCode::Right);
+        assert_eq!(app.region_choice(), None);
+        assert_eq!(app.composer.focus, Field::Model);
+
+        let mut app = form();
+        app.composer.focus = Field::Region;
+        app.set_stage_engine(own_list_engine());
+        assert_eq!(app.region_choice(), None);
+        assert_eq!(app.composer.focus, Field::Model);
+
+        // A typed latest that resolves late picks its model while the focus is on the box.
+        let mut app = form();
+        app.composer.focus = Field::Region;
+        app.pick_by_hand(app.composer.direct.index + 1);
+        assert_eq!(app.region_choice(), None);
+        assert_eq!(app.composer.focus, Field::Model);
+    }
+
+    /// Issue 1502: a default of the stage that arrives late keeps the Region of a typed line.
+    #[test]
+    fn i1502_a_late_default_keeps_the_typed_region() {
+        let mut app = form();
+        app.composer.region = Some("us-west-2".into());
+        app.set_stage_engine(own_list_engine());
+        assert_ne!(app.chosen_model(), Some(OPUS));
+        assert_eq!(app.composer.region.as_deref(), Some("us-west-2"));
+    }
+
+    /// Issue 1502: a Region is picked for the model on the form, so a default that changes later brings no other model under it.
+    #[test]
+    fn i1502_a_picked_region_keeps_its_model() {
+        let mut app = form();
+        app.region_key(KeyCode::Right);
+        app.set_stage_model(Some("global.anthropic.claude-sonnet-5-5".into()));
+        assert_eq!(app.chosen_model(), Some(OPUS));
+        assert_eq!(app.composer.region.as_deref(), Some("us-west-2"));
+    }
+
+    /// Issue 1502: a click on the place of a Region box that went away before the next draw does not focus the hidden box.
+    #[test]
+    fn i1502_a_click_on_a_region_box_that_went_away_leaves_no_hidden_focus() {
+        let mut app = form();
+        app.composer.focus = Field::Model;
+        press(&mut app, KeyCode::Down);
+        app.focus_box(BOX_REGION);
+        assert_eq!(app.region_choice(), None);
+        assert_eq!(app.composer.focus, Field::Model);
+    }
+
+    /// Issue 1502: an engine with a list of its own brings another model, which drops the Region that was picked for the one before.
+    #[test]
+    fn i1502_an_engine_that_brings_another_model_drops_the_picked_region() {
+        let mut app = form();
+        app.region_key(KeyCode::Right);
+        while app.chosen_model() == Some(OPUS) {
+            app.pick_engine(true);
+        }
+        assert_eq!((app.region_choice(), &app.composer.region), (None, &None));
+        assert_eq!(sent(&mut app), None);
+    }
+
+    /// Issue 1502: each engine has smoke records of its own, so the box holds the Regions of the row of the form's engine.
+    #[test]
+    fn i1502_the_form_offers_the_regions_of_the_row_of_its_engine() {
+        let mut app = form();
+        assert_eq!(app.region_choice().unwrap().0, ["us-east-1", "us-west-2"]);
+        app.pick_engine(true);
+        assert_ne!(app.form_engine(), harness_protocol::common::Engine::DEFAULT);
+        let list = ham_core::models::builtin_catalog().for_engine(app.form_engine());
+        let row = list.unwrap().check(OPUS).unwrap().regions();
+        let shown = app.region_choice().map(|(regions, _)| regions);
+        assert_eq!(shown, (row.len() > 1).then_some(row));
+    }
+
+    /// Issue 1502: a model with no smoke record has no Region to pick, whatever the file names: no box shows and no key fails.
+    #[test]
+    fn i1502_a_model_without_a_record_offers_no_region() {
+        let mut app = form();
+        let mut rows: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../engine/catalog/models.json")).unwrap();
+        let rows_of = rows["models"].as_array_mut().unwrap();
+        let row = rows_of.iter_mut().find(|m| m["alias"] == "glm").unwrap();
+        for member in ["smokeRecordId", "moreRegions"] {
+            row.as_object_mut().unwrap().remove(member);
+        }
+        let list: &'static Models = Box::leak(Box::new(Models::parse(&rows.to_string()).unwrap()));
+        app.direct.models = list;
+        let at = list.models().iter().position(|m| !m.selectable());
+        app.composer.direct.index = at.unwrap();
+        app.set_model_region(Some("us-west-2".into()));
+        app.region_key(KeyCode::Right);
+        app.region_key(KeyCode::Left);
+        assert_eq!((app.region_choice(), &app.composer.region), (None, &None));
+    }
+
+    /// Issue 1502: the model goes back to the default when the form opens again, and so does the Region.
+    #[test]
+    fn i1502_a_region_picked_before_the_form_was_left_does_not_come_back() {
+        let mut app = form();
+        app.region_key(KeyCode::Right);
+        assert_eq!(app.composer.region.as_deref(), Some("us-west-2"));
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Char('n'));
+        assert_eq!(
+            (app.screen, &app.composer.region),
+            (Screen::Composer, &None)
+        );
+    }
+
+    /// Issue 1502: the form refuses a start for a quota of 0 in the Region of the run, and for no other Region of the model.
+    #[test]
+    fn i1502_the_form_reads_the_quota_of_the_region_of_the_run() {
+        let app = form();
+        let engine = harness_protocol::common::Engine::DEFAULT;
+        let mut list = app.direct.models.list();
+        let row = list.models.iter_mut().find(|m| m.id == OPUS).unwrap();
+        for (region, place) in row.quota_places() {
+            let state = if region == "us-west-2" {
+                "zero"
+            } else {
+                "available"
+            };
+            let quota = serde_json::json!({"code": "L-A4430697", "account": (["1111", "2222", "3333"].concat()), "region": region, "state": state});
+            *place = Some(serde_json::from_value(quota).unwrap());
+        }
+        let why = |region| super::super::backend_models::refusal(&list, engine, OPUS, region);
+        assert_eq!((why(None), why(Some("us-east-1"))), (None, None));
+        assert!(why(Some("us-west-2")).is_some_and(|w| w.contains("(us-west-2)")));
     }
 }

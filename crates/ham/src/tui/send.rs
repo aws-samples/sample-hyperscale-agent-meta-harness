@@ -35,7 +35,9 @@ use ham_core::messages::{
 use ham_core::retry;
 use ham_core::stored::UserItem;
 use harness_protocol::api::v1::{InputAccepted, InputAnswer};
+use harness_protocol::direct::DIRECT_AGENT_ID;
 use harness_protocol::messages::{MessageMode, MessageState, MessageView, SendMessageRequest};
+use harness_protocol::start_inputs::StartInputs;
 
 use crate::tui::chat::{PendingRow, PendingStatus};
 use crate::tui::ext::{Done, Job, SendFailure};
@@ -1880,10 +1882,20 @@ impl App {
         // With several backends the New run form's pick lays another backend's defaults over the form's (issue 1271); a follow-up keeps these.
         let stage_models = self.follow_up_stage_models();
         // Issue 1399: the inputs the run on screen was started with, from the same summary, so the follow-up keeps them with no read of its own.
-        let start_inputs = self
-            .detail
+        // Issue 1502: before the summary arrives, the Region its session named. The first of the model is not named, so the same text sent again
+        // once the summary is there is the same request under the same key.
+        let session = self
+            .cached
             .as_ref()
-            .and_then(|d| d.summary.start_inputs.clone());
+            .and_then(|v| v.agents.get(DIRECT_AGENT_ID));
+        let first = model.as_deref().and_then(ham_core::route_list::region_of);
+        let start_inputs = match &self.detail {
+            Some(d) => d.summary.start_inputs.clone(),
+            None => session.map(|s| StartInputs {
+                model_region: s.region.clone().filter(|r| Some(r) != first.as_ref()),
+                ..StartInputs::default()
+            }),
+        };
         match repo {
             Some(repo) => Job::StartRepoFollowUp {
                 run_id,

@@ -9,7 +9,8 @@ use crate::ids::rfc3339;
 use aws_error_text::{Tries, asked_to_slow_down, client, is_throttle_code, is_throttled};
 use aws_sdk_dynamodb::operation::transact_write_items::TransactWriteItemsError;
 use aws_sdk_dynamodb::types::{
-    AttributeValue, Delete, KeysAndAttributes, Put, ReturnValue, TransactWriteItem, Update,
+    AttributeValue, Delete, Get, KeysAndAttributes, Put, ReturnValue, TransactGetItem,
+    TransactWriteItem, Update,
 };
 use aws_sdk_s3::config::{ProvideCredentials as _, SharedCredentialsProvider};
 use aws_sdk_s3::presigning::PresigningConfig;
@@ -43,6 +44,8 @@ pub const RUNS_PAGE: i32 = 100;
 /// The most pages of one Query a read follows. A Query page is up to 1 MB, so this bounds the bytes and the time of a read whose items
 /// do not decode or whose window is huge; a read that needs more fails (`Unavailable`) rather than answer a short list as if it were whole.
 const MAX_QUERY_PAGES: usize = 20;
+/// The most items of one TransactGetItems.
+const TRANSACT_GETS: usize = 100;
 
 fn out_of_pages(what: &str) -> StoreError {
     StoreError::Unavailable(format!(
@@ -397,7 +400,7 @@ impl DynamoStore {
                 // `~` sorts above every character of a run id, so the upper bound takes every run created in the newest second.
                 .expression_attribute_values(":lo", s(format!("SRCH#{oldest}")))
                 .expression_attribute_values(":hi", s(format!("SRCH#{newest}#~")))
-                .consistent_read(true)
+                // Issue 1548: eventually consistent, half the read units of the user's one partition; the page of runs beside it is too.
                 .set_exclusive_start_key(start.take())
                 .send()
                 .await
@@ -418,6 +421,73 @@ impl DynamoStore {
             }
         }
         Ok(items)
+    }
+
+    /// The read of [`Store::events_before`], [`Store::latest_events`] and, not `consistent`, [`Store::recent_events`].
+    async fn newest_events(
+        &self,
+        run_id: &str,
+        shard: u8,
+        before: Option<&str>,
+        limit: usize,
+        consistent: bool,
+    ) -> Result<Vec<Envelope>, StoreError> {
+        // DynamoDB refuses a Limit of 0.
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        // Newest first from DynamoDB. A Query stops at 1 MB with a LastEvaluatedKey however few items that is, so the read goes on for
+        // what is still missing; a malformed item is skipped and counts as missing.
+        let mut events: Vec<Envelope> = Vec::new();
+        let mut start: Option<Item> = None;
+        let mut pages = 0;
+        loop {
+            pages += 1;
+            // One more than wanted on the first page below a cursor: its own item comes first and is dropped; a later page starts below it.
+            let want = limit - events.len() + usize::from(before.is_some() && pages == 1);
+            let mut q = self
+                .client
+                .query()
+                .table_name(&self.table)
+                .expression_attribute_values(":pk", s(keys::event_pk(run_id, shard)))
+                .scan_index_forward(false)
+                .consistent_read(consistent)
+                .limit(i32::try_from(want).unwrap_or(i32::MAX))
+                .set_exclusive_start_key(start.take());
+            // Issue 309: bounded at `SK >= "0"`, so the head and the pointers never count. A key condition holds one sort-key bound, so a
+            // read before a cursor is `SK BETWEEN "0" AND :before` and drops the cursor's own item. No gap check on a tail read.
+            q = match before {
+                Some(b) => q
+                    .key_condition_expression("PK = :pk AND SK BETWEEN :floor AND :before")
+                    .expression_attribute_values(":floor", s(keys::EVENT_SK_FLOOR))
+                    .expression_attribute_values(":before", s(b)),
+                None => q
+                    .key_condition_expression("PK = :pk AND SK >= :floor")
+                    .expression_attribute_values(":floor", s(keys::EVENT_SK_FLOOR)),
+            };
+            let out = q.send().await.map_err(|e| sdk_unavailable(&e))?;
+            events.extend(
+                out.items
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|item| before.is_none() || sk_of(item).as_deref() != before)
+                    .filter_map(|item| serde_dynamo::from_item::<_, EventItem>(item).ok())
+                    .map(|e| e.envelope),
+            );
+            // Newest first: the cursor's own item was not on the page (a cursor with no item), so the page may hold one too many.
+            events.truncate(limit);
+            match out.last_evaluated_key {
+                Some(lek) if !lek.is_empty() && events.len() < limit => {
+                    if pages >= MAX_QUERY_PAGES {
+                        return Err(out_of_pages("event"));
+                    }
+                    start = Some(lek);
+                }
+                _ => break,
+            }
+        }
+        events.reverse();
+        Ok(events)
     }
 
     async fn get<T: for<'de> Deserialize<'de>>(
@@ -1030,12 +1100,55 @@ impl Store for DynamoStore {
         self.run_items(run_id, &keys::agent_sk("")).await
     }
 
-    /// Issue 1335: one Query `begins_with(SK, "TURN#")`, the second read of [`Self::run_usage`].
-    async fn list_turns(
+    /// Issue 1548: the Turn items by their keys, 100 a call, and a turn that has not started is no item. TransactGetItems, because the role
+    /// may `GetItem` on the whole table, which allows it, and `BatchGetItem` on two other partitions only.
+    async fn turns_of(
         &self,
-        run_id: &str,
-    ) -> Result<Vec<harness_protocol::store::TurnItem>, StoreError> {
-        self.run_items(run_id, "TURN#").await
+        runs: &[(String, u32)],
+    ) -> Result<(Vec<harness_protocol::store::TurnItem>, Vec<String>), StoreError> {
+        let mut gets = Vec::new();
+        for (run_id, sessions) in runs {
+            for n in 1..=*sessions {
+                let get = Get::builder()
+                    .table_name(&self.table)
+                    .key("PK", s(keys::run_pk(run_id)))
+                    .key("SK", s(keys::turn_sk(DIRECT_AGENT_ID, n)))
+                    .build()
+                    .map_err(unavailable)?;
+                gets.push(TransactGetItem::builder().get(get).build());
+            }
+        }
+        let (mut turns, mut unread) = (Vec::new(), Vec::new());
+        for chunk in gets.chunks(TRANSACT_GETS) {
+            let read = || {
+                let call = self.client.transact_get_items();
+                call.set_transact_items(Some(chunk.to_vec())).send()
+            };
+            let out = match read().await {
+                // A heartbeat wrote one of the items at this moment, which ends the read of all of them: once more.
+                Err(e)
+                    if !is_throttled(&e)
+                        && e.as_service_error()
+                            .is_some_and(|se| se.is_transaction_canceled_exception()) =>
+                {
+                    read().await
+                }
+                out => out,
+            };
+            let items = out.map_err(|e| sdk_unavailable(&e))?.responses;
+            // An item that does not parse is left out, as a page of runs leaves one out, with a line that names its run.
+            for item in items.into_iter().flatten().filter_map(|r| r.item) {
+                let pk = item.get("PK").and_then(|v| v.as_s().ok()).cloned();
+                match serde_dynamo::from_item(item) {
+                    Ok(turn) => turns.push(turn),
+                    Err(_) => unread.push(format!(
+                        "usage of {}: a Turn item does not parse and is left out",
+                        pk.unwrap_or_default()
+                    )),
+                }
+            }
+        }
+        Ok((turns, unread))
     }
 
     /// One transaction of an `Update` of the Run item (`SET cancelRequestedAt`, only while the status is `active` and the
@@ -1441,6 +1554,15 @@ impl Store for DynamoStore {
         self.events_before(run_id, shard, None, limit).await
     }
 
+    async fn recent_events(
+        &self,
+        run_id: &str,
+        shard: u8,
+        limit: usize,
+    ) -> Result<Vec<Envelope>, StoreError> {
+        self.newest_events(run_id, shard, None, limit, false).await
+    }
+
     async fn events_before(
         &self,
         run_id: &str,
@@ -1448,62 +1570,7 @@ impl Store for DynamoStore {
         before: Option<&str>,
         limit: usize,
     ) -> Result<Vec<Envelope>, StoreError> {
-        // DynamoDB refuses a Limit of 0.
-        if limit == 0 {
-            return Ok(Vec::new());
-        }
-        // Newest first from DynamoDB. A Query stops at 1 MB with a LastEvaluatedKey however few items that is, so the read goes on for
-        // what is still missing; a malformed item is skipped and counts as missing.
-        let mut events: Vec<Envelope> = Vec::new();
-        let mut start: Option<Item> = None;
-        let mut pages = 0;
-        loop {
-            pages += 1;
-            // One more than wanted on the first page below a cursor: its own item comes first and is dropped; a later page starts below it.
-            let want = limit - events.len() + usize::from(before.is_some() && pages == 1);
-            let mut q = self
-                .client
-                .query()
-                .table_name(&self.table)
-                .expression_attribute_values(":pk", s(keys::event_pk(run_id, shard)))
-                .scan_index_forward(false)
-                .consistent_read(true)
-                .limit(i32::try_from(want).unwrap_or(i32::MAX))
-                .set_exclusive_start_key(start.take());
-            // Issue 309: bounded at `SK >= "0"`, so the head and the pointers never count. A key condition holds one sort-key bound, so a
-            // read before a cursor is `SK BETWEEN "0" AND :before` and drops the cursor's own item. No gap check on a tail read.
-            q = match before {
-                Some(b) => q
-                    .key_condition_expression("PK = :pk AND SK BETWEEN :floor AND :before")
-                    .expression_attribute_values(":floor", s(keys::EVENT_SK_FLOOR))
-                    .expression_attribute_values(":before", s(b)),
-                None => q
-                    .key_condition_expression("PK = :pk AND SK >= :floor")
-                    .expression_attribute_values(":floor", s(keys::EVENT_SK_FLOOR)),
-            };
-            let out = q.send().await.map_err(|e| sdk_unavailable(&e))?;
-            events.extend(
-                out.items
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|item| before.is_none() || sk_of(item).as_deref() != before)
-                    .filter_map(|item| serde_dynamo::from_item::<_, EventItem>(item).ok())
-                    .map(|e| e.envelope),
-            );
-            // Newest first: the cursor's own item was not on the page (a cursor with no item), so the page may hold one too many.
-            events.truncate(limit);
-            match out.last_evaluated_key {
-                Some(lek) if !lek.is_empty() && events.len() < limit => {
-                    if pages >= MAX_QUERY_PAGES {
-                        return Err(out_of_pages("event"));
-                    }
-                    start = Some(lek);
-                }
-                _ => break,
-            }
-        }
-        events.reverse();
-        Ok(events)
+        self.newest_events(run_id, shard, before, limit, true).await
     }
 
     async fn list_controls(
@@ -1565,6 +1632,16 @@ impl Store for DynamoStore {
     ) -> Result<Vec<RunIndexItem>, StoreError> {
         // The Lambda's log is stdout, as `main` writes its access lines.
         self.run_index_window(owner, oldest, newest, &mut |line: &str| println!("{line}"))
+            .await
+    }
+
+    async fn run_index_item(
+        &self,
+        owner: &str,
+        created_at: &str,
+        run_id: &str,
+    ) -> Result<Option<RunIndexItem>, StoreError> {
+        self.get(owner_pk(owner), search_sk(created_at, run_id))
             .await
     }
 

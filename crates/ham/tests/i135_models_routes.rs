@@ -100,6 +100,7 @@ fn moved() -> ModelList {
         row.region = "us-west-2".into();
         row.selectable = false;
     }
+    list.models.iter_mut().for_each(|m| m.more_regions.clear());
     list
 }
 
@@ -112,11 +113,17 @@ async fn i135_models_server_lists_each_models_route_with_its_kind_region_and_smo
     assert_eq!(o.status.code(), Some(0), "{}", err(&o));
     let list = builtin_catalog().list();
     let rows = routes_rows(&text);
-    assert_eq!(rows.len(), list.models.len(), "one row per route:\n{text}");
-    for (row, m) in rows.iter().zip(&list.models) {
+    // A row of the list is a route in each of its Regions (issue 1502).
+    let routes = list
+        .models
+        .iter()
+        .flat_map(|m| m.regions().map(move |r| (m, r.0)));
+    let routes: Vec<_> = routes.collect();
+    assert_eq!(rows.len(), routes.len(), "one row per route:\n{text}");
+    for (row, (m, region)) in rows.iter().zip(routes) {
         assert!(
             row.contains(m.id.as_str())
-                && row.contains(m.region.as_str())
+                && row.contains(region)
                 && row.contains(&profile_kind(&m.id))
                 && row.contains("smoke record"),
             "{row}"

@@ -580,15 +580,7 @@ async fn run_helper(bin: &Path, args: &[&str], limit: Duration) -> Ended {
 /// The tail of what a helper printed, one log line per non-empty line.
 fn log_output(log: &Arc<dyn LogSink>, label: &str, stdout: &str, stderr: &str) {
     let joined = format!("{stdout}{stderr}");
-    let tail = if joined.len() > CONTAINERS_LOG_TAIL {
-        let mut from = joined.len() - CONTAINERS_LOG_TAIL;
-        while !joined.is_char_boundary(from) {
-            from += 1;
-        }
-        &joined[from..]
-    } else {
-        &joined
-    };
+    let tail = harness_protocol::direct::tail_bytes(&joined, CONTAINERS_LOG_TAIL);
     for line in tail.lines().map(str::trim).filter(|l| !l.is_empty()) {
         log.line(&format!("direct turn containers {label}: {line}"));
     }
@@ -1090,16 +1082,19 @@ async fn settle_base(
 /// The failover plan of the run: the model the user chose, then the routes of the invocation; `None` for a run with one route.
 /// Issue 1281: a route of a model the run's approved list does not hold is no route of the run: the ladder never moves to it, a
 /// question never offers it and a request for it is refused. Without a list every route stays, in the request's order.
+/// Issue 1502: so is a route of another Region: the engine reads its Region once, at its start, and the run stays there.
 fn failover_plan(Session { app, req, .. }: Session<'_>, asked: &Asked) -> Option<FailoverPlan> {
     let cfg = &app.cfg.direct;
     let start = &asked.start;
     if !cfg.failover {
         return None;
     }
+    let here = |m: &harness_protocol::direct::DirectModelSpec| m.region == req.model.region;
     let routes: Vec<Route> = std::iter::once(&req.model)
         .chain(
             req.failover
                 .iter()
+                .filter(|m| here(m))
                 .filter(|m| harness_protocol::model_choice::allows(&asked.allowed, &m.id)),
         )
         .map(Route::from)
@@ -1120,6 +1115,7 @@ fn failover_plan(Session { app, req, .. }: Session<'_>, asked: &Asked) -> Option
     f.chain = req
         .content_filter_chain
         .iter()
+        .filter(|c| here(&c.route))
         .map(|c| ChainRoute {
             route: Route::from(&c.route),
             leaves_out: c.leaves_out.clone(),
@@ -1778,6 +1774,13 @@ async fn prompt_engine(
         storage_task,
     )
     .await;
+    if end.prompt_started.is_none()
+        && checkout.fresh
+        && checkout.restored.is_none()
+        && let Some(copies) = &st.copies
+    {
+        copies.snapshotter.lock().await.nobody_worked();
+    }
     drop(client); // closes stdin: ACP engines exit on EOF
     let grace = if end.raw.setup_error.is_some() {
         0

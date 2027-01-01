@@ -516,3 +516,38 @@ async fn dnew_r45bfixfixfix_a_switch_after_its_message_went_out_never_moves_a_la
     assert_eq!(w.store.state("m1"), Some(State::Delivered { turn: 2 }));
     assert_eq!(w.store.state("m2"), Some(State::Delivered { turn: 3 }));
 }
+
+/// Issue 1502: the Region of a run is chosen at its start and stays. A switch to a model of another Region that reaches the worker all the same is
+/// refused there: the engine is not started again, and the message goes out on the model the run is on.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1502_a_message_never_moves_the_engine_to_another_region() {
+    let mut d = Direct::start(Opts {
+        prompt: directive(r#"{"work_ms": 1200}"#),
+        engine_env: env(&[]),
+        edit_cfg: cfg(),
+        timeout_s: 120,
+        failover: vec![spec(SONNET)],
+        ..Opts::default()
+    })
+    .await;
+    d.req.model.region = "us-west-2".into();
+    let w = World::around(d, MemoryStore::new(), quick(), &pid_dir());
+    let run = w.run();
+    w.pump();
+    w.until("the first prompt to be open", 20, |w| {
+        w.count("prompt-open") == 1
+    })
+    .await;
+    ask_for(&w, "m1", r#"go on @fake{"say": "STILL-HERE"}"#, SONNET).await;
+    let resp = run.await.unwrap();
+    let starts = w.log().matches("\"method\":\"initialize\"").count();
+    assert_eq!(starts, 1, "the engine was started again");
+    assert_eq!(models_per_prompt(&w), [MODEL, MODEL], "{}", w.log());
+    assert_eq!(w.store.state("m1"), Some(State::Delivered { turn: 2 }));
+    let s = w.d.summary();
+    assert_eq!(s.outcome, DirectOutcome::ReportedDone, "{resp:?}");
+    assert!(s.switches.is_empty() && s.fresh_sessions.is_empty());
+    let refused = progress_of(&w, "notify");
+    let refused = refused.iter().filter(|v| v["reason"] == "model_refused");
+    assert_eq!(refused.count(), 1);
+}

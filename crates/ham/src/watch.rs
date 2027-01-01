@@ -26,6 +26,7 @@ use ham_core::command::PullArtifact;
 use ham_core::exit::exit_code;
 use ham_core::poll::PollPlan;
 use ham_core::render::{FinalCard, final_card, status_line, wait_text};
+use ham_core::run_index::{RowFacts, RunDetailRow};
 use ham_core::state::{RunState, RunView};
 use harness_protocol::api::v1::RunDetail;
 use harness_protocol::goal::{GoalPhase, GoalStatus};
@@ -109,8 +110,8 @@ pub fn follow_of_start(no_follow: bool, json: bool, terminal: bool) -> Follow {
 /// `ham watch <runId> --once` (issues 1079, 1125): the owner check, one read of every event shard, and the line a follow prints first,
 /// the view as JSON (`{"run": ...}`, with `savedCopy` and each agent's `turns`) or the status line. Nothing is followed and nothing is
 /// downloaded; the caller returns with the code of the view's status. The service writes a run's first status event when it creates the
-/// run, so the view of a run that has not started has its status too. With `json` (issue 1363) one more read, last, of the run's own row of
-/// the list ([`list_row`]) adds the row's members to the view ([`with_row`]), so one read gives what `ham runs --json` says of the run too.
+/// run, so the view of a run that has not started has its status too. With `json` (issue 1363) the view gains the members of the run's own row
+/// of the list ([`with_row`]), which the detail holds (issue 1548), so one read gives what `ham runs --json` says of the run too.
 pub async fn watch_once<P: ControlPlane, O: Write>(
     api: &Api<P>,
     run_id: &str,
@@ -145,15 +146,18 @@ pub async fn watch_once_to<P: ControlPlane, O: Write, E: Write>(
 /// the view of them and the state of each message the user sent.
 struct OnceRead {
     detail: RunDetail,
+    row: Option<RowFacts>,
     state: RunState,
     view: RunView,
     page: Option<ham_core::messages::MessagesPage>,
 }
 
 async fn read_once<P: ControlPlane>(api: &Api<P>, run_id: &str) -> Result<OnceRead, WatchError> {
-    let detail = api.get_run(run_id).await.map_err(WatchError::Api)?;
+    let RunDetailRow { detail, row } = api.get_run_row(run_id).await.map_err(WatchError::Api)?;
     let mut state = RunState::new(run_id);
-    api.poll(&mut state).await.map_err(WatchError::Api)?;
+    api.poll_all(&mut state, true)
+        .await
+        .map_err(WatchError::Api)?;
     // Issue 1151: the reason the summary stores; no event carries it. Issue 1470: the count of uploaded files, for the goal-loop card.
     // Issue 1466: the hold of a run the stage holds, from the same summary.
     let view = state
@@ -165,6 +169,7 @@ async fn read_once<P: ControlPlane>(api: &Api<P>, run_id: &str) -> Result<OnceRe
     let page = crate::message_states::read(api, run_id).await;
     Ok(OnceRead {
         detail,
+        row,
         state,
         view,
         page,
@@ -185,9 +190,12 @@ async fn print_once<P: ControlPlane, O: Write, E: Write>(
     let (view, page, detail) = (&read.view, &read.page, &read.detail);
     let engine = ham_core::engines::of_view(view).id;
     if json {
-        // Issue 1363: the run's own row of the list, read with the server filter `q` set to the run id and `since` set to the run's
-        // creation time ([`list_row`]), after the reads of the run, its events and its messages. A read that fails gives no row.
-        let row = list_row(api, run_id, &detail.summary.created_at).await;
+        // Issue 1363: the run's own row of the list. Issue 1548: the detail holds it; a stage that predates the member is asked for its
+        // list, filtered to the run ([`list_row`]), and a read that fails gives no row.
+        let row = match &read.row {
+            Some(facts) => Some(facts.clone().on(detail.summary.clone())),
+            None => list_row(api, run_id, &detail.summary.created_at).await,
+        };
         // Issue 1325: the view with its `messages`, written as every view line is.
         let view_json = |v: &RunView| {
             with_row(
@@ -1562,7 +1570,7 @@ async fn watch_inner<P: ControlPlane, O: Write, E: Write>(
                     .min(MAX_BACKOFF);
                 writeln!(
                     err,
-                    "ham: reading events: {e}; retrying in {} s",
+                    "ham: reading events: {e}; retrying in {} s or later",
                     wait.as_secs_f32()
                 )
                 .map_err(out_err)?;

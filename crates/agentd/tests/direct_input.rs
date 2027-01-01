@@ -843,6 +843,19 @@ async fn a_model_that_is_not_a_route_of_this_run_is_ignored() {
     assert!(d.model_switches().is_empty(), "the engine was not switched");
 }
 
+/// Issue 1502: the models a run can switch to are those of its Region: the question of a run in us-west-2 offers none of us-east-1.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1502_a_question_offers_no_model_of_another_region() {
+    let mut o = opts("gave_up_then_done", 30, &[]);
+    o.failover = vec![route(OTHER)];
+    let mut d = Direct::start(o).await;
+    d.req.model.region = "us-west-2".into();
+    d.aws
+        .instruct_on("needs-input", Answer::new(InstructAction::Finish));
+    run(&d).await;
+    assert_eq!(single(&d, "needs-input").1["models"], json!([]));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_users_fresh_session_cap_refuses_one_more() {
     let mut o = opts("gave_up_then_done", 30, &fresh_env());

@@ -205,6 +205,8 @@ pub struct World {
     /// The tail read sleeps this long (a slow table).
     pub tail_sleep: Mutex<Duration>,
     pub index_read_down: AtomicBool,
+    /// Issue 1548: DynamoDB refuses every read of the index for now.
+    pub index_read_refused: AtomicBool,
     pub index_write_down: AtomicBool,
     /// Another writer completed every item first: `put_run_index` finds it whole.
     pub index_races: AtomicBool,
@@ -323,6 +325,8 @@ pub struct World {
         Mutex<BTreeMap<(String, String), harness_protocol::risk_decision::RiskDecisionItem>>,
     /// Issue 763: the risk decision reads of this run fail like a throttled table.
     pub risk_down_for: Mutex<Option<String>>,
+    /// Issue 1548: every read of a run's risk decisions takes this long.
+    pub risk_sleep: Mutex<Duration>,
     /// Issue 763: the store keeps no risk decisions (the trait's defaults: the record answers 501).
     pub risk_not_set_up: AtomicBool,
     /// Issue 763: a Query page of the risk decisions holds at most this many rows and then has a next key (0: no bound).
@@ -642,6 +646,10 @@ impl Store for &World {
         limit: Option<i32>,
     ) -> Result<(Vec<harness_protocol::risk_decision::RiskDecisionItem>, bool), StoreError> {
         self.log(format!("risk_decisions {run_id} {limit:?}"));
+        let nap = *self.risk_sleep.lock().unwrap();
+        if !nap.is_zero() {
+            tokio::time::sleep(nap).await;
+        }
         assert!(
             limit.is_none_or(|l| l >= 1),
             "a Query needs a Limit of at least 1"
@@ -1084,6 +1092,10 @@ impl Store for &World {
         );
         if self.index_read_down.load(Ordering::SeqCst) {
             return Err(unavailable("index read"));
+        }
+        if self.index_read_refused.load(Ordering::SeqCst) {
+            let why = aws_error_text::asked_to_slow_down("DynamoDB");
+            return Err(StoreError::Unavailable(why));
         }
         let lo = format!("SRCH#{oldest}");
         let hi = format!("SRCH#{newest}#~");

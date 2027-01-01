@@ -28,6 +28,7 @@ ham · Settings · config.toml
    Test account         off                                                                      default  next run
    Watch quiet minutes  not set                                                                  default  now
    DOX starter          on                                                                       default  next run
+   Model Region         the model's first Region                                                 default  next run
  Cline engine
    Reasoning effort     model default                                                            default  next run
    Command time limit   600 s                                                                    default  next run
@@ -89,6 +90,5 @@ ham · Settings · config.toml
    Filter switch        on                                                                       default  next run
    Filter at high       on                                                                       default  next run
    Filter, 2nd vendor   on                                                                       default  next run
-   PR into base         on                                                                       default  next run
 
 Enter change · u use the default · e edit the file · Esc back · q quit

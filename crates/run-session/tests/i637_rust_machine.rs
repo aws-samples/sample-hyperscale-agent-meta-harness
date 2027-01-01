@@ -140,6 +140,19 @@ async fn i637_a_rust_repository_runs_on_an_instances_machine_and_the_run_says_wh
     }
 }
 
+/// Issue 1502: the Region of the model goes with the run to the Instances machine, and one the model lacks stops it before a machine starts.
+#[tokio::test]
+async fn i1502_rust_work_calls_its_model_in_the_named_region_on_an_instances_machine() {
+    let mem = seeded(json!({"modelRegion": "us-east-1"}));
+    start(&mem, cargo_toml()).await.unwrap();
+    assert_eq!(ran_on(&mem), [INSTANCES]);
+    assert_eq!(mem.invocations()[0]["model"]["region"], "us-east-1");
+    let mem = seeded(json!({"modelRegion": "eu-west-1"}));
+    let e = start(&mem, cargo_toml()).await.unwrap_err().to_string();
+    assert!(e.contains("Region \"eu-west-1\""), "{e}");
+    assert!(ran_on(&mem).is_empty());
+}
+
 #[tokio::test]
 async fn i637_tests_that_call_cargo_are_rust_work_without_a_cargo_toml() {
     let mem = seeded(json!({"testCommand": "setup: npm ci\ncargo nextest run\n"}));

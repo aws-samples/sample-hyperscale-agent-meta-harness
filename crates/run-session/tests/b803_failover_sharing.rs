@@ -3,9 +3,9 @@
 //! session credentials never cover that model and its prompts never go to that provider by a switch.
 #![allow(clippy::unwrap_used)]
 
-use ham_core::models::Catalog;
+use ham_core::models::{Catalog, builtin_catalog};
 use harness_protocol::common::Engine;
-use run_session::prepare::{failover_specs, failover_specs_in};
+
 use serde_json::{Value, json};
 
 const FABLE: &str = "global.anthropic.claude-fable-5-2";
@@ -25,7 +25,8 @@ fn smoked() -> Catalog {
 }
 
 fn ids(models: &Catalog, chosen: &str, sharing: bool) -> Vec<String> {
-    failover_specs_in(models, Engine::CLINE, chosen, sharing)
+    models
+        .failover_routes_for(Engine::CLINE, chosen, sharing)
         .into_iter()
         .map(|s| s.id)
         .collect()
@@ -55,8 +56,16 @@ fn b803_a_run_on_the_sharing_model_keeps_the_other_models_as_routes() {
 #[test]
 fn b803_the_committed_list_gives_the_same_routes_with_or_without_sharing_until_the_row_has_a_record()
  {
-    assert_eq!(failover_specs(OPUS, false), failover_specs(OPUS, true));
-    assert!(failover_specs(OPUS, true).iter().all(|s| s.id != FABLE));
+    assert_eq!(
+        builtin_catalog().failover_routes_for(Engine::CLINE, OPUS, false),
+        builtin_catalog().failover_routes_for(Engine::CLINE, OPUS, true)
+    );
+    assert!(
+        builtin_catalog()
+            .failover_routes_for(Engine::CLINE, OPUS, true)
+            .iter()
+            .all(|s| s.id != FABLE)
+    );
 }
 
 #[test]
@@ -64,9 +73,18 @@ fn b803_the_session_passes_the_request_member_to_the_route_builder() {
     let src = include_str!("../src/start_session.rs");
     let squeezed: String = src.split_whitespace().collect();
     assert!(
-        squeezed.contains(
-            "failover_specs_for(engine,&request.model,request.provider_sharing==Some(true),)"
-        ),
-        "start_session.rs must build the failover list from the request's providerSharing"
+        squeezed.contains("letfailover=builtin_catalog().failover_of(&request);"),
+        "start_session.rs must build the failover list from the request"
     );
+    let m = smoked();
+    for sharing in [None, Some(false), Some(true)] {
+        let request = serde_json::from_value(json!({
+            "prompt": "p", "target": {"mode": "s3-only"}, "model": FABLE, "providerSharing": sharing
+        }))
+        .unwrap();
+        assert_eq!(
+            m.failover_of(&request),
+            m.failover_routes_for(Engine::CLINE, FABLE, sharing == Some(true))
+        );
+    }
 }

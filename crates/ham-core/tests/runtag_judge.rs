@@ -578,7 +578,6 @@ fn i1099_compose_auto_names_the_tags_carried_from_the_parent() {
     ]);
     let parent = v(&["topic:test-order-dependency", "tech:pytest", "tech:shell"]);
     let c = compose_auto_carried(&model, &parent, &[]);
-    assert_eq!(c.tags, compose_auto_carried(&model, &parent, &[]).tags);
     assert_eq!(c.tags.len(), 6);
     assert_eq!(c.carried, v(&["topic:test-order-dependency"]));
     let own: Vec<&String> = c.tags.iter().filter(|t| !c.carried.contains(t)).collect();

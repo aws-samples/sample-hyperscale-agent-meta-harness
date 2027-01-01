@@ -66,6 +66,7 @@ use crate::creds::CredStore;
 use crate::direct::classify::{scrub_detail, upload_detail};
 use crate::direct::context::{CONTEXT_DIR, ContextDir};
 use crate::direct::hooks::HookEnv;
+use crate::direct::input::head_bytes;
 use crate::direct::messages::store::MessageStore;
 use crate::direct::messages::types::{History, HistoryError};
 use crate::direct::snapshot::read_regular_nofollow;
@@ -73,7 +74,7 @@ use crate::logging::LogSink;
 use crate::s3::S3Objects;
 use crate::secrets::SecretSet;
 use harness_protocol::api::internal::ProcessCredentials;
-use harness_protocol::direct::s3 as keys;
+use harness_protocol::direct::{s3 as keys, tail_bytes};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -315,24 +316,6 @@ fn is_false(b: &bool) -> bool {
     !*b
 }
 
-/// The longest prefix of `s` of at most `max` bytes that ends at a character.
-fn head(s: &str, max: usize) -> &str {
-    let mut end = max.min(s.len());
-    while !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    &s[..end]
-}
-
-/// The longest suffix of `s` of at most `max` bytes that starts at a character.
-fn tail(s: &str, max: usize) -> &str {
-    let mut start = s.len().saturating_sub(max);
-    while !s.is_char_boundary(start) {
-        start += 1;
-    }
-    &s[start..]
-}
-
 /// The longest run of backticks in `s`: a fence one longer cannot be closed by the text inside it.
 pub(crate) fn longest_backtick_run(s: &str) -> usize {
     let mut best = 0;
@@ -361,9 +344,9 @@ fn fit_one(text: &str) -> String {
     if text.len() <= MAX_BYTES {
         return text.to_string();
     }
-    let h = head(text, HEAD_BYTES);
+    let h = head_bytes(text, HEAD_BYTES);
     // the line between the two parts is at most 64 bytes
-    let t = tail(text, MAX_BYTES - HEAD_BYTES - 64);
+    let t = tail_bytes(text, MAX_BYTES - HEAD_BYTES - 64);
     let omitted = text.len() - h.len() - t.len();
     format!("{h}\n[cut: {omitted} bytes of this message omitted]\n{t}")
 }

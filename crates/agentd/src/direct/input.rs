@@ -13,8 +13,11 @@
 //! Nothing here judges the work: a reason is a fact about how the stop looked, in words that never say "failed" or "done".
 
 use crate::BoxFuture;
-use crate::direct::classify::{Classified, clean_message, replace_ranges, scrub_detail};
+use crate::direct::classify::{
+    Classified, clean_message, redact_key_ids, replace_ranges, scrub_detail,
+};
 use crate::direct::engine_stop::AttemptFacts;
+use crate::direct::messages::earlier::longest_backtick_run;
 use crate::engine::direct_words::{DEFAULT_ENGINE, last_message_title, new_session_opening};
 use harness_core::redact::ValueMatcher;
 use harness_protocol::direct::{
@@ -547,14 +550,7 @@ fn checked_text(text: Option<&str>) -> Result<Option<&str>, IgnoreWhy> {
 
 /// The first `n` bytes of `s`, cut back to a character boundary.
 pub(crate) fn head_bytes(s: &str, n: usize) -> &str {
-    if s.len() <= n {
-        return s;
-    }
-    let mut end = n;
-    while !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    &s[..end]
+    &s[..s.floor_char_boundary(n)]
 }
 
 /// The last `n` bytes, starting at a line when the text has line breaks (the first, partial line is dropped).
@@ -590,37 +586,6 @@ fn head_and_tail(s: &str, head: usize, tail: usize) -> String {
     let t = tail_bytes(s, tail);
     let omitted = s.len() - h.len() - t.len();
     format!("{h}\n[cut: {omitted} bytes omitted]\n{t}")
-}
-
-/// Removes key IDs (`ASIA` or `AKIA` and the capitals and digits after it, 16 or more characters in all) from multi-line text.
-fn redact_key_ids(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while !rest.is_empty() {
-        let key = ["ASIA", "AKIA"].iter().filter_map(|p| rest.find(p)).min();
-        match key {
-            Some(i) => {
-                let tail = &rest[i..];
-                let len = tail
-                    .bytes()
-                    .take_while(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
-                    .count();
-                if len >= 16 {
-                    out.push_str(&rest[..i]);
-                    out.push_str("<redacted>");
-                    rest = &tail[len..];
-                } else {
-                    out.push_str(&rest[..i + 4]);
-                    rest = &tail[4..];
-                }
-            }
-            None => {
-                out.push_str(rest);
-                break;
-            }
-        }
-    }
-    out
 }
 
 /// Text that may be written into the notes: control characters other than newline and tab removed, the run's secrets and key IDs gone.
@@ -1076,21 +1041,6 @@ impl StopWhy {
             first_files: files.iter().take(MAX_NEEDS_INPUT_FILES).cloned().collect(),
         }
     }
-}
-
-/// The longest run of backticks in `s`.
-fn longest_backtick_run(s: &str) -> usize {
-    let mut best = 0;
-    let mut run = 0;
-    for c in s.chars() {
-        if c == '`' {
-            run += 1;
-            best = best.max(run);
-        } else {
-            run = 0;
-        }
-    }
-    best
 }
 
 /// The prompt a fresh engine session starts from: harness text, the user's words,

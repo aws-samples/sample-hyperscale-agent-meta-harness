@@ -492,6 +492,9 @@ pub struct DirectArgs {
     /// `--model <id|alias>` as typed; `None` means the user's default (`HAMH_MODEL`, then `config.toml`'s `default_model`, then
     /// Claude Opus 5.5). control-api refuses any id that is not a selectable `models.json` row.
     pub model: Option<String>,
+    /// `--model-region <region>` (issue 1502): the inference Region of the run's model. `None` leaves `run.model_region` of the file, then the
+    /// model's first Region; a follow-up keeps the Region of the run it continues.
+    pub model_region: Option<String>,
     /// `--rules <path>`: a directory of rule files, or one `.md` file, instead of `~/.config/ham/rules/`.
     pub rules: Option<String>,
     /// `--no-rules`: start with no rules (without it, a missing or empty rules directory stops the run).
@@ -1274,6 +1277,36 @@ fn parse_continue(mut a: Args) -> Result<Command, ParseError> {
     parse_start_mode(None, a, StartMode::Continue, Some(run_id), None)
 }
 
+/// The branch and the commit of `--base` (issue 1365), or the refusal of a pin that the start cannot hold.
+fn pinned_base(
+    base: Option<&str>,
+    target: &TargetArg,
+    series: bool,
+) -> Result<Option<BasePin>, ParseError> {
+    let base_pin = match base.map(parse_base_pin).transpose() {
+        Ok(pin) => pin,
+        Err(e) => return err(e.to_string()),
+    };
+    if let Some(BasePin {
+        branch,
+        required_sha: Some(_),
+    }) = &base_pin
+    {
+        let shown = base.unwrap_or_default();
+        if !matches!(target, TargetArg::Repo(_)) {
+            return err(format!(
+                "--base {shown} pins the tip of {branch} in an existing repository; use it with --repo cc:<name>"
+            ));
+        }
+        if series {
+            return err(format!(
+                "--base {shown} pins one start commit and --every starts each later run from the branch as it is then; give one"
+            ));
+        }
+    }
+    Ok(base_pin)
+}
+
 fn parse_start_mode(
     first: Option<String>,
     mut a: Args,
@@ -1299,6 +1332,7 @@ fn parse_start_mode(
     let mut test_command_file: Option<String> = None;
     let mut input_wait: Option<u32> = None;
     let mut goal: Option<bool> = None;
+    let mut model_region: Option<String> = None;
     let mut research_on = false;
     let mut research_off = false;
     let mut allow_third_party = false;
@@ -1450,6 +1484,13 @@ fn parse_start_mode(
                     return err("--no-carry is given twice");
                 }
                 no_carry = true;
+            }
+            "--model-region" => {
+                if model_region.replace(a.value("--model-region")?).is_some() {
+                    return err(
+                        "--model-region is given twice; a run uses its model in one Region",
+                    );
+                }
             }
             "--attach" => attach.push(a.value("--attach")?),
             "--keep-uploads" => keep_uploads = true,
@@ -1649,6 +1690,7 @@ fn parse_start_mode(
             (!read.is_empty(), "--read"),
             (!fetch_branches.is_empty(), "--fetch-branch"),
             (model.is_some(), "--model"),
+            (model_region.is_some(), "--model-region"),
             (no_rules, "--no-rules"),
             (skills.is_some(), "--skills"),
             (no_skills, "--no-skills"),
@@ -1725,27 +1767,7 @@ fn parse_start_mode(
     // Issue 1365: `--base <branch>@<commit>` pins the commit the run starts from (the protocol's one parse). A short commit is refused here,
     // and a pinned base needs a run of an existing repository whose branch tip can be compared, as one run: each later run of a series
     // starts from the branch as it is then. The value stays as typed in the arguments; the request splits it.
-    let base_pin = match base.as_deref().map(parse_base_pin).transpose() {
-        Ok(pin) => pin,
-        Err(e) => return err(e.to_string()),
-    };
-    if let Some(BasePin {
-        branch,
-        required_sha: Some(_),
-    }) = &base_pin
-    {
-        let shown = base.as_deref().unwrap_or_default();
-        if !matches!(target, TargetArg::Repo(_)) {
-            return err(format!(
-                "--base {shown} pins the tip of {branch} in an existing repository; use it with --repo cc:<name>"
-            ));
-        }
-        if schedule.is_some() {
-            return err(format!(
-                "--base {shown} pins one start commit and --every starts each later run from the branch as it is then; give one"
-            ));
-        }
-    }
+    let base_pin = pinned_base(base.as_deref(), &target, schedule.is_some())?;
     // Issue 1193: the list's own check, and the target of a new run. A follow-up without a target flag takes its source run's target later,
     // so its target is checked when the request is built (`request::direct_run_request_in`), and control-api checks both again. Issue 1217: the
     // base branch the run names, `--base` for a new run and `main` for a follow-up; without `--base` the stage checks the default branch.
@@ -1779,6 +1801,7 @@ fn parse_start_mode(
         no_skills,
         continue_from,
         goal,
+        model_region,
         research: match (research_on, research_off) {
             (true, _) => Some(true),
             (_, true) => Some(false),
@@ -3010,7 +3033,7 @@ fn update_command(s: &Sub) -> Result<Command, ParseError> {
 }
 
 /// Options of a new run that take a value (the target flags, `--prompt` and `--prompt-file` are told apart in [`mistyped_command`]).
-const START_VALUE_OPTIONS: [&str; 26] = [
+const START_VALUE_OPTIONS: [&str; 27] = [
     "--prompt-file",
     "--read",
     "--tag",
@@ -3030,6 +3053,7 @@ const START_VALUE_OPTIONS: [&str; 26] = [
     "--stall-window-minutes",
     "--command-grace-minutes",
     "--silence-minutes",
+    "--model-region",
     "--check-wait",
     "--context",
     "--engine",
@@ -3132,7 +3156,7 @@ fn mistyped_command(first: &str, rest: &[String]) -> Option<String> {
 }
 
 /// The options that take the next word as their value, wherever they stand (a value is never read as a flag such as `--json` or `--help`).
-pub const VALUE_OPTIONS: [&str; 37] = [
+pub const VALUE_OPTIONS: [&str; 38] = [
     "--read",
     "--tag",
     "--fetch-branch",
@@ -3160,6 +3184,7 @@ pub const VALUE_OPTIONS: [&str; 37] = [
     "--stall-window-minutes",
     "--command-grace-minutes",
     "--silence-minutes",
+    "--model-region",
     "--check-wait",
     "--check-result",
     "--context",
@@ -3328,6 +3353,9 @@ fn push_members(push: &mut impl FnMut(&[&str]), d: &DirectArgs, by_ticket: bool)
     }
     if let Some(m) = d.command_grace_minutes {
         push(&["--command-grace-minutes", &m.to_string()]);
+    }
+    if let Some(r) = &d.model_region {
+        push(&["--model-region", r]);
     }
     if let Some(m) = d.silence_minutes {
         push(&["--silence-minutes", &m.to_string()]);

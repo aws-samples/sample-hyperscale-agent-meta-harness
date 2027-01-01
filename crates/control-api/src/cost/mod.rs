@@ -326,9 +326,9 @@ pub fn live_open(turns: &[TurnItem]) -> bool {
 
 /// Issue 1335: the sum over `turns` of what each counts ([`TurnItem::counted_usage`]), each count saturating; `None` when no turn has a
 /// figure. The run list's and the detail's `summary.usage` of an active run.
-pub fn counted_sum(turns: &[TurnItem]) -> Option<Usage> {
+pub fn counted_sum<'a>(turns: impl IntoIterator<Item = &'a TurnItem>) -> Option<Usage> {
     turns
-        .iter()
+        .into_iter()
         .filter_map(TurnItem::counted_usage)
         .reduce(Usage::plus)
 }

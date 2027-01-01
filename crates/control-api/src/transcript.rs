@@ -42,7 +42,7 @@ pub const DEFAULT_CHUNKS: usize = 32;
 pub const RESPONSE_BUDGET: usize = 3_000_000;
 /// What the record budget leaves for the rest of the answer: up to 256 gaps and 256 completeness entries (about 50 KB) and cursors.
 pub const METADATA_RESERVE: usize = 64 * 1024;
-/// The time a request may spend listing and reading before it ends the page (the function's own timeout is 15 s).
+/// The time a request may spend listing and reading before it ends the page (a GET ends after 14 s, `lambda::serve`).
 pub const TIME_BUDGET: Duration = Duration::from_secs(8);
 /// How long after the soft budget a storage call already under way may still run; no call starts or runs past it.
 pub const HARD_EXTRA: Duration = Duration::from_secs(4);

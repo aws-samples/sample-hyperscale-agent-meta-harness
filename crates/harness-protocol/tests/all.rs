@@ -387,3 +387,5 @@ mod i1375_run_ends_word;
 mod i1516_every_command_counts;
 
 mod i1527_report_after_wire;
+
+mod i1502_model_region_member;

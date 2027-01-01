@@ -744,6 +744,13 @@
         "modelId": {
           "type": "string"
         },
+        "region": {
+          "description": "Protocol 1.96.0: the inference Region the run calls `modelId` in. Absent from a service that predates the member.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "role": {
           "description": "The session's role slug; absent from a dispatcher that does not name it.",
           "type": [

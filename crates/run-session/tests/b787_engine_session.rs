@@ -6,13 +6,13 @@
 #[allow(unused_imports)]
 use crate::support;
 
-use ham_core::models::Catalog;
+use ham_core::models::{Catalog, builtin_catalog};
 use harness_protocol::common::Engine;
 use harness_protocol::target::RunTarget;
 use run_session::error::RunSessionError;
 use run_session::events;
 use run_session::ops::{Op, handle};
-use run_session::prepare::{failover_specs, failover_specs_in, model_spec, model_spec_in};
+use run_session::prepare::{model_spec, model_spec_in};
 use run_session::start_session::engine_version;
 use serde_json::{Value, json};
 use support::fakes::*;
@@ -118,14 +118,15 @@ fn b787_the_model_row_and_the_routes_are_those_of_the_engine() {
         "{e}"
     );
     // Routes: the OpenCode list holds two models, so the only route to switch to is the other one; Cline's list is unchanged.
-    let routes: Vec<String> = failover_specs_in(&c, Engine::OPENCODE, SOL, false)
+    let routes: Vec<String> = c
+        .failover_routes_for(Engine::OPENCODE, SOL, false)
         .into_iter()
         .map(|r| r.id)
         .collect();
     assert_eq!(routes, vec![OPUS.to_string()]);
     assert_eq!(
-        failover_specs_in(&c, Engine::CLINE, SOL, false),
-        failover_specs(SOL, false)
+        c.failover_routes_for(Engine::CLINE, SOL, false),
+        builtin_catalog().failover_routes_for(Engine::CLINE, SOL, false)
     );
 }
 
@@ -147,7 +148,13 @@ fn b787_the_version_recorded_for_a_session_is_the_profile_version_of_its_engine(
 fn b787_session_started_names_the_engine_it_was_given() {
     let run = "01M4X3Q7R9S0V1W2X3Y4Z5A6B7";
     for (engine, word) in [(Engine::CLINE, "cline"), (Engine::OPENCODE, "opencode")] {
-        let e = events::session_started(run, 1_790_000_000_000, engine, MODEL, 1_000_000, false);
+        let e = events::session_started(
+            run,
+            1_790_000_000_000,
+            engine,
+            &model_spec(MODEL).unwrap(),
+            false,
+        );
         let value = match e.payload {
             harness_protocol::envelope::Payload::Inline { value } => value,
             _ => panic!("an inline payload"),

@@ -2216,6 +2216,10 @@ pub struct Faults {
     pub models_answer: Mutex<Option<String>>,
     /// Issue 1245: every `/v1` call that arrives, counted from 1.
     pub v1_calls: AtomicU32,
+    /// Issue 1548: answer this many `/v1` calls whose path ends so 503 with a `Retry-After` of so many seconds, as a stage whose table refuses reads.
+    pub v1_busy: Mutex<(String, u32, u32)>,
+    /// Issue 1548: the detail of a run carries no `row`, as from a stage of a release before that member.
+    pub predates_detail_row: std::sync::atomic::AtomicBool,
     /// Issue 1245: the k-th `/v1` call (counted in `v1_calls`) and every later one is answered 503, as a stage that stops answering
     /// (0 = never).
     pub v1_fail_from: AtomicU32,
@@ -2454,6 +2458,18 @@ impl Fake {
         let fail_from = self.faults.v1_fail_from.load(Ordering::SeqCst);
         if fail_from > 0 && call >= fail_from {
             return api_error(503, "unavailable", "the harness is unavailable; retry");
+        }
+        let refused = {
+            let mut busy = self.faults.v1_busy.lock().unwrap();
+            let refused = busy.1 > 0 && v1_path.ends_with(&busy.0);
+            busy.1 -= u32::from(refused);
+            refused.then(|| busy.2.to_string())
+        };
+        if let Some(wait) = refused {
+            let mut busy = api_error(503, "unavailable", "the harness is unavailable; retry");
+            busy.headers_mut()
+                .insert("retry-after", wait.parse().unwrap());
+            return busy;
         }
         let hang_from = self.faults.v1_hang_from.load(Ordering::SeqCst);
         if hang_from > 0 && call >= hang_from {
@@ -2744,10 +2760,18 @@ impl Fake {
             // Issue 763: the decision is stored; its answer is lost as a 503 of the front door.
             return api_error(503, "unavailable", "the harness is unavailable; retry");
         }
+        let mut body = out.body;
+        if self.faults.predates_detail_row.load(Ordering::SeqCst)
+            && let Ok(mut v) = serde_json::from_str::<Value>(&body)
+            && v.get("summary").is_some()
+        {
+            v.as_object_mut().unwrap().remove("row");
+            body = v.to_string();
+        }
         let mut answer = (
             StatusCode::from_u16(out.status).unwrap(),
             [("content-type", "application/json")],
-            out.body,
+            body,
         )
             .into_response();
         // The refusal of a start while the stage is being updated names a pause, as the Lambda's answer does.

@@ -2991,8 +2991,21 @@ const KIND_INSTRUCTION: DirectAttemptKind = DirectAttemptKind::Instruction;
 const KIND_RESUME: DirectAttemptKind = DirectAttemptKind::Resume;
 const KIND_FRESH: DirectAttemptKind = DirectAttemptKind::FreshSession;
 
-pub(crate) fn init_params() -> Value {
-    json!({ "protocolVersion": 1, "clientCapabilities": { "fs": { "readTextFile": false, "writeTextFile": false }, "terminal": false } })
+/// The `initialize` of a new engine process.
+pub(crate) async fn initialize<R, W>(
+    client: &mut AcpClient<R, W>,
+    collector: &mut DirectCollector,
+    plan: &PromptPlan,
+) -> Result<Value, Box<Fail>>
+where
+    R: AsyncRead + Unpin + Send,
+    W: AsyncWrite + Unpin + Send,
+{
+    let mut params = json!({ "protocolVersion": 1, "clientCapabilities": { "fs": { "readTextFile": false, "writeTextFile": false }, "terminal": false } });
+    if crate::engine::config::takes_notices(&plan.engine) {
+        params["clientCapabilities"]["session"] = json!({ "notices": {} });
+    }
+    step(client, collector, "initialize", "initialize", params).await
 }
 
 /// The first stage: setup (`initialize`, `session/new`, the model pin), then the user's prompt byte for byte, after the harness's block on
@@ -3011,7 +3024,7 @@ where
     W: AsyncWrite + Unpin + Send,
     S: Respawn<R = R, W = W>,
 {
-    step(client, collector, "initialize", "initialize", init_params()).await?;
+    initialize(client, collector, plan).await?;
     // No `_meta`: the engine's own system prompt and its rules stand as they are.
     let new = step(
         client,

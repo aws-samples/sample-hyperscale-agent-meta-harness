@@ -22,10 +22,12 @@
 //! writes no other event type that the client reads: an event of any other type is accepted and changes nothing.
 
 use crate::input::{InputView, RestartNote};
+use crate::models::Catalog;
 use crate::notice::{Notice, NoticeKind, notice_of_for};
 use crate::render::{model_name, model_text};
 use crate::sanitize::{display_line, sanitize_line};
 use harness_protocol::api::v1::EventsPage;
+use harness_protocol::common::Engine;
 use harness_protocol::direct::{DIRECT_AGENT_ID, DirectOutcome};
 use harness_protocol::direct_input::{Follows, PROGRESS_NEW_SESSION, SessionWord};
 use harness_protocol::envelope::{Authority, Envelope, EventType, Payload, validate};
@@ -62,6 +64,8 @@ pub struct AgentLine {
     pub agent_id: String,
     pub engine: Option<String>,
     pub model_id: Option<String>,
+    /// Issue 1502: the Region the session calls the model in, from the same event.
+    pub region: Option<String>,
     /// Latest agent summary, sanitized to one line.
     pub last_summary: String,
     pub turns: u32,
@@ -1211,15 +1215,34 @@ impl RunView {
     }
 
     /// Issue 135: the Region and profile kind of the route the run is on after a switch ([`crate::route_list::region_line`]), while the run
-    /// goes on; `None` before any switch, after a fresh session put the run back on its own model, and once the run is over.
+    /// goes on. Issue 1502: a run stays in the Region its session names, also after a switch and once the run is over, when the profile kind is that of
+    /// the model it ended on; `None` when the session names none (an older stage) and the run made no switch or is over.
     pub fn region_now(&self) -> Option<String> {
-        if self.is_over() {
+        let own = self.agents.get(DIRECT_AGENT_ID);
+        let own = own.and_then(|a| a.region.as_deref().zip(a.model_id.as_deref()));
+        let on = self.route.model.clone().filter(|_| !self.is_over());
+        let Some((region, id)) = own else {
+            return on.map(|id| crate::route_list::region_line(&id));
+        };
+        let on = on.or_else(|| crate::render::ended_on(self).map(|e| e.model_id));
+        let kind = crate::route_list::profile_kind(on.as_deref().unwrap_or(id));
+        Some(format!("{region} ({kind})"))
+    }
+
+    /// Issue 1502: why the run cannot switch to the route `model`, in the words of the stage ([`Catalog::switch_refusal`]), when `catalog` shows that the
+    /// model has no record in the Region of the run. `None`: the stage decides. It alone knows the run's approved list, and its list can be newer: so
+    /// also when the session names no Region (an older stage) or one in which `catalog` has no record of the run's own model.
+    pub fn switch_refusal(&self, catalog: &Catalog, model: &str) -> Option<String> {
+        let session = self.agents.get(DIRECT_AGENT_ID)?;
+        let own = session.model_id.as_deref()?;
+        let region = session.region.as_deref()?;
+        let engine = Engine::or_default(session.engine.as_deref().and_then(|e| e.parse().ok()));
+        let here = |id| catalog.has_route_in(engine, id, region);
+        if here(own) != Some(true) || here(model) != Some(false) {
             return None;
         }
-        self.route
-            .model
-            .as_deref()
-            .map(crate::route_list::region_line)
+        // A run on a model that needs AWS data review agreed to it at its start; for any other the agreement changes nothing.
+        catalog.switch_refusal(engine, (own, Some(region)), true, &[], model)
     }
 
     /// The model id the direct session ran on, as the harness wrote it on `session.started` (sanitized); `None` before the
@@ -1860,11 +1883,11 @@ fn fold(v: &mut RunView, e: &Envelope, tools: &mut ToolTracker) {
             {
                 v.reads_back = true;
             }
-            let id = str_field(e, "agentId").or(agent_id);
-            if let Some(id) = id {
+            if let Some(id) = str_field(e, "agentId").or(agent_id) {
                 let line = agent(v, &id);
-                line.engine = str_field(e, "engine").map(|s| sanitize_line(&s));
-                line.model_id = str_field(e, "modelId").map(|s| sanitize_line(&s));
+                let word = |member: &str| str_field(e, member).map(|s| sanitize_line(&s));
+                [line.engine, line.model_id, line.region] =
+                    ["engine", "modelId", "region"].map(word);
                 // A window of 0 is no window.
                 line.context_tokens = typed::<u32>(e, "contextTokens").filter(|w| *w > 0);
             }

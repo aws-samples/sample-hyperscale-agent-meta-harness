@@ -8,12 +8,12 @@
 use crate::support;
 
 use dispatcher::policy::MAX_SESSION_POLICY_CHARS;
+use ham_core::models::builtin_catalog;
 use harness_protocol::common::Engine;
 use harness_protocol::direct::DirectInvocationRequest;
 use harness_protocol::target::RunTarget;
 use run_session::error::RunSessionError;
 use run_session::ops::{Op, handle};
-use run_session::prepare::content_filter_chain_for;
 use serde_json::{Value, json};
 use support::fakes::*;
 
@@ -60,7 +60,7 @@ fn ids(r: &DirectInvocationRequest) -> Vec<String> {
 #[test]
 fn i277v_the_chain_of_a_run_is_the_catalogs() {
     for engine in [Engine::CLINE, Engine::OPENCODE] {
-        let steps = content_filter_chain_for(engine, OPUS, false);
+        let steps = builtin_catalog().content_filter_chain_for(engine, OPUS, false);
         assert_eq!(steps.len(), 1, "{engine}");
         assert_eq!(steps[0].model_id, SOL_US);
     }

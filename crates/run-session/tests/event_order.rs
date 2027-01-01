@@ -16,6 +16,7 @@ use harness_protocol::direct::DirectOutcome;
 use harness_protocol::target::RunTarget;
 use run_session::events;
 use run_session::ops::{Op, handle};
+use run_session::prepare::model_spec;
 use run_session::run_ended::{parse_run_end, reap};
 use serde_json::{Value, json};
 use support::fakes::*;
@@ -58,7 +59,8 @@ fn done_session() -> Value {
 fn ids(run: &str, ms: u64) -> (String, String) {
     (
         events::goal_active(run, ms).event_id,
-        events::session_started(run, ms, Engine::CLINE, MODEL, 1_000_000, false).event_id,
+        events::session_started(run, ms, Engine::CLINE, &model_spec(MODEL).unwrap(), false)
+            .event_id,
     )
 }
 

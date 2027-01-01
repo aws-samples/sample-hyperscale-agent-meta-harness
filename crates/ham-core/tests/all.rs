@@ -795,3 +795,5 @@ mod utility_purposes;
 mod utility_seams;
 
 mod i1544_pr_close_parse;
+
+mod i1502_model_region;

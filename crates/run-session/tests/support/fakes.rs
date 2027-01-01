@@ -1018,6 +1018,7 @@ impl Mem {
         let request = StartDirectRunRequest {
             check_wait_s: None,
             required_base_sha: None,
+            model_region: None,
             test_account: None,
             allowed_models: Vec::new(),
             pr_into_base: None,

@@ -189,6 +189,9 @@ pub struct SessionStartedPayload {
     /// promises no read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub storage_read_back: Option<bool>,
+    /// Protocol 1.96.0: the inference Region the run calls `modelId` in. Absent from a service that predates the member.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
 }
 
 /// The `orchestration.schema.json` contract document.

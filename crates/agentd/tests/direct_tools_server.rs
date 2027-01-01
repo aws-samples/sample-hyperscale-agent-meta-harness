@@ -1338,3 +1338,22 @@ async fn self_check_answers_for_a_server_that_is_ours() {
     assert!(!server::self_check_addr(addr).await);
     rig.stop().await;
 }
+
+/// Issue 1541: a busy machine can answer late. The check costs nothing while it waits, and a check that gives up costs the run its tools.
+#[tokio::test]
+async fn i1541_a_late_answer_of_the_self_check_is_an_answer() {
+    let late = common::reachable_tokio_listener();
+    let addr = late.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut s, _) = common::accept_retrying(|| late.accept()).await;
+        let _ = s.read(&mut [0; 1024]).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(2_500)).await;
+        let body = r#"{"jsonrpc":"2.0","id":"self-check","result":{}}"#;
+        let answer = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        s.write_all(answer.as_bytes()).await.unwrap();
+    });
+    assert!(server::self_check_addr(addr).await);
+}

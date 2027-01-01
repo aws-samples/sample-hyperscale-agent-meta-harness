@@ -340,3 +340,56 @@ async fn b823_after_the_engine_removed_git_a_copy_while_it_works_holds_the_whole
     // Nothing changed since: the next look makes no copy.
     assert!(snap.snapshot().await.unwrap().is_none());
 }
+
+/// Issue 1541, root invariant 9: the copies take nothing for untouched by themselves. When nobody told them that no prompt went out (the run was
+/// cut off at its deadline), a file whose line ends the engine converted is work, although git stages it as it did before.
+#[tokio::test]
+async fn i1541_line_ends_are_work_when_nobody_said_that_no_prompt_went_out() {
+    let dir = scratch("i1541-silent");
+    let repo = python_calc(&dir);
+    std::fs::write(repo.join("w.txt"), "a\r\nb\r\n").unwrap();
+    commit_all(&repo, "a file with CRLF");
+    std::fs::write(repo.join(".gitattributes"), "*.txt text\n").unwrap();
+    git(&repo, &["add", ".gitattributes"]);
+    let identity = ["-c", "user.name=e", "-c", "user.email=e@example.invalid"];
+    git(&repo, &[&identity[..], &["commit", "-qm", "x"]].concat());
+    let base = git(&repo, &["rev-parse", "HEAD"]);
+    let data = dir.join("agent-data");
+    std::fs::create_dir_all(&data).unwrap();
+    let mut snap = Snapshotter::new(&data, &repo, &base).await.unwrap();
+    std::fs::write(repo.join("w.txt"), "a\nb\n").unwrap();
+    let made = snap.final_copy(None).await.unwrap();
+    assert_ne!(made.commit, base);
+}
+
+/// Issue 1541, root invariant 9: `ignore = all` in `.gitmodules` hides a moved submodule from git's own lists, and the move is work all the same.
+#[tokio::test]
+async fn i1541_a_moved_submodule_that_git_is_told_to_ignore_is_in_the_copy_of_the_end() {
+    let dir = scratch("i1541-submodule");
+    let repo = python_calc(&dir);
+    let sub = repo.join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    git(&sub, &["init", "-q"]);
+    git(&sub, &["commit", "-q", "--allow-empty", "-m", "one"]);
+    let modules = "[submodule \"sub\"]\n\tpath = sub\n\turl = ./sub\n\tignore = all\n";
+    std::fs::write(repo.join(".gitmodules"), modules).unwrap();
+    let base = commit_all(&repo, "a submodule");
+    let data = dir.join("agent-data");
+    std::fs::create_dir_all(&data).unwrap();
+    let mut snap = Snapshotter::new(&data, &repo, &base).await.unwrap();
+
+    // The engine moves the submodule and changes nothing else.
+    git(&sub, &["commit", "-q", "--allow-empty", "-m", "two"]);
+    let moved = git(&sub, &["rev-parse", "HEAD"]);
+    let looked = snap.snapshot().await.unwrap().expect("the tree changed");
+    let clone = clone_of(&dir, &looked.bundle, "looked");
+    assert_eq!(git(&clone, &["rev-parse", "HEAD:sub"]), moved);
+
+    let made = snap.final_copy(None).await.unwrap();
+    let clone = clone_of(&dir, &made.bundle, "end");
+    assert_eq!(
+        git(&clone, &["rev-parse", "HEAD:sub"]),
+        moved,
+        "the copy of the end lost the submodule's move"
+    );
+}

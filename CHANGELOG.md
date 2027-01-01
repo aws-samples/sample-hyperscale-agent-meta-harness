@@ -6,6 +6,32 @@ The root `VERSION` file supplies the version shown on every terminal screen as `
 
 ## [Unreleased]
 
+## [5.87] - 2027-01-01
+
+### Added
+
+- Choose the AWS Region of a run's model with `--model-region <region>` or `run.model_region`. `ham models` lists the Regions, and the run card names the one in use. The default is the model's first Region. A Region the model lacks is refused before the start. The run stays in its Region, also when it switches models. Every model has one Region today; the New run screen shows a Region box once a model has more. Update the stage and `ham`.
+
+### Changed
+
+- `ham watch <runId> --once --json` reads just that run, no matter how many runs exist. A page of the run list takes fewer reads on the stage: 103 instead of 302 in a test with 250 active runs. If the stage is busy, it names a wait, and `ham` tries again after that wait or up to twice as long, so that many clients do not come back at once. Update the stage and `ham`.
+
+- `ham runs` and the Runs screen say `session silent since` only when the run also had no event in that time. Update the stage.
+
+- With several backends, `ham runs --json` asks all of them at once whether they are being updated and lists those in `updatingBackends`. It waits at most 5 seconds for this. Before, it asked one backend and waited up to 15 seconds. Update `ham`.
+
+- `ham pr close` reads up to 16 repositories at once instead of one at a time. It prints its progress every 10 seconds on standard error instead of staying silent. Update `ham`.
+
+### Fixed
+
+- On the Runs screen, `<n> need input` stands in front of the note that the stage is being updated. The note no longer hides the count. Update `ham`.
+
+- The card of a blocked run no longer points to an `EVIDENCE.md` file that the run does not have. If the terminal app cannot read the test report of a blocked run, it tries again. Update `ham`.
+
+- When a run's engine ends before it gets your prompt, line endings that Git converts no longer make the run appear as complete. Update the stage.
+
+- If the stage loses track of one message to a run, the messages after it still go out. Update the stage.
+
 ## [5.86] - 2026-12-31
 
 ### Added

@@ -34,7 +34,7 @@ use std::time::{Duration, Instant};
 const USAGE_WIDTH: usize = 8;
 
 /// How long after the start of the call the usage reads may go on: the run list's whole-call budget
-/// ([`crate::run_index::TOTAL_BUDGET`]), so the answer is built and sent before the Lambda's 15 s.
+/// ([`crate::run_index::TOTAL_BUDGET`]), so the answer is built and sent before the 14 s of a GET.
 pub const USAGE_BUDGET: Duration = crate::run_index::TOTAL_BUDGET;
 
 /// The day of `value` when it is a calendar day in the form `YYYY-MM-DD`.

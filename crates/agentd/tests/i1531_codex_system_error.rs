@@ -6,7 +6,7 @@
 use crate::d524efix_codex_run::codex_profile;
 use crate::direct_support::{Direct, Opts};
 
-use agentd::acp::{AcpClient, AcpError, Activity, Watched};
+use agentd::acp::{AcpClient, AcpError, AcpHandler, Activity, Watched};
 use agentd::direct::Deps;
 use agentd::direct::classify::classify;
 use agentd::direct::collector::DirectCollector;
@@ -22,6 +22,7 @@ use agentd::events::EventRecorder;
 use harness_protocol::direct::{DirectOutcome, DirectSummary};
 use harness_protocol::envelope::EventType;
 use serde_json::{Value, json};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
@@ -106,6 +107,22 @@ async fn i1531_a_throttled_codex_turn_is_resumed_on_its_session_and_the_work_is_
     let why = s.attempts[0].detail.as_deref().unwrap_or_default();
     assert!(why.contains(THROTTLED), "{why}");
     error_is_no_message(&d, &s);
+}
+
+/// Without its log database Codex warns once in each process. codex-acp writes a warning as text of the model unless the client takes notices.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1531_a_codex_warning_reaches_agentd_as_a_notice_and_not_as_text_of_the_model() {
+    let d = start("codex_throttle_then_done", false).await;
+    d.invoke().await;
+    let sent = &requests(&d, "initialize")[0]["params"]["clientCapabilities"];
+    assert_eq!(sent["session"], json!({"notices": {}}), "{sent}");
+    assert_eq!(sent["terminal"], false);
+    // And a notice is no message of the engine.
+    let mut c = DirectCollector::new(EventRecorder::new("run1", "direct")).with_engine("codex");
+    let notice =
+        json!({"sessionUpdate": "notice", "severity": "warning", "title": "No log database."});
+    c.on_notification("session/update", &json!({"update": notice}));
+    assert!(c.last_messages().is_empty(), "{:?}", c.last_messages());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -210,6 +227,19 @@ async fn one_prompt_with(
     cancelled: bool,
     retry: RetryPolicy,
 ) -> DriverEnd {
+    let rec = EventRecorder::new("run1", "direct");
+    one_prompt_on(rec, engine, updates, answer, cancelled, retry).await
+}
+
+/// [`one_prompt_with`] on the recorder `rec`.
+async fn one_prompt_on(
+    rec: Arc<EventRecorder>,
+    engine: &str,
+    updates: Vec<Value>,
+    answer: Value,
+    cancelled: bool,
+    retry: RetryPolicy,
+) -> DriverEnd {
     let (cancel, cancel_seen) = tokio::sync::watch::channel(false);
     const MODEL: &str = "aws-mantle/openai.gpt-6.2-sol";
     let (client_w, engine_r) = tokio::io::duplex(1 << 16);
@@ -245,8 +275,7 @@ async fn one_prompt_with(
     let mut client = AcpClient::new(client_r, client_w)
         .with_activity(activity.clone())
         .with_cancel(cancel_seen.clone(), Duration::from_secs(5));
-    let mut collector =
-        DirectCollector::new(EventRecorder::new("run1", "direct")).with_engine(engine);
+    let mut collector = DirectCollector::new(rec).with_engine(engine);
     let plan = PromptPlan {
         cwd: "/mnt/workspace/run1/direct/repo".into(),
         engine: engine.into(),
@@ -420,6 +449,38 @@ async fn i1531_the_question_after_a_failed_turn_names_the_cause() {
         let asked = reason_of(&classify(&end.raw), &AssessFacts::default());
         assert_eq!(asked, Some(reason), "{text}");
     }
+}
+
+/// Issue 1541: the heartbeats of a throttled run carry the tokens of its failed turns, as the end of the turn does: no prompt is answered while
+/// the run waits and tries again.
+#[tokio::test]
+async fn i1541_the_live_figure_holds_the_tokens_of_a_failed_turn() {
+    let rec = EventRecorder::new("run1", "direct");
+    rec.send_live_usage(Arc::new(|| None));
+    let updates = vec![status("systemError"), says(THROTTLED)];
+    let usage = json!({"inputTokens": 100, "outputTokens": 7});
+    let answer = json!({"result": {"stopReason": "end_turn", "usage": usage}});
+    let retry = RetryPolicy::new(1, Duration::from_millis(1));
+    let end = one_prompt_on(rec.clone(), "codex", updates, answer, false, retry).await;
+    let used = end.usage.unwrap();
+    assert_eq!((used.input_tokens, used.output_tokens), (200, 14));
+    assert_eq!(rec.live_usage(), Some(used));
+}
+
+/// Pins what stays (issue 1531): the mark of a failed turn is gone when the next prompt begins, also when Codex says nothing of its thread.
+#[test]
+fn i1531_the_next_prompt_begins_without_the_error_of_the_turn_before() {
+    let mut c = DirectCollector::new(EventRecorder::new("run1", "direct")).with_engine("codex");
+    let told = |c: &mut DirectCollector, update: Value| {
+        c.on_notification("session/update", &json!({ "update": update }));
+    };
+    c.begin_prompt();
+    told(&mut c, status("systemError"));
+    told(&mut c, says(THROTTLED));
+    assert_eq!(c.final_message(), "");
+    c.begin_prompt();
+    told(&mut c, says("All done."));
+    assert_eq!(c.final_message(), "All done.");
 }
 
 /// The user's cancel stays the user's stop when the turn it met failed.

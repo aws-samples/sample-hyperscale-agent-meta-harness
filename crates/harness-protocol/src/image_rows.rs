@@ -620,6 +620,62 @@ const REQUEST_1_90: &[&str] = &[
     "uploads",
     "watchSession",
 ];
+/// 1.96.0 (issue 1502): `modelRegion`, the inference Region of the run.
+const REQUEST_1_96: &[&str] = &[
+    "allowAttachedSecrets",
+    "allowedModels",
+    "attachments",
+    "baseRef",
+    "build",
+    "checkWaitS",
+    "commandWindowS",
+    "compute",
+    "contentFilterLowerEffort",
+    "contentFilterOtherVendor",
+    "contentFilterSwitch",
+    "continueFrom",
+    "deliveryNote",
+    "deliveryWorkflowFiles",
+    "engine",
+    "engineConfig",
+    "externalRef",
+    "fetchBranches",
+    "goal",
+    "idleTimeoutRetries",
+    "inputWaitS",
+    "keepUploads",
+    "limits",
+    "maxRunS",
+    "memoryGuard",
+    "model",
+    "modelRegion",
+    "nudge",
+    "prIntoBase",
+    "prompt",
+    "providerSharing",
+    "providerSilenceS",
+    "readRepos",
+    "recoverAfterStop",
+    "removeEarlierRecords",
+    "reportStepS",
+    "reportTests",
+    "requiredBaseSha",
+    "research",
+    "review",
+    "rules",
+    "schedule",
+    "secretRepair",
+    "skills",
+    "snapshotEveryS",
+    "startWhen",
+    "tags",
+    "target",
+    "testAccount",
+    "testCommand",
+    "thirdParty",
+    "uploads",
+    "watchSession",
+];
 /// 1.90.0 (issue 1354): `checkWaitS`, which run-session copies from the stored request.
 const INVOCATION_1_90: &[&str] = &[
     "agentId",
@@ -795,6 +851,11 @@ pub const ROWS: &[Row] = &[
     Row {
         controls: CONTROLS_1_90,
         ..row_with("1.95.0", INVOCATION_1_94, SLICE_1_90, REQUEST_1_90)
+    },
+    // 1.96.0 (issue 1502): the start member `modelRegion` (`REQUEST_1_96`). The worker reads the Region in the invocation's `model.region`, as before.
+    Row {
+        controls: CONTROLS_1_90,
+        ..row_with("1.96.0", INVOCATION_1_94, SLICE_1_90, REQUEST_1_96)
     },
 ];
 

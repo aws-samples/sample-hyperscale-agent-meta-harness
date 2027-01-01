@@ -307,3 +307,7 @@ mod i1503_review_head;
 mod i1527_report_after;
 
 mod i637_check_machine;
+
+mod i1502_model_region;
+
+mod i1548_list_reads;

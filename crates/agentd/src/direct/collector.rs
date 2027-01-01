@@ -722,7 +722,10 @@ impl DirectCollector {
             Ok(p) => {
                 let used = read_usage(p);
                 self.failed_usage = prompt_usage(self.failed_usage, used, self.failed_usage);
-                used.inspect(|u| self.rec.note_answered(*u));
+                if let Some(u) = used {
+                    self.rec.note_answered(u);
+                    self.rec.note_failed_turn(u);
+                }
             }
             Err(AcpError::Rpc { code: -32603, .. }) if !text.trim().is_empty() => {}
             Err(_) => return reply,
@@ -993,6 +996,11 @@ impl DirectCollector {
     /// The engine is on `model` from now on ([`EventRecorder::note_model`]).
     pub(crate) fn note_model(&self, model: &str) {
         self.rec.note_model(model);
+    }
+
+    /// The engine is asked to switch its model ([`EventRecorder::note_switch_asked`]).
+    pub(crate) fn note_switch_asked(&self) {
+        self.rec.note_switch_asked();
     }
 
     /// A prompt was answered with `usage` ([`EventRecorder::note_answered`]).

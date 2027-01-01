@@ -330,8 +330,12 @@ pub fn default_model_check(
             &r,
             crate::config_cmd::sharing_agreed(cfg),
             &ham_core::config::allowed_models(cfg),
-        )
-        .map(|()| r)
+        )?;
+        let region = cfg.run.as_ref().and_then(|t| t.model_region.as_deref());
+        ham_core::models::row_on(engine, r.model)
+            .region_for(region)
+            .map_err(ham_core::models::ModelError::Region)?;
+        Ok(r)
     });
     match choice {
         Ok(r) => check(
@@ -360,8 +364,6 @@ pub async fn sharing_check<P: ControlPlane>(api: &Api<P>, setting_on: bool) -> O
 
 /// From this many open pull requests on, a repository is a warning; CodeCommit allows 1,000.
 const MANY_OPEN: usize = 900;
-/// How many repositories are counted at once.
-const COUNTED_AT_ONCE: usize = 16;
 
 /// Issue 1544: the `open-pull-requests` line from the repositories the stage may deliver to, counted with the person's own credentials. A
 /// repository that was not counted is told and is no warning. `None` for no repository, and for a stand-in with no AWS account behind it.
@@ -373,30 +375,31 @@ async fn open_pull_requests_check<P: ControlPlane>(
     let mut counts: Vec<(usize, String)> = Vec::new();
     let (mut unread, mut more) = (None, 0);
     let deadline = tokio::time::Instant::now() + DOCTOR_DEADLINE;
-    for some in names.chunks(COUNTED_AT_ONCE) {
-        let mut set = tokio::task::JoinSet::new();
-        for name in some.iter().cloned() {
-            let api = api.clone();
-            set.spawn(async move {
-                let mut once = Default::default();
-                let ids = pull_requests::open_ids(&api, &name, &mut once);
-                (tokio::time::timeout_at(deadline, ids).await, name)
-            });
-        }
-        while let Some(Ok((ids, name))) = set.join_next().await {
-            let why = match ids {
-                Ok(Ok(ids)) => {
-                    counts.push((ids.len(), name));
-                    continue;
-                }
-                Ok(Err(e)) if e.code == pull_requests::GONE => continue,
-                Ok(Err(e)) if e.code == pull_requests::NO_ACCOUNT => return None,
-                Ok(Err(e)) => e.said,
-                Err(_) => format!("no answer in {}", within(DOCTOR_DEADLINE)),
+    let turns = std::sync::Arc::new(tokio::sync::Semaphore::new(pull_requests::AT_ONCE));
+    let mut set = tokio::task::JoinSet::new();
+    for name in names.iter().cloned() {
+        let (api, turns) = (api.clone(), turns.clone());
+        set.spawn(async move {
+            let ids = async {
+                let _turn = turns.acquire().await;
+                pull_requests::open_ids(&api, &name, None).await
             };
-            more += usize::from(unread.is_some());
-            unread.get_or_insert(format!("cc:{name} was not counted: {why}"));
-        }
+            (tokio::time::timeout_at(deadline, ids).await, name)
+        });
+    }
+    while let Some(Ok((ids, name))) = set.join_next().await {
+        let why = match ids {
+            Ok(Ok(ids)) => {
+                counts.push((ids.len(), name));
+                continue;
+            }
+            Ok(Err(e)) if e.code == pull_requests::GONE => continue,
+            Ok(Err(e)) if e.code == pull_requests::NO_ACCOUNT => return None,
+            Ok(Err(e)) => e.said,
+            Err(_) => format!("no answer in {}", within(DOCTOR_DEADLINE)),
+        };
+        more += usize::from(unread.is_some());
+        unread.get_or_insert(format!("cc:{name} was not counted: {why}"));
     }
     counts.sort_unstable_by(|a, b| b.cmp(a));
     let full = counts.partition_point(|c| c.0 >= MANY_OPEN);
@@ -472,7 +475,7 @@ pub fn quota_check(
     let rows: Vec<_> = list
         .models
         .iter()
-        .filter_map(|m| m.tpm_quota.as_ref().map(|q| (m, q)))
+        .flat_map(|m| m.quotas().map(move |q| (m, q)))
         .collect();
     if rows.is_empty() {
         return None;

@@ -89,6 +89,14 @@ pub fn not_a_route_sentence(model: &str, routes: &[String]) -> String {
     )
 }
 
+/// Issue 1502: [`not_a_route_sentence`] of a run in the Region `region`, where it stays: the sentence of control-api (HTTP 422) and `ham`.
+pub fn not_a_route_in_sentence(model: &str, region: &str, routes: &[String]) -> String {
+    format!(
+        "Model {model} is not one of the models this run can switch to in {region} ({}), so the run stays on its model.",
+        routes.join(", ")
+    )
+}
+
 /// Why an approved list is refused.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum AllowedModelsProblem {

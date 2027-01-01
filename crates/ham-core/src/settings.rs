@@ -275,6 +275,12 @@ pub enum Key {
     UiFailedOutputLines,
     UiDecisionsDays,
     RunRustOnInstances,
+    RunModelRegion,
+}
+
+/// The table `[risk]` of `cfg`, made when it is absent.
+fn risk(cfg: &mut Config) -> &mut RiskTable {
+    cfg.risk.get_or_insert_with(RiskTable::default)
 }
 
 /// The table `[ui]` of `cfg`, made when it is absent.
@@ -289,7 +295,7 @@ fn run_of(cfg: &mut Config) -> &mut RunTable {
 
 impl Key {
     /// Every key, in registry order.
-    pub const ALL: [Key; 89] = [
+    pub const ALL: [Key; 90] = [
         Key::ApiEndpoint,
         Key::Region,
         Key::AwsProfile,
@@ -379,6 +385,7 @@ impl Key {
         Key::UiFailedOutputLines,
         Key::UiDecisionsDays,
         Key::RunRustOnInstances,
+        Key::RunModelRegion,
     ];
 
     /// The row of this key.
@@ -447,6 +454,7 @@ impl Key {
             Key::UiFailedOutputLines => Slot::Number(&mut ui(cfg).failed_output_lines),
             Key::UiDecisionsDays => Slot::Number(&mut ui(cfg).decisions_days),
             Key::RunRustOnInstances => Slot::Bool(&mut run_of(cfg).rust_on_instances),
+            Key::RunModelRegion => Slot::Text(&mut run_of(cfg).model_region),
             Key::RunMaxInterrupts => Slot::Number(&mut run_of(cfg).max_interrupts),
             Key::RunMaxQuestions => Slot::Number(&mut run_of(cfg).max_questions),
             Key::RunMaxFreshSessions => Slot::Number(&mut run_of(cfg).max_fresh_sessions),
@@ -510,18 +518,10 @@ impl Key {
             Key::EnginePreview => {
                 Slot::List(&mut cfg.engine.get_or_insert_with(EngineTable::default).preview)
             }
-            Key::RiskGateMinCases => Slot::Number(
-                &mut cfg
-                    .risk
-                    .get_or_insert_with(RiskTable::default)
-                    .gate_min_cases,
-            ),
-            Key::RiskGateMinAgreementPercent => Slot::Number(
-                &mut cfg
-                    .risk
-                    .get_or_insert_with(RiskTable::default)
-                    .gate_min_agreement_percent,
-            ),
+            Key::RiskGateMinCases => Slot::Number(&mut risk(cfg).gate_min_cases),
+            Key::RiskGateMinAgreementPercent => {
+                Slot::Number(&mut risk(cfg).gate_min_agreement_percent)
+            }
             Key::RunCommandWindowMinutes => Slot::Number(&mut run_of(cfg).command_window_minutes),
             Key::RunTestAccount => Slot::Bool(&mut run_of(cfg).test_account),
             Key::TagsMeaningSearch => Slot::Bool(
@@ -902,7 +902,7 @@ const fn row(
 }
 
 /// The registry, in the order of [`Key`].
-pub static ROWS: [Row; 89] = [
+pub static ROWS: [Row; 90] = [
     Row {
         applies: Applies::Restart,
         security: true,
@@ -1071,7 +1071,7 @@ pub static ROWS: [Row; 89] = [
             "run.rules",
             Kind::Bool,
             "Rules",
-            "Send your rules with a run. Off is --no-rules and sends no skills either.",
+            "Send your rules with a run. Off is --no-rules, which sends skills only with --skills <dir>.",
         )
     },
     Row {
@@ -2399,6 +2399,23 @@ pub static ROWS: [Row; 89] = [
             Kind::Bool,
             "Rust machine",
             "On, a run whose machine is auto goes to an Instances machine when its work is Rust: a Cargo.toml in the start commit, or a line of its --test-command file that runs cargo. A Rust build can fill the disk of a microVM. Where the stage has no Instances machine, already runs as many as it allows, EC2 has no free capacity at the start or the work needs containers, the run stays on the microVM with a warning. The run card and ham runs say which machine the run got and why. Off leaves such a run where every other run goes; --compute microvm or instances decides for one run whatever this says.",
+        )
+    },
+    Row {
+        default: DefaultValue::Absent,
+        default_text: "the model's first Region",
+        flag: "--model-region <region>",
+        order: Order::FlagFile,
+        wire: Some("modelRegion"),
+        since: 1,
+        group: Group::Run,
+        ..row(
+            Key::RunModelRegion,
+            ("run", "model_region"),
+            "run.model_region",
+            Kind::Text,
+            "Model Region",
+            "The AWS Region your new runs call their model in: one of those ham models lists for the model, each with a smoke record of its own. A run on a model that lacks the Region is refused before it starts. Unset, a run uses the model's first Region. The choice holds for the whole run, and a follow-up that keeps the model keeps it; a run switches only to models that have a smoke record in its Region. --model-region sets it for one run. A stage that predates the key refuses a start with it set.",
         )
     },
 ];

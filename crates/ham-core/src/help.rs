@@ -249,6 +249,7 @@ const OPT_WATCH_EVENTS: &str = "Read the run once and print the events of its pr
 const OPT_WATCH_TAIL: &str = "With --events: print only the newest n events, n a whole number of 1 or more; a number larger than the count prints them all.";
 const OPT_STALL_WINDOW: &str = "Set the minutes with no changed file in the checkout after which the stall rule ends this run, from 1 to 240; the default is run.stall_window_minutes, then the stage's own value (20 minutes unless an operator changed it). Needs the goal loop.";
 const OPT_COMMAND_GRACE: &str = "Set the minutes a running command may hold this run with no changed file in the checkout, from 0 to 1440, counted from the later of the last changed file and the start of the newest command; twice this from the last changed file ends the run whatever runs, and 0 looks for no running command. The default is run.command_grace_minutes, then the stage's own value (120 minutes unless an operator changed it). The stall window stays as it is. Needs the goal loop.";
+const OPT_MODEL_REGION: &str = "Call the run's model in this AWS Region, one of those ham models lists for it; the choice holds for the whole run. Without it: run.model_region, else the model's first Region. It wins over run.model_region.";
 const OPT_SILENCE: &str = "Set the minutes the engine may go without any output in this run before the harness cancels the prompt, from 1 to 60; the engine's own limit on one silent model request is this less 120 seconds, never below 60 seconds. The default is run.silence_minutes, then the stage's own value (15 minutes unless an operator changed it). A stage that predates it refuses the start.";
 const OPT_CHECK_WAIT: &str = "Set the minutes this run waits, when it is about to deliver, for one check result from you on the head it names, from 0 to the longest run; it saves a copy of that head first. Send the result with ham say <runId> \"<text>\" --check-result <file>: a pass for that head lets the run deliver it, a fail sends the run back to work. The default is run.check_wait_minutes; 0 or unset holds for none. ham runs no check itself.";
 const OPT_CONTEXT: &str = "Set the context window of this run: a positive whole number of tokens, or max for the model's own window. The form <model>=<n|max> names the run's model. It sets context.window_tokens of the engine file for this run only, and ham refuses a number above the model's context window (the context column of ham models) before anything is sent. An engine without that setting refuses it.";
@@ -366,7 +367,7 @@ const OPTS_RISK: [(&str, &str); 2] = [
 const ABOUT_TAG: &str = "Use ham tag <runId> <tag>... to change the tags you added to one run from a shell, with the words and rules of /tag in the terminal app: kind:value or a bare word (a topic) adds a tag and a word that starts with one minus sign removes the tag after it. The kinds are project, topic and tech, and at most 12 words go in one edit. A word that breaks a rule is refused before anything is sent, and a tag that looks like a key, token or password is refused without being printed back. With several backends the edit goes to the backend that holds the run. It prints the run's tags after the edit; --json prints the result. It exits 0 when the edit is stored and 1 when the stage refuses it.";
 const ABOUT_SAY: &str = "Use ham say <runId> <text>, or give - as the text to read standard input. The text is your answer to the coding agent's open question, and the command waits up to 20 seconds for the agent to take it. When no question is open on an active run, --next sends the text to the agent as a message after its current turn, and --now sends it as an interrupt of the turn. A run that waits to start (--after or --start-at) takes --next: the coding agent gets the text with its first prompt.";
 const OPT_SAY_NEXT: &str = "With no open question on an active run, send the text to the coding agent as a message after its current turn. On a run that waits to start, it queues the text for the run's first prompt.";
-const OPT_SAY_MODEL: &str = "Send the text as a message and run the coding agent's next turn on this model, an id or an alias of ham models; it goes after the current turn unless --now is given. The model must be one the run can switch to and, when the run has an approved list (run.allowed_models), a model on it: the stage refuses another in one sentence and sends nothing.";
+const OPT_SAY_MODEL: &str = "Send the text as a message and run the coding agent's next turn on this model, an id or an alias of ham models; it goes after the current turn unless --now is given. The model must be one the run can switch to in its Region and, when the run has an approved list (run.allowed_models), a model on it: the stage refuses another in one sentence and sends nothing.";
 const OPT_SAY_CHECK_RESULT: &str = "Send the text as a message that carries the check result in this file (JSON: roundId, headSha, outcome passed or failed, and the lists failingTests, uncoveredLines and logRefs); it goes after the current turn unless --now is given. A run started with --check-wait takes it at its hold; ham runs no check itself. A file that does not pass the checks of a check result sends nothing.";
 const OPT_SAY_STATUS: &str = "Show each message you sent to the run with the state and the reason the control plane stored, and where each answer you gave to its questions is, also after the run has ended; it takes no text.";
 const OPT_SAY_NOW: &str = "With no open question on an active run, send the text as a message that interrupts the coding agent's current turn. A run that waits to start has no turn to interrupt; use --next.";
@@ -400,12 +401,13 @@ const TARGETS: [(&str, &str); 3] = [
 ];
 
 /// The options of a run, as option rows. `ham continue` takes them except `--new-repo`, `--base`, `--direct` and `--check`.
-const RUN_OPTIONS: [(&str, &str); 43] = [
+const RUN_OPTIONS: [(&str, &str); 44] = [
     ("--direct", OPT_DIRECT),
     ("--prompt <text>", OPT_PROMPT),
     ("--prompt-file <path>", OPT_PROMPT_FILE),
     ("--base <ref>", OPT_BASE),
     ("--model <id|alias>", OPT_MODEL),
+    ("--model-region <region>", OPT_MODEL_REGION),
     ("--rules <path>", OPT_RULES),
     ("--no-rules", OPT_NO_RULES),
     ("--skills <dir>", OPT_SKILLS),

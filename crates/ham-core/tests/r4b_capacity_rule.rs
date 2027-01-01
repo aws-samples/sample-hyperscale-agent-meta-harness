@@ -191,19 +191,19 @@ fn list_with(state: Option<QuotaState>) -> ModelList {
 #[test]
 fn r4b_a_model_list_is_read_for_the_model_and_engine_of_the_run() {
     assert_eq!(
-        model_read_of(&list_with(Some(QuotaState::Zero)), GLM, None),
+        model_read_of(&list_with(Some(QuotaState::Zero)), GLM, None, None),
         ModelRead::QuotaZero
     );
     // A quota above 0, one the stage could not read (a run is not refused for it) and a list without the member all take the run.
     for s in [Some(QuotaState::Available), Some(QuotaState::Unread), None] {
         assert_eq!(
-            model_read_of(&list_with(s), GLM, None),
+            model_read_of(&list_with(s), GLM, None, None),
             ModelRead::Takes,
             "{s:?}"
         );
     }
     assert_eq!(
-        model_read_of(&list_with(None), "us.example.no-such-model", None),
+        model_read_of(&list_with(None), "us.example.no-such-model", None, None),
         ModelRead::Unlisted
     );
     // A row that is listed but not selectable does not take the run either.
@@ -213,7 +213,7 @@ fn r4b_a_model_list_is_read_for_the_model_and_engine_of_the_run() {
             row.selectable = false;
         }
     }
-    assert_eq!(model_read_of(&list, GLM, None), ModelRead::Unlisted);
+    assert_eq!(model_read_of(&list, GLM, None, None), ModelRead::Unlisted);
     // Review of issue 1276: the row must be of the run's engine. Every GLM 5.3 row moved to another engine takes a run on that engine only.
     let other = harness_protocol::common::Engine::new("other-engine").unwrap();
     let mut list = list_with(Some(QuotaState::Zero));
@@ -222,12 +222,18 @@ fn r4b_a_model_list_is_read_for_the_model_and_engine_of_the_run() {
             row.engine = Some(other);
         }
     }
-    assert_eq!(model_read_of(&list, GLM, None), ModelRead::Unlisted);
-    assert_eq!(model_read_of(&list, GLM, Some(other)), ModelRead::QuotaZero);
+    assert_eq!(model_read_of(&list, GLM, None, None), ModelRead::Unlisted);
+    assert_eq!(
+        model_read_of(&list, GLM, Some(other), None),
+        ModelRead::QuotaZero
+    );
     for row in &mut list.models {
         row.tpm_quota = None;
     }
-    assert_eq!(model_read_of(&list, GLM, Some(other)), ModelRead::Takes);
+    assert_eq!(
+        model_read_of(&list, GLM, Some(other), None),
+        ModelRead::Takes
+    );
 }
 
 #[test]

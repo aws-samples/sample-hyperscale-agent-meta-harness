@@ -219,7 +219,8 @@ pub(crate) async fn calibration<S: Store, B: Blobs, E: Execution>(
     let mut out = RiskCalibrationResponse::default();
     let mut logs: Vec<String> = Vec::new();
     let mut token: Option<String> = None;
-    for page in 1..=MAX_RUN_PAGES {
+    let started = tokio::time::Instant::now();
+    'pages: for page in 1..=MAX_RUN_PAGES {
         let (runs, next) = match deps.store.list_runs(caller, token.as_deref()).await {
             Ok(p) => p,
             Err(StoreError::BadCursor) => {
@@ -231,6 +232,10 @@ pub(crate) async fn calibration<S: Store, B: Blobs, E: Execution>(
             // `list_runs` reads the caller's partition only; the owner is checked again so no other caller's run is counted.
             if run.owner_principal_arn != caller {
                 continue;
+            }
+            if started.elapsed() >= crate::run_index::TOTAL_BUDGET {
+                out.partial = true;
+                break 'pages;
             }
             match deps.store.risk_decisions(&run.run_id, Some(1)).await {
                 Ok((items, _)) => out.count(items.first().map(|i| i.decision)),

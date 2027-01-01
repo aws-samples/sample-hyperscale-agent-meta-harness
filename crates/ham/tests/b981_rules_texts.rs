@@ -157,6 +157,7 @@ fn b981_a_start_refuses_a_rules_file_named_agents_md_in_the_words_of_the_engine_
             stall_window_minutes: None,
             command_grace_minutes: None,
             silence_minutes: None,
+            model_region: None,
             check_wait: None,
             context: None,
             engine: engine.map(str::to_string),

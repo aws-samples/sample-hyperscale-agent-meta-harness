@@ -36,6 +36,7 @@ fn i135_the_routes_block_lists_every_row_in_the_stages_order_with_its_region_and
     let mut list = builtin_catalog().list();
     list.models[1].region = "us-west-2".into();
     list.models[1].selectable = false;
+    list.models.iter_mut().for_each(|m| m.more_regions.clear());
     let block = routes_block(&list);
     let rows: Vec<&str> = block
         .lines()
@@ -63,7 +64,8 @@ fn i135_the_routes_block_lists_every_row_in_the_stages_order_with_its_region_and
 
 #[test]
 fn i135_the_routes_json_carries_each_route_in_order() {
-    let list = builtin_catalog().list();
+    let mut list = builtin_catalog().list();
+    list.models.iter_mut().for_each(|m| m.more_regions.clear());
     let v = routes_json(&list);
     let routes = v.as_array().unwrap();
     assert_eq!(routes.len(), list.models.len());

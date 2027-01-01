@@ -13,7 +13,7 @@ use crate::direct_messages_world;
 use crate::direct_support;
 
 use agentd::BoxFuture;
-use agentd::direct::hooks::{DirectHook, FirstPromptAsk};
+use agentd::direct::hooks::{DirectHook, FirstPromptAsk, Report, Shutdown, StartupCtx};
 use agentd::direct::messages::{MemoryStore, Message, Mode, State};
 use direct_messages_world::*;
 use std::sync::Arc;
@@ -428,27 +428,54 @@ fn i590_review_the_plan_wait_is_inside_the_startup_limit() {
     assert_eq!(hook.plan_wait(), agentd::direct::report::base::PLAN_WAIT);
 }
 
+/// The report module in a run that gives its modules the usual time to start, with a wait for the base leg's plan as short as one under a
+/// startup limit of two milliseconds (issue 1541: that limit itself ended the run on a busy machine).
+struct ShortWait(ReportHook);
+
+impl DirectHook for ShortWait {
+    fn name(&self) -> &'static str {
+        self.0.name()
+    }
+    fn startup_limit(&self, shared: Duration) -> Duration {
+        self.0.startup_limit(Duration::from_millis(2));
+        shared
+    }
+    fn on_startup<'a, 'b: 'a>(
+        &'a self,
+        ctx: &'a mut StartupCtx<'b>,
+    ) -> BoxFuture<'a, Result<(), String>> {
+        self.0.on_startup(ctx)
+    }
+    fn first_prompt_note(&self) -> Option<String> {
+        self.0.first_prompt_note()
+    }
+    fn on_shutdown<'a>(&'a self, end: &'a Shutdown<'a>) -> BoxFuture<'a, ()> {
+        self.0.on_shutdown(end)
+    }
+    fn report_time(&self) -> Option<Duration> {
+        self.0.report_time()
+    }
+    fn on_report<'a>(&'a self, report: &'a Report<'a>) -> BoxFuture<'a, ()> {
+        self.0.on_report(report)
+    }
+}
+
 /// A run whose base leg is still making its plan when the wait is over gets the note; when the plan then names no test command,
-/// `report.md` says so (`state: not run: ...`), so the note never names a file that is not there. The startup limit of a millisecond
-/// leaves the wait no time for the clean checkout.
+/// `report.md` says so (`state: not run: ...`), so the note never names a file that is not there. The wait of a
+/// millisecond leaves no time for the clean checkout.
 #[tokio::test(flavor = "multi_thread")]
 async fn i590_review_a_late_plan_with_no_command_still_writes_report_md() {
     use agentd::direct::Deps;
-    use agentd::direct::hooks::{Hooks, Limits};
+    use agentd::direct::hooks::Hooks;
     let d = direct_support::Direct::start(direct_support::Opts {
         repo_files: vec![("notes.txt", "no tests here\n")],
         repo_moved: vec![("tests/test_calc.py", "calc_check.txt")],
         ..direct_support::Opts::default()
     })
     .await;
-    let report: Arc<dyn DirectHook> =
-        Arc::new(ReportHook::new(report_settings()).with_base_tests(true));
-    let limits = Limits {
-        startup: Duration::from_millis(2),
-        ..Limits::default()
-    };
+    let report = ShortWait(ReportHook::new(report_settings()).with_base_tests(true));
     let deps = Deps {
-        hooks: Some(Hooks::new(vec![report]).with_limits(limits)),
+        hooks: Some(Hooks::new(vec![Arc::new(report)])),
         ..Deps::default()
     };
     agentd::direct::run_with(&d.app, d.req.clone(), &deps).await;

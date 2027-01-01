@@ -210,14 +210,8 @@ fn cut_middle(s: &str, keep: usize) -> String {
     let keep = keep.min(s.len());
     let head_len = keep * 2 / 3;
     let tail_len = keep - head_len;
-    let mut h = head_len;
-    while !s.is_char_boundary(h) {
-        h -= 1;
-    }
-    let mut t = s.len() - tail_len;
-    while !s.is_char_boundary(t) {
-        t += 1;
-    }
+    let h = s.floor_char_boundary(head_len);
+    let t = s.ceil_char_boundary(s.len() - tail_len);
     if t <= h {
         return s.to_string();
     }

@@ -118,7 +118,7 @@ fn the_first_new_key_opens_the_door_once_and_unset_returns_the_original_bytes() 
 
 #[test]
 fn every_key_sets_and_unsets_back_to_the_bytes_before_it() {
-    let values: [(&str, &str); 88] = [
+    let values: [(&str, &str); 89] = [
         (
             "api_endpoint",
             "https://x.execute-api.us-east-1.amazonaws.com/direct",
@@ -210,6 +210,7 @@ fn every_key_sets_and_unsets_back_to_the_bytes_before_it() {
         ("ui.failed_output_lines", "3"),
         ("ui.decisions_days", "3"),
         ("run.rust_on_instances", "off"),
+        ("run.model_region", "us-west-2"),
     ];
     // `run.copy_every_seconds` is not in the list: it cannot be set beside `run.copy_every_minutes` (tests/b823_copy_seconds_key.rs).
     assert_eq!(values.len() + 1, KEYS.len());

@@ -99,11 +99,6 @@ impl StageDeployed {
     }
 }
 
-/// The one line of a read that goes to Parameter Store: `read` names it.
-pub fn from_parameter_store(read: &str) -> String {
-    serde_json::json!({ "stageValuesFrom": "parameter-store", "read": read }).to_string()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

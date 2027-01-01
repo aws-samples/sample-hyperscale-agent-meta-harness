@@ -5,7 +5,7 @@
 //! record (`selectable`). It does not hold the model's other profiles, which a run may switch to; this module shows what the answer has and
 //! names that gap ([`ROUTES_GAP`]). The profile kind is read from the id. Pure: no I/O.
 
-use crate::models::{GEO_PREFIXES, ModelList, builtin_catalog};
+use crate::models::{GEO_PREFIXES, ModelList, ModelRow, builtin_catalog};
 use harness_protocol::common::Engine;
 use serde_json::{Value, json};
 
@@ -45,7 +45,8 @@ pub fn routes_block(list: &ModelList) -> String {
     let region_w = list
         .models
         .iter()
-        .map(|m| m.region.chars().count())
+        .flat_map(ModelRow::regions)
+        .map(|(region, _)| region.len())
         .max()
         .unwrap_or(0);
     let engine_w = list
@@ -58,14 +59,15 @@ pub fn routes_block(list: &ModelList) -> String {
         "\nRoutes (the stage's order, from which each run's failover list is built):\n",
     );
     for m in &list.models {
-        out.push_str(&format!(
-            "  {:<engine_w$} {:<id_w$} {:<region_w$} {}; {}\n",
-            Engine::or_default(m.engine).display_name(),
-            m.id,
-            m.region,
-            profile_kind(&m.id),
-            smoke_words(m.selectable)
-        ));
+        for (region, smoked) in m.regions() {
+            out.push_str(&format!(
+                "  {:<engine_w$} {:<id_w$} {region:<region_w$} {}; {}\n",
+                Engine::or_default(m.engine).display_name(),
+                m.id,
+                profile_kind(&m.id),
+                smoke_words(smoked)
+            ));
+        }
     }
     out.push_str(&format!("\n{ROUTES_GAP}\n"));
     out
@@ -76,13 +78,14 @@ pub fn routes_json(list: &ModelList) -> Value {
     Value::Array(
         list.models
             .iter()
-            .map(|m| {
+            .flat_map(|m| m.regions().map(move |r| (m, r)))
+            .map(|(m, (region, smoked))| {
                 json!({
                     "engine": Engine::or_default(m.engine).as_str(),
                     "id": m.id,
-                    "region": m.region,
+                    "region": region,
                     "profile": profile_kind(&m.id),
-                    "smokeRecord": m.selectable,
+                    "smokeRecord": smoked,
                 })
             })
             .collect(),

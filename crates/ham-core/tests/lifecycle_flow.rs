@@ -439,10 +439,6 @@ fn every_text_is_a_valid_rule_of_the_shared_validator() {
         assert_eq!(rule.sha256, sha(rule.content.as_bytes()));
         validate_rule(&rule.path, &rule.content).unwrap();
     }
-    assert_eq!(
-        pack::contract_rule_for(ham_core::config::LifecycleFlow::Auto),
-        pack::contract_rule_for(LifecycleFlow::Auto)
-    );
 }
 
 // ---- the installer ---------------------------------------------------------------------------------------------------------------

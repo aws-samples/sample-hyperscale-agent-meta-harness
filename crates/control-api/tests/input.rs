@@ -8,8 +8,8 @@
 #![allow(clippy::unwrap_used)]
 
 use control_api::handler::{
-    Blobs, DeployedAs, Deps, Execution, RunUsage, Store, StoreError, V1Request, handle,
-    handle_logged,
+    Blobs, DeployedAs, Deps, Execution, ObjectPrefix, RunUsage, Store, StoreError, V1Request,
+    handle, handle_logged,
 };
 use control_api::ids::rfc3339;
 use harness_protocol::api::v1::DownloadUrlResponse;
@@ -375,6 +375,10 @@ impl Blobs for &Fake {
     }
     async fn presign_get(&self, _: &str, _: Duration) -> Result<DownloadUrlResponse, StoreError> {
         Err(StoreError::Unavailable("not used".into()))
+    }
+    /// The bucket of these tests holds no stored start request.
+    async fn read_prefix(&self, _: &str, _: u64) -> Result<Option<ObjectPrefix>, StoreError> {
+        Ok(None)
     }
 }
 

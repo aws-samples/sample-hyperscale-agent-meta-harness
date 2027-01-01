@@ -32,6 +32,8 @@ Owned by `engine/AGENTS.md`. `crates/ham-core/src/models.rs` compiles `models.js
   the model list shows no quota state for them (`NO_SERVICE_QUOTA` of the same test lists them, with the reason). control-api
   reads the quota in the stage's own account before it creates a run and for the model list (`crates/control-api/src/quota.rs`). `contextTokens` is required because the Cline fork compacts context only when the window is known
   (patch 0010).
+- A row may carry `moreRegions` (issue 1502): the model's other inference Regions, each `region`, `smokeRecordId` and `smokedAt`; `region` stays the first, the default.
+  A run may name one with a record. `Models::from_rows` refuses a blank or repeated Region and `moreRegions` on a row that needs AWS data review.
 - The Cline rows of GPT-6.1 Sol and GPT-6 Astra carry `contextTokens` 920,000. The Cline fork reads the figure as the most input it may send and compacts at
   nine tenths of it. Bedrock accepted an input of 921,663 tokens for both models, with the output limit the engine asks for, and refused an input of 921,993 tokens
   (Converse calls of plain repeated text on both routes of each model; the measurement is filed with the project's evidence, outside this repository, and the rows'

@@ -164,6 +164,20 @@ async fn a_blocked_run_is_retried_as_a_new_run_with_the_request_it_was_started_w
     assert_eq!(runs[new].continue_from.as_deref(), Some(id.as_str()));
 }
 
+/// Issue 1502: the Region the blocked run named for its model is the new run's.
+#[tokio::test]
+async fn i1502_a_retry_keeps_the_region_of_the_model() {
+    let w = World::new();
+    let mut body = rich_body();
+    body["modelRegion"] = json!("us-east-1");
+    let id = blocked_run(&w, "k-1", &body).await;
+    let (status, v) = retry(&w, &id).await;
+    assert_eq!(status, 201, "{v}");
+    let new = stored_bytes(&w, v["runId"].as_str().unwrap());
+    let stored: Value = serde_json::from_slice(&new).unwrap();
+    assert_eq!(stored["modelRegion"], json!("us-east-1"), "{stored}");
+}
+
 #[tokio::test]
 async fn the_run_rows_and_the_detail_name_the_blocked_run() {
     let w = World::new();

@@ -778,7 +778,7 @@ async fn queue_answer<S: Store, B: Blobs, E: Execution>(
         Err(_) if let Some(why) = &no_taker => return gone(why),
         Err(e) => return Ok(unavailable(&e, "retry")),
     };
-    let question = match input::admit(run_id, event.as_ref()) {
+    let question = match crate::messages::admit_answer(answer, run_id, event.as_ref(), deps).await {
         Ok(q) => q,
         Err(reply) => return Ok(reply),
     };

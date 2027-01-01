@@ -6,12 +6,13 @@
 #[allow(unused_imports)]
 use crate::support;
 
+use ham_core::models::builtin_catalog;
 use harness_protocol::common::Engine;
 use harness_protocol::direct::DirectInvocationRequest;
 use harness_protocol::target::RunTarget;
 use run_session::error::RunSessionError;
 use run_session::ops::{Op, handle};
-use run_session::prepare::{failover_specs_for, model_spec_for};
+use run_session::prepare::model_spec_for;
 use serde_json::{Value, json};
 use support::fakes::*;
 
@@ -62,7 +63,8 @@ fn b805_the_spec_of_fable_on_opencode_is_its_own_row_with_no_reasoning_level() {
 #[test]
 fn b805_the_routes_of_an_opencode_run_follow_the_agreement() {
     let ids = |engine, model, sharing| -> Vec<String> {
-        failover_specs_for(engine, model, sharing)
+        builtin_catalog()
+            .failover_routes_for(engine, model, sharing)
             .into_iter()
             .map(|s| s.id)
             .collect()

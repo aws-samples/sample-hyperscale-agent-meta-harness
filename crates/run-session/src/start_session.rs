@@ -22,21 +22,21 @@ use crate::events;
 use crate::finalize::{end_session_first, no_ec2_capacity, stop_agent_machine};
 use crate::ops::Deps;
 use crate::ports::{Blobs, PackageTokens, Res, Sessions, Store, Tokens};
-use crate::prepare::{
-    chain_routes, content_filter_chain_for, failover_specs_for, model_spec_for, read_request,
-};
+use crate::prepare::{chain_routes, model_spec_of, read_request};
 use crate::slices;
 use dispatcher::endpoints::{LIVE, Pin, choose_pin, version_endpoint};
 use dispatcher::ids::{role_session_name, runtime_session_id};
 use dispatcher::items::{Dispatch, agent_item_for, mint_plan, rfc3339};
 use dispatcher::policy::session_policy_for_routes;
 use ham_core::container_signals::Check;
+use ham_core::models::builtin_catalog;
 use harness_core::engine_profile::bundled_profile;
 use harness_protocol::common::{Engine, Transport};
 use harness_protocol::direct::{
-    DIRECT_AGENT_ID, DIRECT_TASK_ID, DIRECT_TURN, DirectInvocationRequest, DirectKind, DirectSlice,
-    InputRef, MAX_DIRECT_BODY_BYTES, MAX_DIRECT_TIMEOUT_S, MAX_SLICES, MAX_SNAPSHOT_EVERY_S,
-    MIN_SNAPSHOT_EVERY_S, snapshot_every_s_ok, validate_direct_invocation,
+    DIRECT_AGENT_ID, DIRECT_TASK_ID, DIRECT_TURN, DirectInvocationRequest, DirectKind,
+    DirectModelSpec, DirectSlice, InputRef, MAX_DIRECT_BODY_BYTES, MAX_DIRECT_TIMEOUT_S,
+    MAX_SLICES, MAX_SNAPSHOT_EVERY_S, MIN_SNAPSHOT_EVERY_S, snapshot_every_s_ok,
+    validate_direct_invocation,
 };
 use harness_protocol::goal::{GoalPhase, GoalStatus};
 use harness_protocol::runtime::{InvocationAccepted, PackagesToken, RepoSource};
@@ -338,7 +338,7 @@ where
     };
     // The engine of the run is the request's; a request that named none is a Cline run. The pair (engine, model) must have a row with a smoke record.
     let engine = Engine::or_default(request.engine);
-    let model = model_spec_for(engine, &request.model)?;
+    let model = model_spec_of(builtin_catalog(), &request)?;
     let base_sha = staged
         .get("baseSha")
         .and_then(Value::as_str)
@@ -562,16 +562,7 @@ where
     // 4. a turn that was invoked is not invoked again
     if turn.invoked_at.is_some() && !moved {
         if n == 1 {
-            announce(
-                deps,
-                run_id,
-                started_ms,
-                engine,
-                &model.id,
-                model.context_tokens,
-                reads_back,
-            )
-            .await?;
+            announce(deps, run_id, started_ms, engine, &model, reads_back).await?;
         }
         if n > 1 && plan.report_only {
             crate::messages::close_report_session(&deps.store, run_id).await;
@@ -588,22 +579,14 @@ where
     // so the session of the slice before can neither refresh its credentials nor pass worker-api's generation check from then on.
     // The credentials must cover every route agentd may switch to, not only the run's own model: a switch to a route the policy does
     // not name would be refused by IAM.
-    let failover = failover_specs_for(
-        engine,
-        &request.model,
-        request.provider_sharing == Some(true),
-    );
+    let failover = builtin_catalog().failover_of(&request);
     // Issue 277: the routes of the chain of vendors, unless the request switched the step off (a stored `contentFilterOtherVendor: false`, which an
     // image that does not read it never starts on, `refuse_unread_request`). The credentials are minted once, with the first session, and a run on
     // `live` may meet a newer image at a later slice, so they cover the chain whatever the first image reads: the routes are catalog routes the run
     // may use, and a switch to a route the policy does not name would be refused by IAM. Only the body depends on the image: an image whose row
     // does not read `contentFilterChain` gets the body it always read.
     let chain_routes_of_run = if request.content_filter_other_vendor != Some(false) {
-        chain_routes(&content_filter_chain_for(
-            engine,
-            &request.model,
-            request.provider_sharing == Some(true),
-        ))
+        chain_routes(&builtin_catalog().content_filter_chain_of(&request))
     } else {
         Vec::new()
     };
@@ -843,18 +826,7 @@ where
         )));
     }
     if n == 1 {
-        twice(|| {
-            announce(
-                deps,
-                run_id,
-                started_ms,
-                engine,
-                &model.id,
-                model.context_tokens,
-                reads_back,
-            )
-        })
-        .await?;
+        twice(|| announce(deps, run_id, started_ms, engine, &model, reads_back)).await?;
     }
     if n > 1 && plan.report_only {
         crate::messages::close_report_session(&deps.store, run_id).await;
@@ -1394,8 +1366,7 @@ async fn announce<S, T, M, R, B, P>(
     run_id: &str,
     started_ms: u64,
     engine: Engine,
-    model_id: &str,
-    context_tokens: u32,
+    model: &DirectModelSpec,
     reads_back: bool,
 ) -> Res<()>
 where
@@ -1406,12 +1377,7 @@ where
         .await?;
     deps.store
         .put_event(&events::session_started(
-            run_id,
-            started_ms,
-            engine,
-            model_id,
-            context_tokens,
-            reads_back,
+            run_id, started_ms, engine, model, reads_back,
         ))
         .await
 }

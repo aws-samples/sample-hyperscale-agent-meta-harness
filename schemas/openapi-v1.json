@@ -1937,7 +1937,7 @@
             ]
           },
           "region": {
-            "description": "The Region of the read: the row's own.",
+            "description": "The Region of the read: the one of the row, or of its `moreRegions`, that holds this quota.",
             "type": "string"
           },
           "state": {
@@ -1969,6 +1969,34 @@
           "account",
           "region",
           "state"
+        ],
+        "type": "object"
+      },
+      "ModelRegion": {
+        "description": "Protocol 1.96.0: another inference Region of a [`ModelRow`].",
+        "properties": {
+          "region": {
+            "type": "string"
+          },
+          "selectable": {
+            "description": "The model has a passing smoke record in this Region; a start that names a `false` one is refused.",
+            "type": "boolean"
+          },
+          "tpmQuota": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModelQuota"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The tokens-per-minute quota of the route in this Region, as [`ModelRow::tpm_quota`]."
+          }
+        },
+        "required": [
+          "region",
+          "selectable"
         ],
         "type": "object"
       },
@@ -2013,6 +2041,13 @@
             "format": "uint32",
             "minimum": 0,
             "type": "integer"
+          },
+          "moreRegions": {
+            "description": "Protocol 1.96.0: the model's other inference Regions, which a start can name in `modelRegion`; `region` is the first, the default. Left out when\nthe row has one Region, so such a row is byte for byte a row of 1.95.0, and a client before 1.96.0 ignores it.",
+            "items": {
+              "$ref": "#/components/schemas/ModelRegion"
+            },
+            "type": "array"
           },
           "name": {
             "type": "string"
@@ -3930,6 +3965,13 @@
             "description": "An `id` of the static model list (`engine/catalog/models.json`); anything else is 422 `unknown-model`.",
             "type": "string"
           },
+          "modelRegion": {
+            "description": "Protocol 1.96.0: the inference Region the run calls `model` in, from `--model-region` or `run.model_region`: the row's own `region` or one of\nits `moreRegions` with a passing smoke record; any other is 422 `model-region-not-offered`, before anything is written. It holds for every session\nof the run, a resume and a retry; a switch goes only to a model with a record in that Region. Absent means the row's first Region and is left out\nof the stored request, so a request without it is byte for byte a request of 1.95.0. A stage that predates the member refuses a request that\nholds it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "nudge": {
             "anyOf": [
               {
@@ -4164,6 +4206,13 @@
               }
             ],
             "description": "Protocol 1.90.0 (issue 1399): the compute choice of the request (`compute`, its mode and container signals) as the request sent it;\nthe signals only when there are at most [`MAX_KEPT`] of at most [`MAX_KEPT_BYTES`] each. Absent when the request left the choice to\nthe stage."
+          },
+          "modelRegion": {
+            "description": "Protocol 1.96.0: the inference Region the request named (`modelRegion`), which a follow-up keeps with the model. Absent: the model's first.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "omitted": {
             "anyOf": [
@@ -4576,7 +4625,7 @@
   },
   "info": {
     "title": "Hyperscale Agent Meta Harness public API",
-    "version": "1.95.0"
+    "version": "1.96.0"
   },
   "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
   "openapi": "3.1.0",

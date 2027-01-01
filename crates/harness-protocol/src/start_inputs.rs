@@ -46,6 +46,9 @@ pub struct StartInputs {
     /// the stage.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compute: Option<StartCompute>,
+    /// Protocol 1.96.0: the inference Region the request named (`modelRegion`), which a follow-up keeps with the model. Absent: the model's first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_region: Option<String>,
     /// Protocol 1.90.0 (issue 1399): how many entries of each list were left out. Absent when nothing was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub omitted: Option<StartOmitted>,
@@ -189,6 +192,7 @@ impl StartInputs {
             read_repos,
             attachments,
             compute,
+            model_region: request.model_region.clone(),
             omitted: (omitted != StartOmitted::default()).then_some(omitted),
         }
     }

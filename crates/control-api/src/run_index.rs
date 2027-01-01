@@ -16,8 +16,8 @@
 //! of a run (`run-session`) wrote.
 
 use crate::handler::{
-    Blobs, Caller, Deps, Execution, Reply, Store, StoreError, V1Request, error, json, run_summary,
-    unavailable,
+    Blobs, Caller, Deps, Execution, Reply, Store, StoreError, V1Request, error, json, refused,
+    run_summary, unavailable,
 };
 use crate::input;
 use base64::Engine as _;
@@ -26,19 +26,20 @@ use ham_core::run_index::{
     BACKFILL_MAX_PAGES, BACKFILL_MAX_WRITES, BackfillReport, FILTER_FILL, FILTER_MAX_PAGES,
     MESSAGES_QUERY, RowMessages, RunFilter, RunIndexItem, RunRow, RunRowsPage,
 };
+use harness_protocol::api::v1::RunSummary;
 use harness_protocol::common::parse_utc_unix;
 use harness_protocol::direct::DIRECT_AGENT_ID;
-use harness_protocol::goal::GoalStatus;
-use harness_protocol::store::RunItem;
+use harness_protocol::goal::{GoalPhase, GoalStatus};
+use harness_protocol::store::{AgentItem, RunItem};
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
-/// The time a filtered scan or a backfill call may spend reading pages; the Lambda has 15 s and the answer needs the rest.
+/// The time a filtered scan or a backfill call may spend reading pages; a GET ends after 14 s (`lambda::serve`) and the answer needs the rest.
 pub const SCAN_BUDGET: Duration = Duration::from_secs(8);
-/// The time the whole list call may take, the marks of active runs included, so the answer is built and sent before the Lambda's 15 s.
+/// The time the whole list call may take, the marks of active runs included, so the answer is built and sent before the 14 s of a GET.
 pub const TOTAL_BUDGET: Duration = Duration::from_secs(12);
 
 /// The time limits of one list call: reading pages (a scan that reaches it answers `partial`) and the call as a whole (the tail reads
@@ -160,7 +161,14 @@ async fn join_each_owner<S: Store>(
             .collect();
         match join_items(store, owner, &of_owner).await {
             Ok(m) => items.extend(m),
-            Err(e) => status = Err(e),
+            Err(e) => {
+                // Issue 1548: a store that refuses reads for now gets no further one.
+                let stop = refused(&e);
+                status = Err(e);
+                if stop {
+                    break;
+                }
+            }
         }
     }
     (items, status)
@@ -330,136 +338,141 @@ pub fn progress_of(
     }))
 }
 
-/// What the run list reads of one active run: the tail of its direct agent's events ([`input::active_tail`]), its Agent items and (issue
-/// 1335) its Turn items.
-type ActiveFacts = (
-    Result<(input::Asked, Option<input::NewestEvent>), StoreError>,
-    Result<Vec<harness_protocol::store::AgentItem>, StoreError>,
-    Result<Vec<harness_protocol::store::TurnItem>, StoreError>,
-);
-
-/// Issue 1335: the share of what is left of a chunk's deadline that the Turn-items read of a row may take: half. The tail and Agent reads,
-/// which run beside it, keep the whole of it, so a late Turn read leaves only `usage` out and never the row's `needsInput` or
-/// `sessionSilentSince`; the other half stays for those reads and the next chunk.
-const TURN_READ_SHARE: u32 = 2;
-
-async fn active_facts<S: Store>(store: &S, run_id: &str, turns_within: Duration) -> ActiveFacts {
-    let turns = async {
-        match tokio::time::timeout(turns_within, store.list_turns(run_id)).await {
-            Ok(read) => read,
-            Err(_) => Err(StoreError::Unavailable(format!(
-                "the Turn-items read passed its share of the time budget ({} ms)",
-                turns_within.as_millis()
-            ))),
-        }
-    };
-    tokio::join!(
-        input::active_tail(store, run_id),
-        store.list_agents(run_id),
-        turns
-    )
+/// The direct agent's item among a run's Agent items.
+pub(crate) fn direct_of(agents: &[AgentItem]) -> Option<&AgentItem> {
+    agents.iter().find(|a| a.agent_id == DIRECT_AGENT_ID)
 }
 
-/// For each active, non-probe row: the open question (`needsInput`) and the time of the newest event of the direct agent, read from a
-/// tail of its shard, and whether the service finds the run's session silent, from its direct Agent item
-/// ([`session_silent_since`]), and (issue 1335) the run's tokens so far from its Turn items; [`TAIL_WIDTH`] runs at a time, until
-/// `deadline`. The three reads of a row run together; the Turn read may take [`TURN_READ_SHARE`]'s share of what is left of the deadline,
-/// so a late one leaves only `usage` out. A failed read, or a deadline reached, leaves the rows as they are and adds a diagnostic.
+/// What the tail of an active run's events says of it: the question (`needsInput`, `answeredInput`), the newest event and its age (issue 1350)
+/// and, when that event is newer, the last activity.
+pub(crate) fn mark_active(
+    row: &mut RunSummary,
+    last_activity: &mut Option<String>,
+    (asked, newest): input::Tail,
+) {
+    row.needs_input = asked.open.map(Box::new);
+    row.answered_input = asked.answered.map(Box::new);
+    let event = newest
+        .as_ref()
+        .map(|n| (n.event_id.as_str(), n.ts.as_str()));
+    row.progress = progress_of(row, event, input::unix_now());
+    *last_activity = last_activity.take().max(newest.map(|n| n.ts));
+}
+
+/// The tail of an active run's events and, for a run that could be silent, its Agent items: it does not deliver or wait, and neither its start
+/// nor an event is younger than [`silent_after_s`] (issue 1548: every other run costs the one read).
+async fn active_facts<S: Store>(
+    store: &S,
+    row: &RunSummary,
+) -> Result<(input::Tail, Result<Vec<AgentItem>, StoreError>), StoreError> {
+    let tail = input::active_tail(store, &row.run_id, false).await?;
+    let heard = tail.1.as_ref().map_or(&row.created_at, |n| &n.ts);
+    let limit = i64::try_from(silent_after_s()).unwrap_or(i64::MAX);
+    let quiet = parse_utc_unix(heard).is_none_or(|at| input::unix_now() - at >= limit);
+    let could_be = quiet && tail.0.open.is_none() && row.phase != GoalPhase::Delivering;
+    let agents = if could_be {
+        store.list_agents(&row.run_id).await
+    } else {
+        Ok(Vec::new())
+    };
+    Ok((tail, agents))
+}
+
+/// For each active, non-probe row: what the tail of its events says ([`mark_active`]), whether the service finds its session silent
+/// and its tokens so far (issue 1335). The tails are read [`TAIL_WIDTH`] at a time beside one read of the Turn
+/// items of all of them (issue 1548), until `deadline`. With `messages` the messages of the rows follow the tails ([`attach_messages`]),
+/// beside that read too, so a late one leaves only `usage` out. A failed read, or the deadline, leaves the members of that read out and adds
+/// a diagnostic; a read the store refuses for now is the `Err` of the page, and no further read is made.
 async fn enrich_active<S: Store>(
     store: &S,
     rows: &mut [RunRow],
     logs: &mut Vec<String>,
     deadline: Instant,
-) {
-    let active: Vec<usize> = rows
+    messages: bool,
+) -> Result<(), StoreError> {
+    let is_active = |r: &RunRow| r.summary.status == GoalStatus::Active && !r.summary.is_probe();
+    let sessions: Vec<(String, u32)> = rows
         .iter()
-        .enumerate()
-        .filter(|(_, r)| r.summary.status == GoalStatus::Active && !r.summary.is_probe())
-        .map(|(i, _)| i)
+        .filter(|r| is_active(r))
+        .map(|r| (r.summary.run_id.clone(), r.summary.session.unwrap_or(1)))
         .collect();
-    for chunk in active.chunks(TAIL_WIDTH) {
-        let left = deadline.saturating_duration_since(Instant::now());
-        let ids: Vec<String> = chunk
-            .iter()
-            .map(|i| rows[*i].summary.run_id.clone())
-            .collect();
-        let reads = ids
-            .iter()
-            .map(|id| active_facts(store, id, left / TURN_READ_SHARE))
-            .collect();
-        let results = if left.is_zero() {
-            None
-        } else {
-            tokio::time::timeout(left, join_bounded(reads, TAIL_WIDTH))
-                .await
-                .ok()
-        };
-        let Some(results) = results else {
-            logs.push(
-                "needsInput of the remaining active runs skipped: time budget reached".into(),
-            );
-            return;
-        };
-        for (i, (tail, agents, turns)) in chunk.iter().copied().zip(results) {
-            // Issue 1335: the run's tokens so far; a failed read leaves the member out.
-            match turns {
-                Ok(turns) => {
-                    rows[i].summary.usage = crate::cost::counted_sum(&turns).map(Box::new);
-                }
-                Err(e) => logs.push(format!("usage of run {}: {e}", rows[i].summary.run_id)),
-            }
-            let tail_read = tail.is_ok();
-            match tail {
-                Ok((asked, newest)) => {
-                    rows[i].summary.needs_input = asked.open.map(Box::new);
-                    rows[i].summary.answered_input = asked.answered.map(Box::new);
-                    // Issue 1350: the newest event of the session and its age, by the service's clock.
-                    rows[i].summary.progress = progress_of(
-                        &rows[i].summary,
-                        newest
-                            .as_ref()
-                            .map(|n| (n.event_id.as_str(), n.ts.as_str())),
-                        input::unix_now(),
-                    );
-                    if let Some(ts) = newest.map(|n| n.ts)
-                        && rows[i]
-                            .last_activity
-                            .as_deref()
-                            .is_none_or(|old| ts.as_str() > old)
-                    {
-                        rows[i].last_activity = Some(ts);
+    let turns = async {
+        match tokio::time::timeout_at(deadline.into(), store.turns_of(&sessions)).await {
+            Ok(Err(e)) if refused(&e) => Err(e),
+            Ok(read) => Ok(read),
+            Err(_) => Ok(Err(StoreError::Unavailable("time budget reached".into()))),
+        }
+    };
+    let tails = async {
+        let mut active: Vec<&mut RunRow> = rows.iter_mut().filter(|r| is_active(r)).collect();
+        for chunk in active.chunks_mut(TAIL_WIDTH) {
+            let reads = chunk
+                .iter()
+                .map(|r| active_facts(store, &r.summary))
+                .collect();
+            let read = tokio::time::timeout_at(deadline.into(), join_bounded(reads, TAIL_WIDTH));
+            let Ok(results) = read.await else {
+                logs.push(
+                    "needsInput of the remaining active runs skipped: time budget reached".into(),
+                );
+                break;
+            };
+            for (row, facts) in chunk.iter_mut().zip(results) {
+                let run = row.summary.run_id.clone();
+                let agents = match facts {
+                    Ok((tail, agents)) => {
+                        mark_active(&mut row.summary, &mut row.last_activity, tail);
+                        agents.map_err(|e| ("session", e))
                     }
+                    Err(e) => Err(("needsInput", e)),
+                };
+                match agents {
+                    Ok(agents) => {
+                        row.summary.session_silent_since = session_silent_since(
+                            &row.summary,
+                            direct_of(&agents),
+                            input::unix_now(),
+                        );
+                    }
+                    Err((_, e)) if refused(&e) => return Err(e),
+                    Err((what, e)) => logs.push(format!("{what} of run {run}: {e}")),
                 }
-                Err(e) => logs.push(format!("needsInput of run {}: {e}", rows[i].summary.run_id)),
-            }
-            // The session facts of the row. Without the tail the row does not know whether the run waits for an answer, so it
-            // says nothing about a silent session.
-            match agents {
-                Ok(agents) if tail_read => {
-                    let direct = agents
-                        .iter()
-                        .find(|a| a.agent_id == harness_protocol::direct::DIRECT_AGENT_ID);
-                    rows[i].summary.session_silent_since =
-                        session_silent_since(&rows[i].summary, direct, input::unix_now());
-                }
-                Ok(_) => {}
-                Err(e) => logs.push(format!("session of run {}: {e}", rows[i].summary.run_id)),
             }
         }
+        if messages {
+            attach_messages(store, rows, logs, deadline).await?;
+        }
+        Ok(())
+    };
+    let (turns, ()) = tokio::try_join!(turns, tails)?;
+    let turns = turns.map(|(turns, unread)| {
+        logs.extend(unread);
+        turns
+    });
+    for row in rows.iter_mut().filter(|r| is_active(r)) {
+        let run = &row.summary.run_id;
+        match &turns {
+            Ok(turns) => {
+                let own = turns.iter().filter(|t| t.run_id == *run);
+                row.summary.usage = crate::cost::counted_sum(own).map(Box::new);
+            }
+            Err(e) => logs.push(format!("usage of run {run}: {e}")),
+        }
     }
+    Ok(())
 }
 
 /// Issue 1325: the messages of each non-probe row (one Query of the run's message items and its control item, as `GET
 /// /v1/runs/{runId}/messages` reads them), [`TAIL_WIDTH`] runs at a time, until `deadline`. Each message is cut down to its state
 /// ([`RowMessages`]: no text and no history), so the rows of a page stay within one Lambda answer however long the messages are. A row whose
 /// run has no message, whose read failed or that the deadline left unread has no `messages` member; a failure and the deadline add a
-/// diagnostic.
+/// diagnostic. A read the store refuses for now is the `Err` of the page (issue 1548).
 async fn attach_messages<S: Store>(
     store: &S,
     rows: &mut [RunRow],
     logs: &mut Vec<String>,
     deadline: Instant,
-) {
+) -> Result<(), StoreError> {
     let wanted: Vec<usize> = rows
         .iter()
         .enumerate()
@@ -482,16 +495,18 @@ async fn attach_messages<S: Store>(
         };
         let Some(results) = results else {
             logs.push("messages of the remaining runs skipped: time budget reached".into());
-            return;
+            return Ok(());
         };
         for (i, page) in chunk.iter().copied().zip(results) {
             match page {
                 Ok(p) if !p.messages.is_empty() => rows[i].messages = Some(RowMessages::of(&p)),
                 Ok(_) => {}
+                Err(e) if refused(&e) => return Err(StoreError::Unavailable(e.to_string())),
                 Err(e) => logs.push(format!("messages of run {}: {e}", rows[i].summary.run_id)),
             }
         }
     }
+    Ok(())
 }
 
 fn unindexed(rows: &[RunRow]) -> u32 {
@@ -567,7 +582,8 @@ pub async fn list_rows<S: Store, B: Blobs, E: Execution>(
         }
         if let Err(e) = joined {
             // A search on what only the index holds would answer "no such run" for a store that is merely slow.
-            if filter.q.is_some() {
+            // Issue 1548: a store that refuses reads for now gets no further read of this page.
+            if filter.q.is_some() || refused(&e) {
                 return unavailable(&e, "retry");
             }
             index_ok = false;
@@ -591,10 +607,11 @@ pub async fn list_rows<S: Store, B: Blobs, E: Execution>(
             break;
         }
     }
-    enrich_active(store, &mut rows, &mut logs, started + budgets.total).await;
+    let deadline = started + budgets.total;
     // Issue 1325: each row's messages as the ledger holds them, only for a list asked with `messages=1` (`ham runs --json`).
-    if req.query.get(MESSAGES_QUERY).is_some_and(|v| v == "1") {
-        attach_messages(store, &mut rows, &mut logs, started + budgets.total).await;
+    let messages = req.query.get(MESSAGES_QUERY).is_some_and(|v| v == "1");
+    if let Err(e) = enrich_active(store, &mut rows, &mut logs, deadline, messages).await {
+        return unavailable(&e, "retry");
     }
     let unindexed = if index_ok { unindexed_rows } else { 0 };
     let (resp, _) = json(

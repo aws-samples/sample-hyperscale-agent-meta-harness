@@ -1,7 +1,7 @@
 //! Issue 1335: the tokens of a turn that is still open. worker-api keeps the newest figure a heartbeat reported as the Turn item's
 //! `liveUsage`; every reader counts a turn with `TurnItem::counted_usage` (its `usage`, else its `liveUsage`). The run's detail counts a
 //! live turn in `cost`, `tokensUsed` and `costUsd` and fills `summary.usage` of an active run; `GET /v1/runs` fills `usage` of an active
-//! row from one Turn-items read per active row (none for an ended row; a failed read leaves the member out with a log line); `GET
+//! row from one Turn-items read of all active rows (none for an ended row; a failed read leaves the member out with a log line); `GET
 //! /v1/costs` counts the live tokens and marks `active` the rows that hold an active run whose live turn is still open. With no
 //! `liveUsage` stored every answer is the one of 1.89.0.
 #![allow(clippy::unwrap_used)]
@@ -186,7 +186,7 @@ async fn i1335_the_run_list_fills_usage_of_an_active_row_from_one_turn_read_and_
         row(&v["runs"], DONE).get("usage").is_none(),
         "an ended row carries none: {v}"
     );
-    // One Turn-items read for the active row (the fake answers it through `run_usage`, the default of `list_turns`), none for the ended one.
+    // One Turn-items read for the active row (the fake answers it through `run_usage`, the default of `turns_of`), none for the ended one.
     assert_eq!(
         reads_of(&w, "run_usage ", ACTIVE),
         1,
@@ -315,13 +315,14 @@ mod dynamo {
     use harness_protocol::target::E2E_REGION;
 
     #[tokio::test]
-    async fn i1335_the_turn_items_of_a_run_are_one_query_of_its_turn_prefix() {
+    async fn i1335_the_turn_items_of_a_page_are_one_read_of_their_keys() {
         let item = json!({"PK": {"S": format!("RUN#{ACTIVE}")}, "SK": {"S": "TURN#direct#000001"}, "runId": {"S": ACTIVE},
             "agentId": {"S": "direct"}, "n": {"N": "1"}, "taskTokenCiphertext": {"S": "c"}, "startedAt": {"S": "2026-12-12T14:57:00Z"},
             "rulesDigest": {"S": "d"}, "version": {"N": "1"},
             "liveUsage": {"M": {"inputTokens": {"N": "10"}, "outputTokens": {"N": "20"}, "cacheReadInputTokens": {"N": "30"},
                                 "cacheWriteInputTokens": {"N": "40"}}}});
-        let page = json!({"Items": [item]}).to_string();
+        // The second session of the run has not started: the answer of its key holds no item.
+        let page = json!({"Responses": [{"Item": item}, {}]}).to_string();
         let r = StaticReplayClient::new(vec![ReplayEvent::new(
             http::Request::builder()
                 .uri("https://example.invalid/")
@@ -345,26 +346,22 @@ mod dynamo {
             ),
             table: "hamh-direct-harness".into(),
         };
-        let turns = store.list_turns(ACTIVE).await.unwrap();
+        let (turns, _) = store.turns_of(&[(ACTIVE.into(), 2)]).await.unwrap();
         assert_eq!(turns.len(), 1);
         assert_eq!(turns[0].live_usage.unwrap().cache_write_input_tokens, 40);
         let b: Vec<Value> = r
             .actual_requests()
             .map(|q| serde_json::from_slice(q.body().bytes().unwrap_or_default()).unwrap())
             .collect();
-        assert_eq!(b.len(), 1, "one Query: {b:?}");
-        assert_eq!(
-            b[0]["KeyConditionExpression"],
-            "PK = :pk AND begins_with(SK, :sk)"
-        );
-        assert_eq!(
-            b[0]["ExpressionAttributeValues"][":sk"],
-            json!({"S": "TURN#"})
-        );
-        assert_eq!(
-            b[0]["ExpressionAttributeValues"][":pk"],
-            json!({"S": format!("RUN#{ACTIVE}")})
-        );
+        assert_eq!(b.len(), 1, "one read: {b:?}");
+        let keys: Vec<&Value> = b[0]["TransactItems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|g| &g["Get"]["Key"])
+            .collect();
+        let key = |n: u32| json!({"PK": {"S": format!("RUN#{ACTIVE}")}, "SK": {"S": format!("TURN#direct#{n:06}")}});
+        assert_eq!(keys, [&key(1), &key(2)]);
     }
 }
 
@@ -374,7 +371,7 @@ async fn i1335_a_turn_read_past_the_lists_deadline_leaves_usage_out_and_the_list
     use control_api::run_index::Budgets;
     use std::time::{Duration, Instant};
     let w = world_live();
-    // The Turn-items read of the active row (the fake's `list_turns` is `run_usage`) takes 5 s; the whole call may take 200 ms.
+    // The Turn-items read of the active row (the fake's `turns_of` is `run_usage`) takes 5 s; the whole call may take 200 ms.
     *w.usage_sleep.lock().unwrap() = Duration::from_secs(5);
     let budgets = Budgets {
         scan: Duration::from_secs(8),
@@ -427,7 +424,7 @@ async fn d1335pfix_a_late_turn_read_leaves_only_usage_out_and_the_rows_keep_thei
         "01M7Q3K9T2B5C8D1E4F6G0H3K1",
         "2026-12-12T15:10:00Z",
     )]);
-    // Every Turn-items read (the fake's `list_turns` is `run_usage`) takes 5 s; the whole call may take 2 s.
+    // Every Turn-items read (the fake's `turns_of` is `run_usage`) takes 5 s; the whole call may take 2 s.
     *w.usage_sleep.lock().unwrap() = Duration::from_secs(5);
     let budgets = Budgets {
         scan: Duration::from_secs(8),
@@ -479,7 +476,7 @@ async fn d1335pfix_the_tail_and_turn_reads_of_a_row_run_together() {
     use control_api::run_index::Budgets;
     use std::time::Duration;
     // Each shard read of the tail takes 1.2 s; a row with an open question reads two shards (the agent's and the harness's), 2.4 s. The
-    // Turn read takes 0.9 s, within its share (1.5 s). The whole call may take 3 s: one after the other (3.3 s) the reads pass it and the
+    // Turn read takes 0.9 s, within the deadline. The whole call may take 3 s: one after the other (3.3 s) the reads pass it and the
     // row loses every fact; side by side (2.4 s) the row keeps its question and its tokens.
     let w = world_live();
     w.add_events([question(

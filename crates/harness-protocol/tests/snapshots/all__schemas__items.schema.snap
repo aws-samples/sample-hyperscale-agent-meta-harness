@@ -2529,6 +2529,13 @@ expression: value
           ],
           "description": "Protocol 1.90.0 (issue 1399): the compute choice of the request (`compute`, its mode and container signals) as the request sent it;\nthe signals only when there are at most [`MAX_KEPT`] of at most [`MAX_KEPT_BYTES`] each. Absent when the request left the choice to\nthe stage."
         },
+        "modelRegion": {
+          "description": "Protocol 1.96.0: the inference Region the request named (`modelRegion`), which a follow-up keeps with the model. Absent: the model's first.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "omitted": {
           "anyOf": [
             {

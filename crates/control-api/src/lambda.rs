@@ -1,10 +1,14 @@
 //! API Gateway REST (v1) proxy event <-> handler request and response.
 
-use crate::handler::{Blobs, Deps, Execution, Store, V1Request, V1Response, handle_logged};
+use crate::handler::{
+    BUSY_S, Blobs, Deps, Execution, Reply, Store, StoreError, V1Request, V1Response, handle_logged,
+    unavailable,
+};
 use crate::version::{LEGACY_VERSION_HEADER, LabelStore, ReleaseLabel, VERSION, VERSION_HEADER};
 use lambda_http::request::RequestContext;
 use lambda_http::{Body, Request, RequestExt, Response};
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 /// The path from `/v1` on: a stage or base-path prefix is dropped.
 fn v1_path(path: &str) -> String {
@@ -60,6 +64,17 @@ pub fn to_v1(req: &Request) -> V1Request {
     }
 }
 
+/// Issue 1548: the longest a GET works before it is answered 503 with a wait, so a slow store never holds a slot for the 28 s of the
+/// function. The list, the costs and the transcript end within 12 s by their own budgets. A POST is never cut off: it may have written.
+const READ_BOUND: Duration = Duration::from_secs(14);
+
+fn late() -> Reply {
+    let why = format!("the reads did not end within {} s", READ_BOUND.as_secs());
+    let mut reply = unavailable(&StoreError::Unavailable(why), "retry");
+    reply.0.retry_after_s = Some(BUSY_S);
+    reply
+}
+
 /// One request of the Lambda, from the API Gateway event to the answer: the handler, the access line and one line per diagnostic, and the answer with the version the stage
 /// reports now. `main.rs`
 /// builds the dependencies and calls this and nothing else, so the tests drive the path the Lambda runs, with a stand-in store and a scripted parameter store.
@@ -70,7 +85,16 @@ pub async fn serve<S: Store, B: Blobs, E: Execution, L: LabelStore>(
 ) -> Result<Response<Body>, lambda_http::http::Error> {
     let v1 = to_v1(req);
     let line_req = v1.clone();
-    let (out, diagnostics) = handle_logged(v1, deps).await;
+    let read = v1.method == "GET";
+    let answer = handle_logged(v1, deps);
+    let (out, diagnostics) = if read {
+        match tokio::time::timeout(READ_BOUND, answer).await {
+            Ok(reply) => reply,
+            Err(_) => late(),
+        }
+    } else {
+        answer.await
+    };
     for line in log_lines(&line_req, out.status, &diagnostics) {
         println!("{line}");
     }

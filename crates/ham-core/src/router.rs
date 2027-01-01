@@ -357,7 +357,7 @@ fn one_line(rest: &str) -> Result<&str, &'static str> {
 }
 
 /// The shell options that take a value; their value is not a positional word.
-const VALUED_OPTIONS: [&str; 19] = [
+const VALUED_OPTIONS: [&str; 20] = [
     "--artifact",
     "--read-back",
     "--before-refusal",
@@ -371,6 +371,7 @@ const VALUED_OPTIONS: [&str; 19] = [
     "--base",
     "--rules",
     "--model",
+    "--model-region",
     "--continue",
     "--input-wait",
     "--goal",

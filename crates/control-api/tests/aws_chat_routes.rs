@@ -323,7 +323,10 @@ async fn the_page_window_is_one_between_query_on_the_owner_partition() {
         q["ExpressionAttributeValues"][":hi"],
         json!({"S": "SRCH#2026-10-15T13:00:09Z#~"})
     );
-    assert_eq!(q["ConsistentRead"], true);
+    assert_ne!(
+        q["ConsistentRead"], true,
+        "issue 1548: a page may be a second old"
+    );
     assert!(q.get("IndexName").is_none(), "the base table, never GSI1");
 }
 

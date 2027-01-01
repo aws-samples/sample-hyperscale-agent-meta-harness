@@ -9,7 +9,7 @@
 use dispatcher::policy::{MAX_SESSION_POLICY_CHARS, session_policy_for_routes};
 use ham_core::models::Catalog;
 use harness_protocol::common::Engine;
-use run_session::prepare::{failover_specs_in, model_spec_in};
+use run_session::prepare::model_spec_in;
 use serde_json::Value;
 
 const SHIPPED: &str = include_str!("../../../engine/catalog/models.json");
@@ -46,7 +46,8 @@ fn lease(catalog: &Catalog, engine: Engine, id: &str, sharing: bool) -> Vec<(Str
     let model = model_spec_in(catalog, engine, id).unwrap();
     std::iter::once((model.id, model.region))
         .chain(
-            failover_specs_in(catalog, engine, id, sharing)
+            catalog
+                .failover_routes_for(engine, id, sharing)
                 .into_iter()
                 .map(|r| (r.id, r.region)),
         )

@@ -8,6 +8,7 @@ use crate::common;
 #[allow(unused_imports)]
 use crate::direct_support;
 
+use crate::b860_thin_support::later_session;
 use common::git;
 use direct_support::{Direct, Opts, RUN, checkout_of_copy};
 use harness_protocol::direct::{DirectOutcome, s3 as keys};
@@ -1073,4 +1074,121 @@ async fn i1129_a_session_that_cannot_make_the_repository_of_its_copies_records_w
     assert!(s.first_failed_at.is_some(), "{s:?}");
     assert_eq!(s.first_failed_at, s.last_failed_at, "{s:?}");
     assert!(s.last_failure.is_some(), "{s:?}");
+}
+
+/// The engine of `d` runs `commands` and ends before its prompt; a lock of git's index is left, so the end commit fails.
+fn ends_before_its_prompt(d: &Direct, commands: &str) {
+    let engine = d.dir.join("engine-bin/fake-acp-engine");
+    let script = std::fs::read_to_string(&engine).unwrap();
+    let (rules, _) = script.split_once(" esac\n").unwrap();
+    let ends = format!("{rules} esac\n{commands}\ntouch .git/index.lock\nexit 1\n");
+    std::fs::write(&engine, ends).unwrap();
+}
+
+fn end_record(d: &Direct) -> serde_json::Value {
+    let error = d.summary().error.unwrap_or_default();
+    assert!(error.contains("index.lock"), "no end commit: {error}");
+    let record = d.aws.get(&keys::snapshot_json_key(RUN)).unwrap();
+    serde_json::from_slice(&record).unwrap()
+}
+
+/// A repository that holds a text file with CRLF line ends against its own `.gitattributes`: git stages the file with other bytes although
+/// nobody changed it.
+fn crlf_repository() -> Opts {
+    Opts {
+        repo_files: vec![("w.txt", "a\r\nb\r\n"), ("attributes", "*.txt text\n")],
+        repo_moved: vec![("attributes", ".gitattributes")],
+        ..Opts::default()
+    }
+}
+
+/// Issue 1541: the engine never started and the end commit failed. What git alone makes of the files is no work, so the copy of the end names
+/// the base and the stage delivers nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1541_line_ends_that_git_would_change_are_no_work_of_a_session_that_never_started() {
+    let d = Direct::start(crlf_repository()).await;
+    ends_before_its_prompt(&d, "");
+    d.invoke().await;
+    assert_eq!(d.summary().outcome, DirectOutcome::StoppedSetupFailed);
+    let record = end_record(&d);
+    assert_eq!(record["headSha"], record["baseSha"], "{record}");
+}
+
+/// Root invariant 9: what the engine did is in the copy of the end, also a new mode alone, and also when the session is invoked again on the tree
+/// that holds it and that second engine changes nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1541_work_an_earlier_invocation_left_stays_in_the_copy_of_the_end() {
+    for work in ["echo work > work.txt", "chmod +x src/calc.py"] {
+        let d = Direct::start(crlf_repository()).await;
+        for (n, commands) in [work, ""].into_iter().enumerate() {
+            ends_before_its_prompt(&d, commands);
+            d.invoke().await;
+            let record = end_record(&d);
+            assert_ne!(record["headSha"], record["baseSha"], "{work} {n}: {record}");
+            let bundle = keys::snapshot_bundle_key(RUN);
+            let clone = checkout_of_copy(&d.aws, &d.dir, &bundle, &format!("end-{n}"));
+            let mode = std::fs::metadata(clone.join("src/calc.py")).unwrap();
+            let mode = std::os::unix::fs::PermissionsExt::mode(&mode.permissions());
+            assert!(
+                clone.join("work.txt").is_file() || mode & 0o100 != 0,
+                "{work} {n}"
+            );
+        }
+    }
+}
+
+/// Root invariant 9: an engine that got its prompt and converted the line ends of a file worked, although git stages the file as it did before.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1541_line_ends_the_engine_converted_are_in_the_copy_of_the_end() {
+    // The engine changes nothing else, so only the line ends are its work.
+    let d = Direct::start(Opts {
+        scenario: "gave_up_no_change",
+        ..crlf_repository()
+    })
+    .await;
+    let engine = d.dir.join("engine-bin/fake-acp-engine");
+    let script = std::fs::read_to_string(&engine).unwrap();
+    let works = " esac\nsed -i 's/\\r$//' w.txt\ntouch .git/index.lock\n";
+    std::fs::write(&engine, script.replacen(" esac\n", works, 1)).unwrap();
+    d.invoke().await;
+    assert_eq!(d.prompts_received().len(), 1);
+    let record = end_record(&d);
+    assert_ne!(record["headSha"], record["baseSha"], "{record}");
+}
+
+/// Issue 1541, root invariant 9: a later session puts back the file that the end commit of the session before left out. When that later session
+/// never starts and its end commit fails, the file is in its copy of the end, which is the newest of the run.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1541_a_file_put_back_from_the_session_before_stays_in_the_copy_of_the_end() {
+    let d1 = Direct::start(Opts {
+        repo_files: vec![(".hamignore", "notes.txt\n")],
+        ..Opts::default()
+    })
+    .await;
+    let engine = d1.dir.join("engine-bin/fake-acp-engine");
+    let script = std::fs::read_to_string(&engine).unwrap();
+    let (rules, _) = script.split_once(" esac\n").unwrap();
+    let ends = format!("{rules} esac\necho kept > notes.txt\nexit 1\n");
+    std::fs::write(&engine, ends).unwrap();
+    d1.invoke().await;
+    let s = d1.summary();
+    let base = s.git.base_sha.clone().unwrap();
+    assert_eq!(s.git.head_sha.as_ref(), Some(&base));
+    assert_eq!(s.left_out.unwrap().first, "notes.txt");
+
+    let bundle = keys::bundle_key_t(RUN, 1);
+    let object = d1.aws.get(&bundle).unwrap();
+    let d2 = later_session(Opts::default(), &d1, &bundle, object, &base, &base).await;
+    for key in [
+        keys::summary_key_t(RUN, 1),
+        keys::snapshot_bundle_key_t(RUN, 1),
+        keys::snapshot_json_key_t(RUN, 1),
+    ] {
+        d2.aws.put(&key, d1.aws.get(&key).unwrap());
+    }
+    ends_before_its_prompt(&d2, "");
+    d2.invoke().await;
+    let bundle = keys::snapshot_bundle_key_t(RUN, 2);
+    let clone = checkout_of_copy(&d2.aws, &d2.dir, &bundle, "end");
+    assert!(clone.join("notes.txt").is_file());
 }

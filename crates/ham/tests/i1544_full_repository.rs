@@ -99,6 +99,14 @@ struct Plane {
     /// What the list of cc:hamh-e2e-gone is refused with; empty for a repository that is gone.
     second: &'static str,
     operator: bool,
+    /// How long CodeCommit takes for an answer.
+    takes: Duration,
+    /// How long the stage takes for its allowlist.
+    lists: Duration,
+    /// More repositories of the allowlist, each without an open pull request unless `others_old` says more.
+    others: usize,
+    /// Each of them holds the old pull request `1` of an ended run.
+    others_old: bool,
     closed: Mutex<Vec<String>>,
 }
 
@@ -146,11 +154,13 @@ impl ControlPlane for Plane {
         };
         Ok(match (admin, id) {
             _ if path == "/v1/repos" => {
+                tokio::time::sleep(self.lists).await;
                 let entry = |t: &str| json!({"target": t, "addedBy": "a", "addedAt": "2026-01-01T00:00:00Z"});
-                let repos = [
+                let mut repos = vec![
                     entry("cc:hamh-e2e-gone"),
                     entry(&format!("cc:{}", self.repo())),
                 ];
+                repos.extend((0..self.others).map(|i| entry(&format!("cc:hamh-e2e-other-{i}"))));
                 answer(200, json!({"repos": repos}))
             }
             (_, ENDED) => run(ENDED, "complete"),
@@ -185,6 +195,7 @@ impl ControlPlane for Plane {
         if self.silent {
             std::future::pending::<()>().await;
         }
+        tokio::time::sleep(self.takes).await;
         let dropped = |n: u32| n.checked_sub(1);
         let (set, get) = (Ordering::SeqCst, Ordering::SeqCst);
         if self.drops.fetch_update(set, get, dropped).is_ok() {
@@ -210,6 +221,19 @@ impl ControlPlane for Plane {
                 } else {
                     self.second
                 })
+            }
+            "ListPullRequests"
+                if input["repositoryName"]
+                    .as_str()
+                    .is_some_and(|n| n.starts_with("hamh-e2e-other-")) =>
+            {
+                // The later a repository stands in the allowlist, the sooner it answers.
+                let name = input["repositoryName"].as_str().unwrap_or_default();
+                let place = name.rsplit('-').next().and_then(|n| n.parse().ok());
+                let after = self.others.saturating_sub(place.unwrap_or(0));
+                tokio::time::sleep(Duration::from_millis(after as u64)).await;
+                let ids: &[&str] = if self.others_old { &["1"] } else { &[] };
+                answer(200, json!({"pullRequestIds": ids}))
             }
             // A repository of another account is none of this caller's.
             "ListPullRequests" if input["repositoryName"] != self.repo() => {
@@ -440,6 +464,13 @@ async fn i1544_pr_close_says_in_one_sentence_what_the_role_lacks() {
         assert_eq!((o.code, closed), (1, vec![]), "{op}: {err}");
         assert_eq!(err.lines().count(), 1, "{op}: {err}");
         assert!(err.contains(&format!("codecommit:{op}")), "{op}: {err}");
+        // A refused read names its repository; a refused list names whichever repository answered first.
+        let named = match op {
+            "ListPullRequests" => "ham: cc:hamh-e2e-",
+            "GetPullRequest" => "ham: cc:hamh-e2e-app: ",
+            _ => "ham: ",
+        };
+        assert!(err.starts_with(named), "{op}: {err}");
     }
 }
 
@@ -579,4 +610,91 @@ async fn i1544_with_several_backends_each_account_counts_its_own_repositories() 
     let o = run_on(set, &["pr", "close", "--older-than", "0", "--yes"]).await;
     assert_eq!(o.code, 1, "{o:?}");
     assert!(o.stderr_text().contains("--backend"), "{o:?}");
+}
+
+/// Issue 1541: a stage with many repositories keeps the command busy for minutes. It says so on standard error, and reads several at once.
+#[tokio::test(start_paused = true)]
+async fn i1541_pr_close_says_that_it_works_and_reads_several_repositories_at_once() {
+    let plane = Plane {
+        takes: Duration::from_secs(6),
+        others: 10,
+        ..mixed()
+    };
+    let began = tokio::time::Instant::now();
+    let args = ["pr", "close", "--older-than", "30", "--yes", "--json"];
+    let (o, closed) = run(plane, &args).await;
+    let took = began.elapsed().as_secs();
+    let err = o.stderr_text();
+    assert_eq!((o.code, closed), (0, vec!["1".to_string()]), "{o:?}");
+    assert!(err.contains("ham: still working: "), "no word: {err:?}");
+    assert!(err.contains("; repositories left: 1\n"), "{err}");
+    assert!(err.lines().count() <= 6, "{err}");
+    // 12 lists of 6 s and a second page, and 6 reads of one repository: one after the other that is 114 s.
+    assert!(took < 70, "{took} s");
+}
+
+/// Issue 1541: until the allowlist is read nobody knows how many repositories are left, so the word names the list and no count.
+#[tokio::test(start_paused = true)]
+async fn i1541_pr_close_says_that_the_allowlist_is_being_read() {
+    let plane = Plane {
+        lists: Duration::from_secs(25),
+        ..mixed()
+    };
+    let (o, _) = run(plane, &["pr", "close", "--older-than", "30", "--json"]).await;
+    let word = "ham: still working: the list of repositories is being read\n";
+    assert_eq!(o.stderr_text(), word.repeat(2));
+}
+
+/// Issue 1541: the word goes on while it closes, which takes as long.
+#[tokio::test(start_paused = true)]
+async fn i1541_pr_close_says_how_many_it_closed_while_it_closes() {
+    let plane = Plane {
+        takes: Duration::from_secs(11),
+        operator: true,
+        ..mixed()
+    };
+    let args = ["pr", "close", "--older-than", "30", "--yes", "--json"];
+    let (o, closed) = run(plane, &args).await;
+    let err = o.stderr_text();
+    assert_eq!(closed.len(), 2, "{err}");
+    assert!(err.contains("closed: 1"), "{err}");
+}
+
+/// Issue 1541: with more repositories than are counted at once, the next one starts as soon as one ends.
+#[tokio::test(start_paused = true)]
+async fn i1541_doctor_counts_the_next_repository_as_soon_as_one_ends() {
+    let plane = Plane {
+        second: "silent",
+        takes: Duration::from_millis(10),
+        others: 20,
+        ..full(3)
+    };
+    let (o, _) = run(plane, &["doctor"]).await;
+    let out = o.stdout_text();
+    assert!(
+        out.contains("cc:hamh-e2e-gone was not counted: no answer in 20 s"),
+        "{out}"
+    );
+    assert!(!out.contains("more were not counted"), "{out}");
+}
+
+/// Pins what stays (issue 1541): read at once, the pull requests are still told in the order of the allowlist.
+#[tokio::test(start_paused = true)]
+async fn i1541_pr_close_tells_the_pull_requests_in_the_order_of_the_allowlist() {
+    let plane = Plane {
+        others: 20,
+        others_old: true,
+        ..mixed()
+    };
+    let args = ["pr", "close", "--older-than", "30", "--json"];
+    let (o, _) = run(plane, &args).await;
+    let v: Value = serde_json::from_str(&o.stdout_text()).unwrap();
+    let rows = v["pullRequests"].as_array().unwrap().iter();
+    let named: Vec<&str> = rows.map(|r| r["repository"].as_str().unwrap()).collect();
+    let others = (0..20).map(|i| format!("hamh-e2e-other-{i}"));
+    let want: Vec<String> = std::iter::once("hamh-e2e-app".to_string())
+        .chain(others)
+        .collect();
+    assert_eq!(named, want);
+    assert_eq!(v["leftOpen"], 3, "{v}");
 }

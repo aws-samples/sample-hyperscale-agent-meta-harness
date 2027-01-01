@@ -562,6 +562,25 @@ pub fn final_card_shown(v: &RunView, card: &FinalCard) -> String {
     card_text(v, card, true)
 }
 
+/// The card names the model the run used. A run that switched names the model it ended on,
+/// and the model the user asked for on the next line; then the Region the model is called in.
+fn model_rows(v: &RunView) -> Vec<String> {
+    let mut lines = Vec::new();
+    if let Some(id) = v.direct_model_id() {
+        match ended_on(v) {
+            Some(e) => {
+                lines.push(format!("Model     {}", model_text(&e.model_id)));
+                lines.push(format!("Requested {}", model_text(id)));
+            }
+            None => lines.push(format!("Model     {}", model_text(id))),
+        }
+    }
+    if let Some(region) = v.region_now() {
+        lines.push(format!("Region    {region}"));
+    }
+    lines
+}
+
 fn card_text(v: &RunView, card: &FinalCard, on_screen: bool) -> String {
     let na = || "n/a".to_string();
     let (zip, link) = (zip_text(v, card), link_text(card));
@@ -618,17 +637,7 @@ fn card_text(v: &RunView, card: &FinalCard, on_screen: bool) -> String {
         // A run that ended without a result (a blocked run) has no detail; the rows stand under its Run line.
         lines.extend(storage_rows(v));
     }
-    // The card names the model the run used. A run that switched names the model it ended on,
-    // and the model the user asked for on the next line.
-    if let Some(id) = v.direct_model_id() {
-        match ended_on(v) {
-            Some(e) => {
-                lines.push(format!("Model     {}", model_text(&e.model_id)));
-                lines.push(format!("Requested {}", model_text(id)));
-            }
-            None => lines.push(format!("Model     {}", model_text(id))),
-        }
-    }
+    lines.extend(model_rows(v));
     if let Some(n) = card.session.filter(|n| *n > 1) {
         lines.push(format!("Session   {}", session_text(n)));
     }

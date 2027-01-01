@@ -340,3 +340,34 @@ async fn i277v_i1281_no_step_to_a_model_off_the_approved_list_and_the_stop_says_
         "the stop digest: {digest}"
     );
 }
+
+/// Issue 1502: automatic fallbacks stay in the Region of the run: a run in us-west-2 whose model is blocked moves to no route of us-east-1.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1502_a_blocked_model_never_moves_the_run_to_another_region() {
+    let mut d = Direct::start(opts("content_filter_twice_then_done", "cline")).await;
+    d.req.model.region = "us-west-2".into();
+    d.invoke().await;
+    assert_eq!(models_asked(&d), [""; 0], "{}", d.engine_trace());
+    let starts = d
+        .fake_engine_log()
+        .matches("\"method\":\"initialize\"")
+        .count();
+    assert_eq!(starts, 1, "the engine was started again");
+    assert!(
+        d.summary().switches.is_empty(),
+        "{:?}",
+        d.summary().switches
+    );
+}
+
+/// Issue 1502: the step to another vendor stays in the Region of the run as well: with every failover route in us-west-2 too, the run moves to Claude
+/// Sonnet 5.5 and no further, because the chain names GPT-6.2 Sol in us-east-1.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1502_the_step_to_another_vendor_stays_in_the_region_of_the_run() {
+    let mut d = Direct::start(opts("content_filter_twice_then_done", "cline")).await;
+    for m in std::iter::once(&mut d.req.model).chain(&mut d.req.failover) {
+        m.region = "us-west-2".into();
+    }
+    d.invoke().await;
+    assert_eq!(models_asked(&d), [SONNET_GL], "{}", d.engine_trace());
+}

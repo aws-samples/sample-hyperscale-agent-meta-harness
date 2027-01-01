@@ -273,14 +273,7 @@ fn says_a_test_failed(line: &str) -> bool {
 
 /// The first `max` bytes of `s` at a character boundary, and whether anything was cut.
 pub(super) fn first_bytes(s: &str, max: usize) -> (String, bool) {
-    if s.len() <= max {
-        return (s.to_string(), false);
-    }
-    let mut end = max;
-    while !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    (s[..end].to_string(), true)
+    (s[..s.floor_char_boundary(max)].to_string(), s.len() > max)
 }
 
 /// A bounded reader of a command's output.

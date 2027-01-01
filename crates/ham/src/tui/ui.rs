@@ -6,8 +6,8 @@
 use super::agent_table::Item;
 use super::app::{
     App, ArtifactList, BOX_BACKEND, BOX_BASE, BOX_MESSAGE, BOX_MODEL, BOX_OPTIONS, BOX_PROMPT,
-    BOX_REPO, BOX_SUBMIT, BOX_TARGET, CloneState, ComposerView, DownloadState, Field, ListLine,
-    MODEL_LIST, RUNS_LIST, Screen, TargetKind, refusal,
+    BOX_REGION, BOX_REPO, BOX_SUBMIT, BOX_TARGET, CloneState, ComposerView, DownloadState, Field,
+    ListLine, MODEL_LIST, RUNS_LIST, Screen, TargetKind, refusal,
 };
 use super::chat::{Band, Card, ChatFacts, ChatView, Header, InputPane};
 use super::chat_search::SearchBar;
@@ -311,7 +311,7 @@ impl App {
     }
 
     /// The words of the Runs note for a failed read: `cannot list runs: <error>` for the last read of the list, `could not load the older
-    /// runs: <error>` for as long as the older runs are not loaded, that the stage updates, and a banner for each backend that did not answer. A notice
+    /// runs: <error>` for as long as the older runs are not loaded, that the stage updates (behind how many runs need input), and a banner for each backend that did not answer. A notice
     /// or the mouse hint holds the note in front of them; the sentence of the older runs follows it on the same line. `None` when the
     /// note has none of these to say.
     fn runs_error_text(&self) -> Option<String> {
@@ -322,6 +322,7 @@ impl App {
             .map(|e| format!("cannot list runs: {}", s(e)));
         // Issue 864: the stage updates. Then one banner for each backend that did not answer; a client with one backend has none.
         let updating = self.limits.updating;
+        let input = input_words(&self.runs).filter(|_| updating); // first (issue 1541)
         let updating = updating.then(|| ham_core::update::UPDATING_WORDS.to_string());
         let down = self.backend_banners();
         let banners: Vec<String> = updating
@@ -334,7 +335,8 @@ impl App {
             // Why the older runs are not loaded is never hidden: it stands behind the note that tells the user to press `r`.
             return older.map(|o| format!("{} · {o}", s(first)));
         }
-        let said: Vec<String> = error.into_iter().chain(older).chain(banners).collect();
+        let said = input.into_iter().chain(error).chain(older).chain(banners);
+        let said: Vec<String> = said.collect();
         (!said.is_empty()).then(|| said.join(" · "))
     }
 
@@ -672,6 +674,51 @@ impl App {
         }
     }
 
+    /// The row of the Base ref, the Options and, while there is a Region to choose (issue 1502), the Region box: the places of the three.
+    fn draw_base_row(&self, f: &mut Frame<'_>, area: Rect) -> [Rect; 3] {
+        let c = self.composer();
+        let focus = |field: Field| c.focus == field;
+        // The Base ref and the Options share one row, so the prompt box keeps its rows on a short screen.
+        let region = self.region_choice();
+        let (base_share, region_width) = region.as_ref().map_or((35, 0), |_| (20, 28));
+        let [base_a, options_a, region_a] = Layout::horizontal([
+            Constraint::Percentage(base_share),
+            Constraint::Min(10),
+            Constraint::Length(region_width),
+        ])
+        .areas(area);
+        if let Some((regions, at)) = &region {
+            let text = at.map_or("not one of the model's", |i| regions[i]);
+            f.render_widget(
+                Paragraph::new(text).block(block("Region (←→ picks)", focus(Field::Region))),
+                region_a,
+            );
+        }
+        c.base.render(
+            f,
+            base_a,
+            block("Base ref (optional)", focus(Field::Base)),
+            focus(Field::Base),
+        );
+        let options_block = block("Options", focus(Field::Options));
+        if c.options.is_empty() {
+            let inner = options_block.inner(options_a);
+            f.render_widget(
+                Paragraph::new(options_hint(usize::from(inner.width)))
+                    .style(Style::default().add_modifier(Modifier::DIM))
+                    .block(options_block),
+                options_a,
+            );
+            if focus(Field::Options) && inner.width > 0 && inner.height > 0 {
+                f.set_cursor_position((inner.x, inner.y));
+            }
+        } else {
+            c.options
+                .render(f, options_a, options_block, focus(Field::Options));
+        }
+        [base_a, options_a, region_a]
+    }
+
     /// The composer: Prompt, Target, Repository, Base ref, the Model list and Submit. The title names the
     /// model the run will use; the list shows the supported models with the chosen one marked.
     fn draw_composer(&self, f: &mut Frame, v: &super::app::DirectView, split: &Split) {
@@ -820,31 +867,7 @@ impl App {
         } else {
             c.repo.render(f, repo, repo_block, focus(Field::Repo));
         }
-        // The Base ref and the Options share one row, so the prompt box keeps its rows on a short screen.
-        let [base_a, options_a] =
-            Layout::horizontal([Constraint::Percentage(35), Constraint::Min(10)]).areas(base);
-        c.base.render(
-            f,
-            base_a,
-            block("Base ref (optional)", focus(Field::Base)),
-            focus(Field::Base),
-        );
-        let options_block = block("Options", focus(Field::Options));
-        if c.options.is_empty() {
-            let inner = options_block.inner(options_a);
-            f.render_widget(
-                Paragraph::new(options_hint(usize::from(inner.width)))
-                    .style(Style::default().add_modifier(Modifier::DIM))
-                    .block(options_block),
-                options_a,
-            );
-            if focus(Field::Options) && inner.width > 0 && inner.height > 0 {
-                f.set_cursor_position((inner.x, inner.y));
-            }
-        } else {
-            c.options
-                .render(f, options_a, options_block, focus(Field::Options));
-        }
+        let [base_a, options_a, region_a] = self.draw_base_row(f, base);
         if backends.len() >= 2 {
             let picked = self.backend_picked();
             let radios = backends
@@ -998,6 +1021,8 @@ impl App {
             "←→ pick target · ↑↓ pick engine · Tab next field · Ctrl-S submit · Esc cancel"
         } else if focus(Field::Model) {
             "↑↓ pick model · d save as default · Tab next field · Ctrl-S submit · Esc cancel"
+        } else if focus(Field::Region) {
+            "←→ pick Region · Tab next field · Shift-Tab previous · Ctrl-S submit · Esc cancel"
         } else if focus(Field::Backend) {
             "←→ pick backend · Tab next field · Shift-Tab previous · Ctrl-S submit · Esc cancel"
         } else {
@@ -1017,6 +1042,9 @@ impl App {
             }
             map.push(base_a, Target::Box(BoxId(BOX_BASE)), "Tab");
             map.push(options_a, Target::Box(BoxId(BOX_OPTIONS)), "Tab");
+            if region_a.width > 0 {
+                map.push(region_a, Target::Box(BoxId(BOX_REGION)), "Tab");
+            }
             if backends.len() >= 2 {
                 map.push(backend, Target::Box(BoxId(BOX_BACKEND)), "Tab");
             }
@@ -2939,6 +2967,15 @@ fn question_note(run: Option<&harness_protocol::api::v1::RunSummary>) -> String 
     }
 }
 
+/// How many of `runs` wait for an answer, when one does.
+fn input_words(runs: &[harness_protocol::api::v1::RunSummary]) -> Option<String> {
+    match runs.iter().filter(|r| r.needs_input.is_some()).count() {
+        0 => None,
+        1 => Some("1 needs input".into()),
+        n => Some(format!("{n} need input")),
+    }
+}
+
 /// The Runs screen's note line: the count, how many runs wait for an answer, what the selected one waits for, and what the service
 /// says about its session.
 fn runs_note(
@@ -2948,10 +2985,8 @@ fn runs_note(
     session: Option<&str>,
 ) -> String {
     let mut note = format!("{} runs", runs.len());
-    let waiting = runs.iter().filter(|r| r.needs_input.is_some()).count();
-    if waiting > 0 {
-        let verb = if waiting == 1 { "needs" } else { "need" };
-        note.push_str(&format!(" · {waiting} {verb} input"));
+    if let Some(words) = input_words(runs) {
+        note.push_str(&format!(" · {words}"));
     }
     // The runs `R` resumes: paused at their total time or stalled after they lost their progress, less those this app resumed.
     if resumable > 0 {
@@ -3136,7 +3171,7 @@ fn header_lines(
     if let Some(route) = v.route_now() {
         lines.push(Line::from(format!("Route  {}", s(&route))));
     }
-    // Issue 135: after a switch, the Region of the route the run is on and its profile kind, from this ham's model list.
+    // Issues 135 and 1502: the Region of the route the run is on and its profile kind.
     if let Some(region) = v.region_now() {
         lines.push(Line::from(cut(&format!("Region {}", s(&region)), width)));
     }

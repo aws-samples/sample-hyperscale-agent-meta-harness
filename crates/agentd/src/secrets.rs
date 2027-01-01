@@ -194,10 +194,7 @@ impl SecretSet {
         if forms.starts.is_empty() || text.is_empty() {
             return None;
         }
-        let mut from = text.len().saturating_sub(forms.reach);
-        while !text.is_char_boundary(from) {
-            from -= 1;
-        }
+        let from = text.floor_char_boundary(text.len().saturating_sub(forms.reach));
         let tail = &text[from..];
         let (view, at) = loose_tail(tail);
         let longest = |view: &[u8]| {

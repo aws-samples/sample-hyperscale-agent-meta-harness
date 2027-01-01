@@ -95,11 +95,7 @@ pub async fn annotate_use<E: Execution>(
 ) {
     let mut wanted: Vec<(String, String)> = Vec::new();
     for row in &list.models {
-        if let Some(q) = row
-            .tpm_quota
-            .as_ref()
-            .filter(|q| q.state != QuotaState::Unread)
-        {
+        for q in row.quotas().filter(|q| q.state != QuotaState::Unread) {
             let k = (q.region.clone(), row.id.clone());
             if !wanted.contains(&k) {
                 wanted.push(k);
@@ -120,10 +116,10 @@ pub async fn annotate_use<E: Execution>(
     let got = crate::run_index::join_bounded(reads, width).await;
     for row in &mut list.models {
         let id = row.id.clone();
-        if let Some(q) = row.tpm_quota.as_mut()
-            && let Some(i) = wanted.iter().position(|(r, m)| *r == q.region && *m == id)
-        {
-            q.used = use_of(got[i].clone(), use_source(&id, &q.region, account));
+        for q in row.quota_places().filter_map(|(_, q)| q.as_mut()) {
+            if let Some(i) = wanted.iter().position(|(r, m)| *r == q.region && *m == id) {
+                q.used = use_of(got[i].clone(), use_source(&id, &q.region, account));
+            }
         }
     }
 }

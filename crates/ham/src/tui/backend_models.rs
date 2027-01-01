@@ -6,7 +6,7 @@
 //! `model-quota-zero` (`ham_core::models::zero_message`, pinned by `crates/ham/tests/i1271_tui_form_models.rs`).
 
 use ham_core::models::zero_message;
-use ham_core::models::{ModelList, ModelQuota, ModelRefusal, ModelRow, QuotaState};
+use ham_core::models::{ModelList, ModelRefusal, ModelRow, QuotaState};
 use harness_protocol::common::Engine;
 
 /// What the form holds of one backend's list.
@@ -38,10 +38,6 @@ fn row<'a>(list: &'a ModelList, engine: Engine, id: &str) -> Option<&'a ModelRow
         .find(|m| m.id == id && Engine::or_default(m.engine) == engine)
 }
 
-fn zero(m: &ModelRow) -> Option<&ModelQuota> {
-    m.tpm_quota.as_ref().filter(|q| q.state == QuotaState::Zero)
-}
-
 /// What the Model box adds to the row of `id` on `engine`, when the backend's list refuses it: absent from the list, listed without a passing smoke
 /// record, or with a tokens-per-minute quota of 0 in the backend's account (the words of `ham models --server`).
 pub fn mark(list: &ModelList, engine: Engine, id: &str) -> Option<String> {
@@ -51,7 +47,7 @@ pub fn mark(list: &ModelList, engine: Engine, id: &str) -> Option<String> {
     if !m.selectable {
         return Some("not selectable on this stage".to_string());
     }
-    zero(m).map(|q| {
+    m.zero_everywhere().map(|q| {
         format!(
             "cannot run on this stage: tokens-per-minute quota {} is 0 in account {} ({})",
             q.code, q.account, q.region
@@ -59,8 +55,8 @@ pub fn mark(list: &ModelList, engine: Engine, id: &str) -> Option<String> {
     })
 }
 
-/// The sentence the backend answers a start on `id` with `engine` when its list refuses the model, or `None` when it takes it.
-pub fn refusal(list: &ModelList, engine: Engine, id: &str) -> Option<String> {
+/// The sentence the backend answers a start on `id` in `region` with `engine` when its list refuses the model, or `None` when it takes it.
+pub fn refusal(list: &ModelList, engine: Engine, id: &str, region: Option<&str>) -> Option<String> {
     let known = || -> Vec<String> {
         list.models
             .iter()
@@ -81,7 +77,10 @@ pub fn refusal(list: &ModelList, engine: Engine, id: &str) -> Option<String> {
             }
             .to_string(),
         ),
-        Some(m) => zero(m).map(|q| zero_message(&m.name, &m.id, q)),
+        Some(m) => m
+            .quota_in(region)
+            .filter(|q| q.state == QuotaState::Zero)
+            .map(|q| zero_message(&m.name, &m.id, q)),
         None if default => Some(
             ModelRefusal::Unknown {
                 id: id.to_string(),

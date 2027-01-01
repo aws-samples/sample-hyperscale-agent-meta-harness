@@ -165,18 +165,22 @@ pub async fn annotate<E: Execution>(
     account: &str,
     bound: Duration,
 ) {
-    let code_of = |id: &str, engine: Option<harness_protocol::common::Engine>| {
-        catalog
-            .for_engine(harness_protocol::common::Engine::or_default(engine))
-            .and_then(|l| l.models().iter().find(|m| m.id == id))
-            .and_then(|m| m.tpm_quota_code.clone().map(|c| (m.region.clone(), c)))
-    };
     let mut wanted: Vec<(String, String)> = Vec::new();
-    for row in &list.models {
-        if let Some(k) = code_of(&row.id, row.engine)
-            && !wanted.contains(&k)
-        {
-            wanted.push(k);
+    // The place of each quota in the list, with its read.
+    let mut places = Vec::new();
+    for row in &mut list.models {
+        let code = catalog
+            .for_engine(harness_protocol::common::Engine::or_default(row.engine))
+            .and_then(|l| l.models().iter().find(|m| m.id == row.id))
+            .and_then(|m| m.tpm_quota_code.as_deref());
+        let Some(code) = code else { continue };
+        for (region, place) in row.quota_places() {
+            let k = (region.to_string(), code.to_string());
+            let at = wanted.iter().position(|w| *w == k).unwrap_or_else(|| {
+                wanted.push(k);
+                wanted.len() - 1
+            });
+            places.push((place, at));
         }
     }
     let reads: Vec<_> = wanted
@@ -185,11 +189,7 @@ pub async fn annotate<E: Execution>(
         .collect();
     let width = reads.len();
     let got = crate::run_index::join_bounded(reads, width).await;
-    for row in &mut list.models {
-        if let Some(k) = code_of(&row.id, row.engine)
-            && let Some(i) = wanted.iter().position(|w| *w == k)
-        {
-            row.tpm_quota = got.get(i).cloned().flatten();
-        }
+    for (place, at) in places {
+        *place = got.get(at).cloned().flatten();
     }
 }

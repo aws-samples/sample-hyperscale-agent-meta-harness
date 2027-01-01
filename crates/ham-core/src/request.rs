@@ -59,10 +59,8 @@ pub fn direct_run_request_in(
 ) -> Result<StartDirectRunRequest, ModelError> {
     let model = resolve(models, args.model.as_deref(), prefs)?;
     // Issue 1365: `--base <branch>@<commit>` is the branch and the commit its tip must be; the parser refused a value the parse refuses.
-    let pin = args
-        .base
-        .as_deref()
-        .and_then(|b| harness_protocol::direct::parse_base_pin(b).ok());
+    let base = args.base.as_deref();
+    let pin = base.and_then(|b| harness_protocol::direct::parse_base_pin(b).ok());
     Ok(StartDirectRunRequest {
         allowed_models: Vec::new(),
         pr_into_base: None,
@@ -74,6 +72,7 @@ pub fn direct_run_request_in(
         },
         required_base_sha: pin.and_then(|p| p.required_sha),
         model: model.model.id.clone(),
+        model_region: args.model_region.clone(),
         rules: inputs.rules,
         nudge: inputs.nudge,
         // 0 is never sent: a request without the member waits for nobody, as every request did.
@@ -675,6 +674,46 @@ pub fn check_choice(
     Err(ModelError::NotAllowed { sentence })
 }
 
+/// The Region a run names for its model (issue 1502), held to the row of the run's engine: `--model-region`, else the key of the file. A follow-up
+/// that keeps the model of its run (`kept`) keeps its Region, which the caller put into `args`, so the key goes only with a model chosen now.
+fn region_of(
+    args: &DirectArgs,
+    run: &RunTable,
+    engine: Option<WireEngine>,
+    model: &models::Model,
+    kept: bool,
+) -> Result<Option<String>, ModelError> {
+    let key = run.model_region.as_ref().filter(|_| !kept);
+    let named = args.model_region.as_ref().or(key).cloned();
+    models::row_on(engine.unwrap_or(WireEngine::DEFAULT), model)
+        .region_for(named.as_deref())
+        .map_err(ModelError::Region)?;
+    Ok(named)
+}
+
+/// The bounds of the goal loop that a line gives need the loop.
+fn check_goal_bounds(args: &DirectArgs, goal: Option<bool>) -> Result<(), SettingsError> {
+    if args.stall_window_minutes.is_some() && goal == Some(false) {
+        return Err(SettingsError::StallWindowGoalOff(
+            if args.goal == Some(false) {
+                "--goal off switches it off; drop --goal off"
+            } else {
+                "run.goal = false in config.toml switches it off; give --goal on or drop --stall-window-minutes"
+            },
+        ));
+    }
+    if args.command_grace_minutes.is_some() && goal == Some(false) {
+        return Err(SettingsError::CommandGraceGoalOff(
+            if args.goal == Some(false) {
+                "--goal off switches it off; drop --goal off"
+            } else {
+                "run.goal = false in config.toml switches it off; give --goal on or drop --command-grace-minutes"
+            },
+        ));
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn resolve_run_settings_of(
     models: &Models,
@@ -736,6 +775,8 @@ fn resolve_run_settings_of(
     .then_some(run_engine)
     .flatten()
     .and_then(|engine| models::review_hint(engine, chosen.model, stage, &allowed_models));
+    let continued = chosen.source == ModelSource::Continued;
+    let model_region = region_of(args, &run, run_engine, chosen.model, continued)?;
     let model = ChosenModel {
         id: chosen.model.id.clone(),
         name: chosen.model.name.clone(),
@@ -761,25 +802,9 @@ fn resolve_run_settings_of(
         out.model = Some(chosen.model.id.clone());
     }
     out.input_wait = Some(minutes);
+    out.model_region = model_region;
     out.goal = args.goal.or(run.goal);
-    if args.stall_window_minutes.is_some() && out.goal == Some(false) {
-        return Err(SettingsError::StallWindowGoalOff(
-            if args.goal == Some(false) {
-                "--goal off switches it off; drop --goal off"
-            } else {
-                "run.goal = false in config.toml switches it off; give --goal on or drop --stall-window-minutes"
-            },
-        ));
-    }
-    if args.command_grace_minutes.is_some() && out.goal == Some(false) {
-        return Err(SettingsError::CommandGraceGoalOff(
-            if args.goal == Some(false) {
-                "--goal off switches it off; drop --goal off"
-            } else {
-                "run.goal = false in config.toml switches it off; give --goal on or drop --command-grace-minutes"
-            },
-        ));
-    }
+    check_goal_bounds(args, out.goal)?;
     out.research = args.research.or(research.enabled);
     // Issue 1304: `--session` of this start wins over `run.watch_session` of the file; with neither the run joins no session.
     if args.watch_session.is_none()
@@ -1041,6 +1066,10 @@ fn resolve_run_settings_of(
             args.silence_minutes.is_some(),
             run.silence_minutes.is_some(),
         ),
+    ));
+    origins.push((
+        Key::RunModelRegion,
+        layer(args.model_region.is_some(), run.model_region.is_some()),
     ));
     // Issue 616: the command window is a key of the file only.
     origins.push((

@@ -413,3 +413,21 @@ async fn i1541_a_message_the_store_could_not_read_is_not_overtaken() {
     assert!(matches!(c, Err(LedgerError::Unavailable(_))), "{c:?}");
     assert_eq!(ids(&claimed(r.claim(1, "s1", 1).await)), [mid(1)]);
 }
+
+/// Issue 1541: a message sent as `now` waited between two sessions as a `next` one, and another `now` came after it. When the store cannot read
+/// the first at this moment, the later one does not go out before it: the claim is asked again.
+#[tokio::test]
+async fn i1541_a_later_now_message_waits_for_a_wish_the_store_could_not_read() {
+    let r = active().await;
+    let now = send_now(1, "now");
+    r.ledger.admit(RUN, OWNER, &now).await.unwrap();
+    next(&r).await;
+    r.session(2, "s2").await;
+    let now = send_now(2, "now");
+    r.ledger.admit(RUN, OWNER, &now).await.unwrap();
+    let table = Throttled(r.table.clone(), keys::message_sk(&mid(1)));
+    let ledger = Ledger::with_clock(table, r.clock.clone());
+    let c = ledger.claim(RUN, &gen_(2), "s2", None, 1, false).await;
+    assert!(matches!(c, Err(LedgerError::Unavailable(_))), "{c:?}");
+    assert_eq!(ids(&claimed(r.claim(2, "s2", 1).await)), [mid(1)]);
+}

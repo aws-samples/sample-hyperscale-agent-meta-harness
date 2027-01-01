@@ -240,6 +240,10 @@ fn corrupt(what: impl std::fmt::Display) -> LedgerError {
     LedgerError::Unavailable(format!("{CORRUPT}{what}"))
 }
 
+fn is_corrupt(e: &LedgerError) -> bool {
+    matches!(e, LedgerError::Unavailable(why) if why.starts_with(CORRUPT))
+}
+
 fn to_item<K: Serialize + Keyed>(k: &K) -> Result<Item, LedgerError> {
     let Key { pk, sk } = k.key();
     let Value::Object(mut m) = serde_json::to_value(k).map_err(corrupt)? else {
@@ -529,13 +533,12 @@ impl<T: Table, C: Clock> Ledger<T, C> {
             ),
             Some(o) => return Ok(Some(o.state)),
             None => match self.read_message(run_id, id).await? {
-                // Issue 1541: it can be read, so it is no bad item; the list is wrong about it.
-                Some(Stored::Good(m))
-                    if m.state == MessageState::Pending && ctl.admission == Admission::Open =>
-                {
-                    format!("message {id} is pending and the control item does not list it")
+                // Issue 1541: one that waits and is not listed was sent after the list was read, or the list lost it: no claim takes that one.
+                Some(Stored::Good(m)) => {
+                    let sent_since = m.state == MessageState::Pending
+                        && self.load_ctl(run_id).await?.0.version != ctl.version;
+                    return Ok((!sent_since).then_some(m.state));
                 }
-                Some(Stored::Good(m)) => return Ok(Some(m.state)),
                 Some(Stored::Bad(_)) => {
                     skipped.note(id);
                     return Ok(Some(MessageState::Failed));
@@ -1310,7 +1313,8 @@ impl<T: Table, C: Clock> Ledger<T, C> {
             if let Some(id) = message_id {
                 let state = self.state_of(run_id, ctl_old, id, &mut skipped);
                 let Some(state) = state.await? else { continue };
-                if state != MessageState::Pending {
+                let lost = ctl_old.admission == Admission::Open && ctl_old.find(id).is_none();
+                if state != MessageState::Pending || lost {
                     return Ok(ClaimResponse::NotPending { state });
                 }
             }
@@ -1319,18 +1323,17 @@ impl<T: Table, C: Clock> Ledger<T, C> {
                     reason: ClaimRefusal::AdmissionClosed,
                 });
             }
-            // One that is not what the list says is a fault only for a claim that reaches it, and what was sent as `now` goes out before it.
+            // One that is not what the list says is a fault only for a claim that reaches it, and what was sent as `now` goes out before it. One
+            // the store could not read may have been sent as `now` before all of them ([`INTERRUPT_WISH`]), so none goes out (issue 1541).
             let (mut waiting, mut fault) = (Vec::new(), None);
             for next in eligible(ctl_old).into_iter().filter(|o| asked(o)) {
                 let this = |o: &OpenMessage| o.message_id == next.message_id;
                 match self.load_open(run_id, ctl_old, this, &mut skipped).await {
                     Ok(Some(m)) => waiting.extend(m),
                     Ok(None) => continue 'rounds,
+                    Err(e) if !is_corrupt(&e) => return Err(e),
                     Err(_) if waiting.len() >= take => {}
-                    Err(LedgerError::Unavailable(why)) if why.starts_with(CORRUPT) => {
-                        fault = fault.or(Some(LedgerError::Unavailable(why)));
-                    }
-                    Err(e) => return Err(e),
+                    Err(e) => fault = fault.or(Some(e)),
                 }
             }
             // Each that was sent as `now` and waited between two sessions is `now` again, also when this claim does not take it.

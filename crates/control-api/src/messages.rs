@@ -14,15 +14,17 @@
 
 use crate::body::parse_body;
 use crate::handler::{
-    Blobs, Caller, Deps, Execution, Reply, Store, V1Request, controller_of, error, json, not_found,
-    owned, unavailable, with_write_line,
+    Blobs, Caller, Deps, Execution, Reply, Store, StoreError, V1Request, controller_of, error,
+    json, not_found, owned, unavailable, with_write_line,
 };
 use crate::ids::now_rfc3339;
 use crate::input;
 use harness_protocol::api::internal::PendingControl;
-use harness_protocol::api::v1::StartDirectRunRequest;
+use harness_protocol::api::v1::{InputAnswer, StartDirectRunRequest};
 use harness_protocol::common::is_ulid;
 use harness_protocol::direct::DIRECT_AGENT_ID;
+use harness_protocol::direct_input::NeedsInputPayload;
+use harness_protocol::envelope::Envelope;
 use harness_protocol::goal::GoalStatus;
 use harness_protocol::messages::{
     MESSAGE_CHECK_CONTROL, MESSAGE_FETCH_BRANCH_CONTROL, MESSAGE_NEXT_CONTROL, MESSAGE_NOW_CONTROL,
@@ -159,7 +161,7 @@ async fn send_to<S: Store, B: Blobs, E: Execution>(
     // Issue 1281: a model the message asks for is held to the run's stored request first: a model the run may not use is refused in one
     // sentence, and nothing is stored (the ledger never sees a refused message, so its retry is refused again).
     if let Some(model) = body.model.as_deref()
-        && let Err(reply) = check_model(run_id, &run, model, deps).await
+        && let Err(reply) = check_model(run_id, model, deps).await
     {
         return reply;
     }
@@ -457,70 +459,80 @@ fn older_worker_branch(engine: &str) -> Reply {
 /// The most bytes of a stored request the switch check reads (the bound of the retry route).
 const MAX_STORED_REQUEST_BYTES: u64 = 8 * 1024 * 1024;
 
-/// Issue 1281: the model a message asks for, held to the run's approved list (422 `model-not-allowed`) and to the run's routes (422
-/// `model-not-a-route`, the routes run-session gives the session: its own model and `Catalog::failover_routes_for`), each refused in one
-/// sentence.
+/// The stored start request of the run; `None` when there is none that can be read whole.
+async fn stored_request<S: Store, B: Blobs, E: Execution>(
+    run_id: &str,
+    deps: &Deps<S, B, E>,
+) -> Result<Option<StartDirectRunRequest>, StoreError> {
+    let key = s3::request_key(run_id);
+    let read = deps.blobs.read_prefix(&key, MAX_STORED_REQUEST_BYTES);
+    let whole = read.await?.filter(|o| o.size <= o.bytes.len() as u64);
+    Ok(whole.and_then(|o| serde_json::from_slice(&o.bytes).ok()))
+}
+
+/// Issue 1281: the model a message asks for, held to the run's stored request ([`check_route`]); one that cannot be read is 422.
 async fn check_model<S: Store, B: Blobs, E: Execution>(
     run_id: &str,
-    run: &RunItem,
     model: &str,
     deps: &Deps<S, B, E>,
 ) -> Result<(), Reply> {
-    use harness_protocol::model_choice::{
-        MODEL_NOT_A_ROUTE, MODEL_NOT_ALLOWED, allows, not_a_route_sentence, not_allowed_sentence,
-    };
-    let stored = match deps
-        .blobs
-        .read_prefix(&s3::request_key(run_id), MAX_STORED_REQUEST_BYTES)
-        .await
-    {
-        Ok(Some(o)) if o.size <= o.bytes.len() as u64 => {
-            serde_json::from_slice::<StartDirectRunRequest>(&o.bytes).ok()
-        }
-        Ok(_) => None,
-        Err(e) => {
-            return Err(unavailable(
-                &e,
-                "retry; the same message id is safe to send again",
-            ));
-        }
-    };
-    let Some(stored) = stored else {
-        return Err(error(
+    match stored_request(run_id, deps).await {
+        Ok(Some(stored)) => check_route(&stored, model),
+        Ok(None) => Err(error(
             422,
             "stored-request-unreadable",
             &format!(
                 "The stored request of run {run_id} cannot be read, so the run stays on its model."
             ),
-        ));
+        )),
+        Err(e) => Err(unavailable(
+            &e,
+            "retry; the same message id is safe to send again",
+        )),
+    }
+}
+
+/// The question that `answer` names ([`input::admit`]). Issue 1502: a model of the answer that the question does not offer is held to the stored request
+/// ([`check_route`]), so one with no route in the Region of the run is refused before the answer is stored; a failed read stores nothing (503). For a run
+/// without such a request the session decides: it ignores a model that is no route of the run.
+pub(crate) async fn admit_answer<S: Store, B: Blobs, E: Execution>(
+    answer: &InputAnswer,
+    run_id: &str,
+    event: Option<&Envelope>,
+    deps: &Deps<S, B, E>,
+) -> Result<NeedsInputPayload, Reply> {
+    let question = input::admit(run_id, event)?;
+    let asked = answer.model.as_deref();
+    if let Some(model) = asked.filter(|m| !question.models.iter().any(|o| o.id == *m)) {
+        let stored = stored_request(run_id, deps).await;
+        if let Some(stored) = stored.map_err(|e| unavailable(&e, "retry"))? {
+            check_route(&stored, model)?;
+        }
+    }
+    Ok(question)
+}
+
+/// `model` held to the approved list of the run (422 `model-not-allowed`) and to its routes, which are all in the Region of the run (422
+/// `model-not-a-route`, `Catalog::switch_refusal`), each refused in one sentence.
+fn check_route(stored: &StartDirectRunRequest, model: &str) -> Result<(), Reply> {
+    use harness_protocol::model_choice::{
+        MODEL_NOT_A_ROUTE, MODEL_NOT_ALLOWED, allows, not_allowed_sentence,
     };
     if !allows(&stored.allowed_models, model) {
-        return Err(error(
-            422,
-            MODEL_NOT_ALLOWED,
-            &not_allowed_sentence(model, &stored.allowed_models),
-        ));
+        let words = not_allowed_sentence(model, &stored.allowed_models);
+        return Err(error(422, MODEL_NOT_ALLOWED, &words));
     }
-    let engine = run
-        .engine
-        .unwrap_or(harness_protocol::common::Engine::DEFAULT);
-    let routes: Vec<String> = std::iter::once(stored.model.clone())
-        .chain(
-            crate::direct_models::builtin_catalog()
-                .failover_routes_for(engine, &stored.model, stored.provider_sharing == Some(true))
-                .into_iter()
-                .map(|m| m.id),
-        )
-        .filter(|m| allows(&stored.allowed_models, m))
-        .collect();
-    if !routes.iter().any(|r| r == model) {
-        return Err(error(
-            422,
-            MODEL_NOT_A_ROUTE,
-            &not_a_route_sentence(model, &routes),
-        ));
+    let refused = crate::direct_models::builtin_catalog().switch_refusal(
+        harness_protocol::common::Engine::or_default(stored.engine),
+        (&stored.model, stored.model_region.as_deref()),
+        stored.provider_sharing == Some(true),
+        &stored.allowed_models,
+        model,
+    );
+    match refused {
+        Some(words) => Err(error(422, MODEL_NOT_A_ROUTE, &words)),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 /// Issue 1281: the `switchModel` control under the message id, put whole (`Store::replace_control`). A new message has its switch put before
@@ -572,7 +584,7 @@ async fn question_then_admit<S: Store, B: Blobs, E: Execution>(
 ) -> Reply {
     // While a question waits, the text is its answer; a message would sit behind the question for the whole window.
     let mut logs = Vec::new();
-    match input::active_tail(&deps.store, run_id).await {
+    match input::active_tail(&deps.store, run_id, true).await {
         Ok((input::Asked { open: Some(q), .. }, _)) => {
             return error(
                 409,

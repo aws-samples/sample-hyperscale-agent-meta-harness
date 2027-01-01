@@ -116,6 +116,7 @@ fn non_defaults() -> Vec<(&'static str, &'static str, String)> {
         ("ui.failed_output_lines", "3", "3".into()),
         ("ui.decisions_days", "3", "3".into()),
         ("run.rust_on_instances", "off", "false".into()),
+        ("run.model_region", "us-west-2", "us-west-2".into()),
     ]
 }
 

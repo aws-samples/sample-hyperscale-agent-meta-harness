@@ -104,7 +104,7 @@ full_local_check() {
 # export alone as the way to turn names off. The purposes the line names follow the HAMH_UTILITY_PURPOSES that applies in the same order (full_purposes).
 full_run_names() {
   local file=$SELF_DIR/crates/ham-core/assets/utility-models.json flat def alias n=0 row="" name region label="run names:" value="" from="" note=""
-  local names=0 tags=0 help=0 live=0 does="" turn="" gives="" enable=""
+  local names=0 tags=0 help=0 risk=0 live=0 does="" turn="" gives="" enable=""
   [ -f "$file" ] || return 0
   flat=$(json_flat <"$file" 2>/dev/null) || return 0
   def=$(cl_flat_get "$flat" default)
@@ -154,13 +154,14 @@ full_run_names() {
   enable=$(full_and "$names" "run names" "$tags" tags "$help" "prompt help")
   if [ "$region" = "$REGION" ]; then
     if [ "$names" = 1 ]; then does="$does. The name appears in your run list"; fi
+    if [ "$risk" = 1 ]; then does="$does. It also scores the risk of each delivered change, which the same export turns off"; fi
     say "  run names:     on: $name $does.$note You export HAMH_UTILITY_MODEL=off before setup to turn $turn off."
   else
     say "  run names:     off in $REGION: $name $gives only in $region. Your runs work the same and show a short label cut from the prompt. You deploy in $region with --region $region to enable $enable."
   fi
 }
 
-# full_purposes <flat catalog> <row>: sets names, tags and help (1 or 0) of full_run_names from the HAMH_UTILITY_PURPOSES that applies, in the order of the
+# full_purposes <flat catalog> <row>: sets names, tags, help and risk (1 or 0) of full_run_names from the HAMH_UTILITY_PURPOSES that applies, in the order of the
 # model (A4.14): the list you exported, else the list the stage's record keeps, else the words of the row (a purpose whose smoke record the row holds, as the deploy's
 # default). For an update of a stage without a record the deploy keeps the list of the live stage, which the plan does not read: live is set to 1.
 full_purposes() {
@@ -177,6 +178,7 @@ full_purposes() {
     [ -z "$(cl_flat_get "$1" "models.$2.smokeRecordId")" ] || names=1
     [ -z "$(cl_flat_get "$1" "models.$2.purposes.run-tags.smokeRecordId")" ] || tags=1
     [ -z "$(cl_flat_get "$1" "models.$2.purposes.prompt-help.smokeRecordId")" ] || help=1
+    [ -z "$(cl_flat_get "$1" "models.$2.purposes.risk-score.smokeRecordId")" ] || risk=1
     return 0
   fi
   for word in $(printf '%s' "$list" | tr ',' ' '); do
@@ -184,6 +186,7 @@ full_purposes() {
       run-name) names=1 ;;
       run-tags) tags=1 ;;
       prompt-help) help=1 ;;
+      risk-score) risk=1 ;;
     esac
   done
 }

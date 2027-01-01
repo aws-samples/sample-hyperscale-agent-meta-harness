@@ -25,7 +25,7 @@
 
 use crate::runname;
 use crate::runtag::effective::effective;
-use harness_protocol::api::v1::{ExternalRef, RunSummary};
+use harness_protocol::api::v1::{ExternalRef, RunDetail, RunSummary};
 use harness_protocol::common::{is_utc_timestamp, parse_utc_unix};
 use harness_protocol::direct::DirectGoalStop;
 use harness_protocol::direct::is_commit_id;
@@ -614,6 +614,54 @@ impl RunRow {
     pub fn is_indexed(&self) -> bool {
         self.title.is_some()
     }
+}
+
+/// Issue 1548: what the list's row of a run says beside its summary, as far as `ham watch <runId> --once --json` shows it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RowFacts {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_activity: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name_source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tags: Option<Vec<String>>,
+}
+
+impl RowFacts {
+    pub fn of(row: RunRow) -> Self {
+        Self {
+            last_activity: row.last_activity,
+            name: row.name,
+            name_source: row.name_source,
+            tags: row.tags,
+        }
+    }
+
+    /// The row of the run with `summary` that holds these facts.
+    pub fn on(self, summary: RunSummary) -> RunRow {
+        let mut row = RunRow::new(summary, None);
+        row.last_activity = self.last_activity;
+        row.name = self.name;
+        row.name_source = self.name_source;
+        row.tags = self.tags;
+        row
+    }
+}
+
+/// `GET /v1/runs/{runId}`: the detail and (issue 1548) `row`. A stage that predates the member sends none, and the client then reads the list.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RunDetailRow {
+    #[serde(flatten)]
+    pub detail: RunDetail,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient"
+    )]
+    pub row: Option<RowFacts>,
 }
 
 /// Issue 1099: the shown tags whose key is among the tags the item carries from the parent, unless the person added that key or the

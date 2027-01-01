@@ -14,7 +14,7 @@
 use dispatcher::ids::ulid_from;
 use dispatcher::items::rfc3339;
 use harness_protocol::common::Engine;
-use harness_protocol::direct::{DIRECT_AGENT_ID, DIRECT_TASK_ID, DirectOutcome};
+use harness_protocol::direct::{DIRECT_AGENT_ID, DIRECT_TASK_ID, DirectModelSpec, DirectOutcome};
 use harness_protocol::envelope::{Authority, Envelope, EventType, Payload, SCHEMA_VERSION};
 use harness_protocol::goal::{GoalPhase, GoalStatus};
 use harness_protocol::orchestration::{
@@ -170,8 +170,7 @@ pub fn session_started(
     run_id: &str,
     ms: u64,
     engine: Engine,
-    model_id: &str,
-    context_tokens: u32,
+    model: &DirectModelSpec,
     reads_back: bool,
 ) -> Envelope {
     harness_event_in(
@@ -184,11 +183,12 @@ pub fn session_started(
         &SessionStartedPayload {
             agent_id: Some(DIRECT_AGENT_ID.to_string()),
             engine,
-            model_id: model_id.to_string(),
+            model_id: model.id.clone(),
             role: Some(DIRECT_AGENT_ID.to_string()),
-            context_tokens: Some(context_tokens),
+            context_tokens: Some(model.context_tokens),
             // Only `true` is written: the service reads a stopped session's storage back for this run.
             storage_read_back: reads_back.then_some(true),
+            region: Some(model.region.clone()),
         },
     )
 }

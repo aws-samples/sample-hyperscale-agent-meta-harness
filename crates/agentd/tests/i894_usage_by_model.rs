@@ -9,8 +9,11 @@ use crate::common;
 #[allow(unused_imports)]
 use crate::direct_support;
 
+use crate::direct_failover::{OPUS_GLOBAL, OPUS_US, four, plan};
+use agentd::acp::{AcpClient, Activity};
 use agentd::direct::Deps;
 use agentd::direct::collector::DirectCollector;
+use agentd::direct::driver::{NoProbe, run_direct_prompt};
 use agentd::direct::goal::GoalHook;
 use agentd::direct::goal::settings::GoalSettings;
 use agentd::direct::hooks::{DirectHook, Hooks};
@@ -24,6 +27,7 @@ use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 const OTHER: &str = "global.anthropic.claude-opus-5-5";
 
@@ -335,6 +339,80 @@ fn i894_the_answer_of_a_prompt_ends_its_own_run_and_no_later_round() {
         r.sums(),
         counted(&[("first", 111), ("second", 1000), ("third", 10_000)])
     );
+}
+
+/// Issue 1541: a round that begins after the switch was asked for and before the worker has read the confirmation runs on the new model. One that
+/// was open when the switch was asked for keeps the model it began with. The first prompt's model is refused, so the run moves to the next.
+#[tokio::test(start_paused = true)]
+async fn i1541_a_round_begun_before_the_confirmation_was_read_counts_at_the_new_model() {
+    for (open, model) in [(false, OPUS_GLOBAL), (true, OPUS_US)] {
+        let log = common::scratch(&format!("i1541-round-{open}")).join("rounds.jsonl");
+        let (to_engine, requests) = tokio::io::duplex(1 << 16);
+        let (mut out, from_engine) = tokio::io::duplex(1 << 16);
+        let written = log.clone();
+        tokio::spawn(async move {
+            let mut text = String::new();
+            let mut line = |ev: &str, n: u64| {
+                let line = json!({"ev": ev, "n": n, "t": n, "runId": format!("r{n}")});
+                text.push_str(&format!("{line}\n"));
+                std::fs::write(&written, &text).unwrap();
+            };
+            let options = |m: &str| json!([{"id": "model", "currentValue": m, "options": []}]);
+            let (mut lines, mut prompts) = (BufReader::new(requests).lines(), 0);
+            while let Ok(Some(asked)) = lines.next_line().await {
+                let asked: Value = serde_json::from_str(&asked).unwrap();
+                let mut answer = match asked["method"].as_str().unwrap() {
+                    "initialize" => json!({"result": {"protocolVersion": 1}}),
+                    "session/new" => {
+                        json!({"result": {"sessionId": "s-1", "configOptions": options(OPUS_US)}})
+                    }
+                    "session/set_config_option" => {
+                        if !open {
+                            line("start", 2);
+                        }
+                        json!({"result": {"configOptions": options(OPUS_GLOBAL)}})
+                    }
+                    _ if prompts == 0 => {
+                        prompts += 1;
+                        line("start", 1);
+                        line("end", 1);
+                        if open {
+                            line("start", 2);
+                        }
+                        json!({"error": {"code": -32603, "message": "Internal error: The provided model identifier is invalid.",
+                            "data": {"statusCode": 400, "errorName": "ValidationException", "isRetryable": false}}})
+                    }
+                    _ => {
+                        let used = json!({"sessionUpdate": "session_info_update",
+                            "_meta": {"harness": {"sessionUsage": {"inputTokens": 10}}}});
+                        let update = json!({"jsonrpc": "2.0", "method": "session/update",
+                            "params": {"sessionId": "s-1", "update": used}});
+                        out.write_all(format!("{update}\n").as_bytes())
+                            .await
+                            .unwrap();
+                        json!({"result": {"stopReason": "end_turn"}})
+                    }
+                };
+                answer["jsonrpc"] = json!("2.0");
+                answer["id"] = asked["id"].clone();
+                out.write_all(format!("{answer}\n").as_bytes())
+                    .await
+                    .unwrap();
+            }
+        });
+        let rec = EventRecorder::new("run", "direct");
+        rec.note_rounds(log);
+        rec.note_model(OPUS_US);
+        let activity = Activity::new();
+        let mut client = AcpClient::new(from_engine, to_engine).with_activity(activity.clone());
+        let mut collector = DirectCollector::new(rec.clone());
+        let plan = plan(four());
+        let end = run_direct_prompt(&mut client, &mut collector, &activity, &plan, &NoProbe).await;
+        assert_eq!(end.final_model.as_deref(), Some(OPUS_GLOBAL));
+        let sums = rec.usage_by_model().into_iter();
+        let sums: Vec<_> = sums.map(|m| (m.model_id, m.usage.input_tokens)).collect();
+        assert_eq!(sums, counted(&[(model, 10)]), "open {open}");
+    }
 }
 
 /// A prompt the engine queues behind an open round can be answered with tokens: the answer is the difference of two session totals, and a call

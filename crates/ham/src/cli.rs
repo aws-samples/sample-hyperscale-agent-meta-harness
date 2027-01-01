@@ -1346,7 +1346,12 @@ async fn quota_hints(api: &CliApi, request: &harness_protocol::api::v1::StartDir
     };
     let reads = api
         .plane()
-        .model_reads(refused, &request.model, request.engine)
+        .model_reads(
+            refused,
+            &request.model,
+            request.engine,
+            request.model_region.as_deref(),
+        )
         .await;
     let why = ham_core::backends::Unable::QuotaZero {
         model: sanitize_line(&request.model),
@@ -1871,6 +1876,11 @@ struct FollowNote {
 const CONTINUE_NEEDS: &str =
     "ham continue needs the prompt for the coding agent: ham continue <runId> '<prompt>'";
 
+/// The Region the source run of a follow-up named for its model.
+fn kept_region(source: Option<&RunSummary>) -> Option<String> {
+    source?.start_inputs.as_ref()?.model_region.clone()
+}
+
 /// `ham continue <runId> [<prompt>] [--repo cc:<name> | --s3-only]`: a new run that starts from the code a finished run
 /// delivered. The prompt is the argument; with none, a terminal opens the editor on an empty draft, and any other place is a usage error
 /// before anything is sent. The target is the one on the line, else the one the source run had: the client reads the run for it before the
@@ -1924,14 +1934,9 @@ async fn cmd_continue(
         };
     }
     // Issue 1490: work that exists keeps its engine and its model, whatever the settings and the defaults are now; the line alone changes them.
-    if let Some(s) = &summary
-        && args.engine.is_none()
-    {
-        args.engine = Some(
-            harness_protocol::common::Engine::or_default(s.engine)
-                .as_str()
-                .to_string(),
-        );
+    if let Some(s) = summary.as_ref().filter(|_| args.engine.is_none()) {
+        let engine = harness_protocol::common::Engine::or_default(s.engine);
+        args.engine = Some(engine.as_str().to_string());
     }
     let mut model_line = None;
     let kept = if summary.is_some() && args.model.is_none() {
@@ -1945,6 +1950,10 @@ async fn cmd_continue(
     } else {
         None
     };
+    // Issue 1502: the Region goes with the model.
+    if kept.is_some() && args.model_region.is_none() {
+        args.model_region = kept_region(summary.as_ref());
+    }
     // Issue 1399: the inputs are carried now and the sentences wait until the line passed its own checks, so a follow-up that a usage error
     // stops says nothing about a run that never starts.
     let carried = summary
@@ -2342,6 +2351,7 @@ pub fn apply_ui_settings(app: &mut App, env: EnvFn<'_>, cfg: &Config) {
         config_cmd::sharing_agreed(cfg),
         ham_core::config::allowed_models(cfg),
     );
+    app.set_model_region(cfg.run.as_ref().and_then(|r| r.model_region.clone()));
     // Issue 1350: a session watch typed in the chat box takes the file's threshold, as the shell does.
     app.set_watch_no_progress_after_s(ham_core::config::watch_no_progress_after_s(cfg));
 }
@@ -3161,15 +3171,36 @@ fn say_unread(
     }
 }
 
-/// Issue 864: `body`, an answer of `ham runs --json`, with `updating` while the stage that is asked updates. One read, tried once: an older
-/// stage and a read that fails leave the member out.
+/// Issue 864: `body`, an answer of `ham runs --json`, with `updating` while a stage that is asked updates and, with several backends,
+/// `updatingBackends`, the ones that do. One read of each backend at once, tried once, for at most [`crate::api_multi::TIMER_DEADLINE`]
+/// (issue 1541): an older stage and a read that fails leave the members out.
 async fn runs_answer<P: ControlPlane>(api: &Api<P>, body: serde_json::Value) -> serde_json::Value {
     let once = api.clone().with_retry(crate::api::Retry {
         attempts: 1,
         ..api.retry()
     });
-    let read = crate::api_multi::within_deadline(once.throttled_limits()).await;
-    crate::doctor::with_updating(body, read.is_ok_and(|a| a.updating))
+    let ask = |one: Api<P>| {
+        tokio::spawn(async move {
+            let read = one.throttled_limits();
+            let read = tokio::time::timeout(crate::api_multi::TIMER_DEADLINE, read).await;
+            matches!(read, Ok(Ok(a)) if a.updating)
+        })
+    };
+    let Some(aliases) = api.multi_aliases() else {
+        return crate::doctor::with_updating(body, ask(once).await.unwrap_or_default());
+    };
+    let asked: Vec<_> = aliases.iter().map(|a| ask(once.on(a))).collect();
+    let mut names = Vec::new();
+    for (alias, read) in aliases.into_iter().zip(asked) {
+        if read.await.unwrap_or_default() {
+            names.push(alias);
+        }
+    }
+    let mut body = crate::doctor::with_updating(body, !names.is_empty());
+    if !names.is_empty() {
+        body["updatingBackends"] = json!(names);
+    }
+    body
 }
 
 /// `ham runs [--probes] [--no-runway]`: the caller's runs, newest first. The runs a probe wrote

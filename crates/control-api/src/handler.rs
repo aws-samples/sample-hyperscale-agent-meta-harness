@@ -18,6 +18,7 @@ use crate::repo_names::{EARLIER_DEFAULT_PREFIX, RepoNames};
 /// Re-exported because the [`Store`] methods of the run index take and return it: an implementor in a crate that does not depend on
 /// `ham-core` (the shared test stand-in is built into `ham-admin`'s tests) must be able to name it.
 pub use ham_core::run_index::RunIndexItem;
+use ham_core::run_index::{RowFacts, RunDetailRow, RunRow};
 /// Re-exported for the same reason: the tag writers' [`Store::put_run_tags`] takes a spec, and the shared test stand-in applies it.
 pub use ham_core::runtag::dynamo::{Av, UpdateSpec};
 use harness_protocol::api::ApiError;
@@ -412,6 +413,15 @@ pub trait Store: Send + Sync {
             ))
         }
     }
+    /// Issue 1548: [`Store::latest_events`] as they were up to a second ago, for a page of the run list.
+    fn recent_events(
+        &self,
+        run_id: &str,
+        shard: u8,
+        limit: usize,
+    ) -> impl Future<Output = Result<Vec<Envelope>, StoreError>> + Send {
+        self.latest_events(run_id, shard, limit)
+    }
     /// The newest `limit` events of one shard strictly older than `before` (the newest overall when `None`), returned oldest first.
     /// A reverse Query that follows `LastEvaluatedKey` until `limit` events are found or the shard is read.
     fn events_before(
@@ -452,6 +462,18 @@ pub trait Store: Send + Sync {
         _newest: &str,
     ) -> impl Future<Output = Result<Vec<RunIndexItem>, StoreError>> + Send {
         async { Ok(Vec::new()) }
+    }
+    /// Issue 1548: the index item of one run of `owner`, as it is now.
+    fn run_index_item(
+        &self,
+        owner: &str,
+        created_at: &str,
+        run_id: &str,
+    ) -> impl Future<Output = Result<Option<RunIndexItem>, StoreError>> + Send {
+        async move {
+            let items = self.run_index_between(owner, created_at, created_at);
+            Ok(items.await?.into_iter().find(|i| i.run_id == run_id))
+        }
     }
     /// Writes the start fields of the run's index item where they are not set yet and touches nothing else; `true` when the item was
     /// absent or lacked its prompt head, `false` when it was complete. A store with no index writes nothing.
@@ -558,13 +580,19 @@ pub trait Store: Send + Sync {
         let _ = run_id;
         async { Ok(RunUsage::default()) }
     }
-    /// Issue 1335: the run's Turn items, for the tokens of an active row of the run list. The default reads them with [`Store::run_usage`], so
-    /// the fakes need nothing; the DynamoDB store reads the Turn items alone.
-    fn list_turns(
+    /// The Turn items of the direct agent of each run, from its id and the number of its sessions, for the tokens of a page's active rows
+    /// (issues 1335 and 1548), and a log line for each item that does not parse. A default for the fakes.
+    fn turns_of(
         &self,
-        run_id: &str,
-    ) -> impl Future<Output = Result<Vec<TurnItem>, StoreError>> + Send {
-        async move { Ok(self.run_usage(run_id).await?.turns) }
+        runs: &[(String, u32)],
+    ) -> impl Future<Output = Result<(Vec<TurnItem>, Vec<String>), StoreError>> + Send {
+        async move {
+            let mut turns = Vec::new();
+            for (run_id, _) in runs {
+                turns.extend(self.run_usage(run_id).await?.turns);
+            }
+            Ok((turns, Vec::new()))
+        }
     }
     /// The run's Agent items (`ham agents`, steer, cancel, the shell target).
     fn list_agents(
@@ -1360,7 +1388,15 @@ pub(crate) fn error(status: u16, code: &str, message: &str) -> Reply {
     )
 }
 
-/// 503 for the caller; the store's reason goes to the log only.
+/// Issue 1548: the seconds after which a client may ask again when the store refuses reads; `ham` adds up to as many again of its own.
+pub(crate) const BUSY_S: u32 = 5;
+
+/// Issue 1548: whether `why`, the text of a store's error, says that the store refuses calls for now.
+pub(crate) fn refused(why: &impl std::fmt::Display) -> bool {
+    aws_error_text::throttle::told_in(&why.to_string()).is_some()
+}
+
+/// 503 for the caller; the store's reason goes to the log only. With a wait when the store refuses calls for now.
 pub(crate) fn unavailable(e: &StoreError, retry: &str) -> Reply {
     let why = e.to_string();
     // Issue 1525: a service that asked to slow down is named.
@@ -1368,7 +1404,8 @@ pub(crate) fn unavailable(e: &StoreError, retry: &str) -> Reply {
         .map(|said| format!(": {said}"))
         .unwrap_or_default();
     let words = format!("the harness is unavailable{slow}; {retry}");
-    let (resp, _) = error(503, "unavailable", &words);
+    let (mut resp, _) = error(503, "unavailable", &words);
+    resp.retry_after_s = refused(&why).then_some(BUSY_S);
     (resp, vec![why])
 }
 
@@ -1989,6 +2026,10 @@ async fn run_detail<S: Store, B: Blobs, E: Execution>(
         &usage.answered,
         crate::cost::pinned(),
     );
+    let item = deps
+        .store
+        .run_index_item(&run.owner_principal_arn, &run.created_at, run_id)
+        .await;
     let budget = run.budget;
     // The root goal's counter is the old line's budget counter; a direct run never moves it, so the tokens its turns reported (the sum of
     // the lines of `cost`) are the honest number. The larger of the two is shown, so a run that has both reads the same as before.
@@ -2010,48 +2051,35 @@ async fn run_detail<S: Store, B: Blobs, E: Execution>(
     };
     // Issue 1245: the open question of an active run (`needsInput`), as the run list fills it, from a tail read of the direct agent's
     // events: a watch of a session reads each run by this route. A failed read leaves it out. Whether the service finds the run's
-    // session silent, by the rule of the run list; a run that waits for the user's answer is not silent.
+    // session silent, by its heartbeats alone (the run list also asks for no event in that time); a run that waits for the user's answer is not.
+    // Issue 1548: what the run's row of the list says beside the summary, so a reader of one run needs no list. Sent empty when that is nothing
+    // (a run without an item, or an item that could not be read): a client that gets no `row` reads the list.
+    let item = item.unwrap_or_else(|e| {
+        logs.push(format!("run index of {run_id}: {e}"));
+        None
+    });
+    let mut row = RowFacts::of(RunRow::new(detail.summary.clone(), item.as_ref()));
     if detail.summary.status == harness_protocol::goal::GoalStatus::Active {
         // Issue 1335: the run's tokens so far, from the Turn items this route already read.
         detail.summary.usage = crate::cost::counted_sum(&usage.turns).map(Box::new);
-        match crate::input::active_tail(&deps.store, run_id).await {
-            Ok((asked, newest)) => {
-                detail.summary.needs_input = asked.open.map(Box::new);
-                detail.summary.answered_input = asked.answered.map(Box::new);
-                // Issue 1350: the newest event of the run's session and its age, by the rule of the run list.
-                detail.summary.progress = crate::run_index::progress_of(
-                    &detail.summary,
-                    newest
-                        .as_ref()
-                        .map(|n| (n.event_id.as_str(), n.ts.as_str())),
-                    crate::input::unix_now(),
-                );
-                let direct = usage
-                    .agents
-                    .iter()
-                    .find(|a| a.agent_id == harness_protocol::direct::DIRECT_AGENT_ID);
-                detail.summary.session_silent_since = crate::run_index::session_silent_since(
-                    &detail.summary,
-                    direct,
-                    crate::input::unix_now(),
-                );
+        let tail = crate::input::active_tail(&deps.store, run_id, true).await;
+        let failed = match tail {
+            Ok(tail) => {
+                crate::run_index::mark_active(&mut detail.summary, &mut row.last_activity, tail);
+                None
             }
-            // As before: the failure is logged for a run whose session the service would call silent, the one case the read decides.
-            Err(e) => {
-                let direct = usage
-                    .agents
-                    .iter()
-                    .find(|a| a.agent_id == harness_protocol::direct::DIRECT_AGENT_ID);
-                if crate::run_index::session_silent_since(
-                    &detail.summary,
-                    direct,
-                    crate::input::unix_now(),
-                )
-                .is_some()
-                {
-                    logs.push(format!("session of run {run_id}: {e}"));
-                }
-            }
+            Err(e) => Some(e),
+        };
+        let silent = crate::run_index::session_silent_since(
+            &detail.summary,
+            crate::run_index::direct_of(&usage.agents),
+            crate::input::unix_now(),
+        );
+        match failed {
+            None => detail.summary.session_silent_since = silent,
+            // The failure is logged for a run whose session the service would call silent, the one case the read decides.
+            Some(e) if silent.is_some() => logs.push(format!("session of run {run_id}: {e}")),
+            Some(_) => {}
         }
     }
     // The reply is one Lambda reply (6 MiB): a whole prompt read from the stored request must leave it room; otherwise the stored head stays.
@@ -2061,11 +2089,17 @@ async fn run_detail<S: Store, B: Blobs, E: Execution>(
             "run {run_id}: the whole prompt does not fit one reply; the stored head is returned"
         ));
     }
-    // Issue 763: the people's decisions on the run's risk report, newest first, in the room the reply has left; a run without any keeps
-    // the detail of before.
+    // Issue 763: the people's decisions on the run's risk report, newest first, in the room the reply has left; a run without any has
+    // no such member.
     detail.risk_decisions = crate::risk_decision::history_of(&deps.store, run_id, &mut logs).await;
     crate::risk_decision::fit(&mut detail);
-    let (resp, mut more) = json(200, &detail);
+    let (resp, mut more) = json(
+        200,
+        &RunDetailRow {
+            detail,
+            row: Some(row),
+        },
+    );
     more.extend(logs);
     (resp, more)
 }

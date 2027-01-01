@@ -4,7 +4,8 @@
 //! server filter `q` set to the run id and `since` set to the run's creation time (two tries), after the reads of the run, its events and its messages; only the row of that very run is used. A list
 //! read that fails leaves the row's members out (the summary still gives `createdAt`, `session`, `baseRef` and `target`) and changes nothing
 //! else. `--once` without `--json` and the followed watch send no list read. The stage is the fake of `support` (the real control-api
-//! handler over an in-memory store); nothing leaves 127.0.0.1.
+//! handler over an in-memory store); nothing leaves 127.0.0.1. Issue 1548: a stage whose detail of the run carries the row is asked for no
+//! list (`tests/i1548_one_run_read.rs`); the tests here that count or fail the list read play a stage before that member ([`older`]).
 #![allow(clippy::unwrap_used)]
 
 #[allow(unused_imports)]
@@ -174,6 +175,13 @@ fn assert_row_members(view: &Value, row: &Value) {
     }
 }
 
+/// The stage of a release before issue 1548: the detail of a run carries no `row`, so the client reads the list, as before.
+fn older(fake: &Fake) {
+    fake.faults
+        .predates_detail_row
+        .store(true, Ordering::SeqCst);
+}
+
 /// The list reads (`GET /v1/runs`, with its query) the stage received since `from`.
 fn list_reads(fake: &Fake, from: usize) -> Vec<String> {
     fake.mem.seen()[from..]
@@ -324,6 +332,7 @@ async fn i1363_a_finished_run_holds_its_list_row_beside_label_and_outcome() {
 #[tokio::test]
 async fn i1363_a_run_whose_id_is_in_another_runs_prompt_gets_only_its_own_row() {
     let fake = Fake::start().await;
+    older(&fake);
     let first = start(&fake, "Write one file").await;
     working(&fake, &first);
     label(&fake, &first, "The first run", &["topic:first"], 3, "main");
@@ -359,6 +368,7 @@ async fn i1363_a_run_whose_id_is_in_another_runs_prompt_gets_only_its_own_row() 
 async fn i1363_a_list_read_that_fails_prints_the_view_without_the_rows_members_and_keeps_the_code()
 {
     let fake = Fake::start().await;
+    older(&fake);
     let run = start(&fake, "Write one file").await;
     working(&fake, &run);
     label(&fake, &run, "Percent change", &["topic:calc"], 2, "main");
@@ -406,6 +416,7 @@ async fn i1363_a_list_read_that_fails_prints_the_view_without_the_rows_members_a
 #[tokio::test]
 async fn i1363_only_once_with_json_reads_the_list_and_with_the_run_id_as_q() {
     let fake = Fake::start().await;
+    older(&fake);
     let run = start(&fake, "Write one file").await;
     working(&fake, &run);
     let from = fake.mem.seen().len();
@@ -452,6 +463,7 @@ async fn i1363_only_once_with_json_reads_the_list_and_with_the_run_id_as_q() {
 #[tokio::test]
 async fn i1363_the_first_request_stays_the_run_and_the_list_read_comes_last() {
     let fake = Fake::start().await;
+    older(&fake);
     let run = start(&fake, "Read the run first").await;
     working(&fake, &run);
     let from = fake.mem.seen().len();
@@ -481,6 +493,7 @@ async fn i1363_the_first_request_stays_the_run_and_the_list_read_comes_last() {
 #[tokio::test]
 async fn i1363_an_older_run_behind_newer_ones_gets_its_row() {
     let fake = Fake::start().await;
+    older(&fake);
     let older = start(&fake, "The oldest run").await;
     label(&fake, &older, "The oldest", &["topic:old"], 1, "main");
     for n in 0..5 {

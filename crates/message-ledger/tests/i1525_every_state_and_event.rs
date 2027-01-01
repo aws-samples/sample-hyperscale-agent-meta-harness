@@ -42,6 +42,7 @@ released:      =! =! pending =! =! =! =! =! =! =! =! failed =!
 refused:       continuation-limit =! continuation-limit =! =! =! = =! =! =! =! continuation-limit =!
 not-read:      =! =! =! = = =! =! =! =! =! =! =! =
 check-taken:   =! =! =! =! =! =! =! =! =! =! =! =! =!
+fetch-staged:  =! =! =! =! =! =! =! =! =! =! =! = =
 new-session:   held = = = = = = = = = = = =
 new-worker:    held = delivery-unknown = = = = = = = = delivery-unknown =
 next-session:  = = delivery-unknown = = = = = = = = delivery-unknown =
@@ -157,7 +158,7 @@ fn refused() -> MessageOutcome {
     }
 }
 
-const EVENTS: [&str; 17] = [
+const EVENTS: [&str; 18] = [
     "withdraw",
     "confirm",
     "claim",
@@ -167,6 +168,7 @@ const EVENTS: [&str; 17] = [
     "refused",
     "not-read",
     "check-taken",
+    "fetch-staged",
     "new-session",
     "new-worker",
     "next-session",
@@ -194,6 +196,14 @@ async fn see(a: &At, event: &str) -> bool {
         "refused" => a.post(refused()).await,
         "not-read" => a.post(not_read()).await,
         "check-taken" => a.post(MessageOutcome::CheckTaken).await,
+        "fetch-staged" => {
+            let state = harness_protocol::messages::FetchStageState::Ready;
+            a.post(MessageOutcome::FetchStaged {
+                state,
+                detail: None,
+            })
+            .await
+        }
         "new-session" => ok(l.report_session(RUN, &g, "s8", 8).await),
         "new-worker" => ok(l.report_session(RUN, &gen_(8), "s8", 1).await),
         "next-session" => ok(l.next_session(RUN, Some(&g)).await),

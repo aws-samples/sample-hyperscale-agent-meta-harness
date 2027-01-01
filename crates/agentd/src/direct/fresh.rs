@@ -16,7 +16,7 @@
 use crate::acp::{AcpClient, AcpError, Activity};
 use crate::direct::collector::DirectCollector;
 use crate::direct::driver::{
-    Fail, Inner, PromptPlan, Respawn, SessionTrigger, init_params, model_option, step,
+    Fail, Inner, PromptPlan, Respawn, SessionTrigger, initialize, model_option, step,
 };
 use crate::direct::failover::FailoverRecord;
 use crate::direct::hooks::{Event, SessionEnd, SessionEnded, SessionStarted};
@@ -121,7 +121,7 @@ where
         inner.runs_not_prompted = 0;
         // The new process has run nothing: its silence is counted from now, and no tool of the old one is open.
         activity.reset_for_stage();
-        step(client, collector, "initialize", "initialize", init_params())
+        initialize(client, collector, plan)
             .await
             .map_err(|f| could_not_start(f.stage, f.err))?
     } else {

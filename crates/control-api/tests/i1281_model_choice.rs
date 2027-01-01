@@ -249,3 +249,119 @@ async fn dnew_r45bcov_a_message_whose_model_is_no_id_is_400() {
     );
     assert!(w.controls.lock().unwrap().is_empty());
 }
+
+// ---- issue 1502: the Region of a run is chosen at its start and stays ------------------------------------------------------------
+
+/// The run of [`working`], started in eu-west-1, which is no inference Region, so no row of the shipped list can have it.
+fn working_elsewhere(w: &World, allowed: &[&str]) {
+    working(w, allowed);
+    let mut request = start_body(OPUS, allowed);
+    request["modelRegion"] = json!("eu-west-1");
+    w.put_object(&s3::request_key(RUN), request.to_string().into_bytes());
+    let inputs = json!({"modelRegion": "eu-west-1"});
+    let mut runs = w.runs.lock().unwrap();
+    runs.get_mut(RUN).unwrap().start_inputs = Some(serde_json::from_value(inputs).unwrap());
+}
+
+fn names_the_region_and_the_models(status: u16, v: &Value) {
+    assert_eq!(
+        (status, v["code"].as_str()),
+        (422, Some(MODEL_NOT_A_ROUTE)),
+        "{v}"
+    );
+    let words = v["message"].as_str().unwrap();
+    one_sentence(words);
+    assert!(
+        words.contains(SONNET)
+            && words.contains("eu-west-1")
+            && words.contains(&format!("({OPUS})")),
+        "{words}"
+    );
+}
+
+#[tokio::test]
+async fn i1502_a_message_for_a_model_with_no_route_in_the_region_of_the_run_is_refused() {
+    let w = World::new();
+    working_elsewhere(&w, &[]);
+    let (status, v) = say(&w, 1, Some(SONNET)).await;
+    names_the_region_and_the_models(status, &v);
+    assert!(w.controls.lock().unwrap().is_empty(), "no control was put");
+}
+
+#[tokio::test]
+async fn i1502_an_answer_with_a_model_with_no_route_in_the_region_of_the_run_is_refused() {
+    let ask = mid(9);
+    let body = json!({"requestId": ask, "action": "try_model", "model": SONNET});
+    for elsewhere in [true, false] {
+        let w = World::new();
+        if elsewhere {
+            working_elsewhere(&w, &[]);
+        } else {
+            working(&w, &[]);
+        }
+        let mut q = chat_support::question(RUN, &ask, "2026-12-10T08:01:00Z");
+        if let harness_protocol::envelope::Payload::Inline { value } = &mut q.payload {
+            value["expiresAt"] = json!("2099-12-10T08:31:00Z");
+        }
+        w.add_events([q]);
+        let (status, v) = call(&w, "POST", &format!("/v1/runs/{RUN}/input"), &body).await;
+        if elsewhere {
+            names_the_region_and_the_models(status, &v);
+        } else {
+            assert_eq!(status, 202, "a model of the Region is taken: {v}");
+        }
+        assert_eq!(w.controls.lock().unwrap().is_empty(), elsewhere);
+    }
+}
+
+/// The routes of a session are those of its start: a model that its open question offers is taken, whatever the list of a later deploy says.
+#[tokio::test]
+async fn i1502_an_answer_with_a_model_the_question_offers_is_taken() {
+    let ask = mid(9);
+    let w = World::new();
+    working_elsewhere(&w, &[]);
+    let mut q = chat_support::question(RUN, &ask, "2026-12-10T08:01:00Z");
+    if let harness_protocol::envelope::Payload::Inline { value } = &mut q.payload {
+        value["expiresAt"] = json!("2099-12-10T08:31:00Z");
+        value["models"] = json!([{"id": SONNET}]);
+    }
+    w.add_events([q]);
+    let body = json!({"requestId": ask, "action": "try_model", "model": SONNET});
+    let (status, v) = call(&w, "POST", &format!("/v1/runs/{RUN}/input"), &body).await;
+    assert_eq!(status, 202, "{v}");
+    assert_eq!(w.controls.lock().unwrap().len(), 1);
+}
+
+/// A failed read of the stored request stores nothing: a stored answer would take the place of the one the user sends next.
+#[tokio::test]
+async fn i1502_an_answer_whose_model_cannot_be_checked_is_not_stored() {
+    let ask = mid(9);
+    let w = World::new();
+    working_elsewhere(&w, &[]);
+    let mut q = chat_support::question(RUN, &ask, "2026-12-10T08:01:00Z");
+    if let harness_protocol::envelope::Payload::Inline { value } = &mut q.payload {
+        value["expiresAt"] = json!("2099-12-10T08:31:00Z");
+    }
+    w.add_events([q]);
+    *w.key_down.lock().unwrap() = Some(s3::request_key(RUN));
+    let body = json!({"requestId": ask, "action": "try_model", "model": SONNET});
+    let (status, v) = call(&w, "POST", &format!("/v1/runs/{RUN}/input"), &body).await;
+    assert_eq!(status, 503, "{v}");
+    assert!(w.controls.lock().unwrap().is_empty());
+}
+
+/// A run that names no Region is in the first of its model's row, and the sentence names only models that its approved list holds.
+#[tokio::test]
+async fn i1502_the_refusal_names_the_first_region_and_the_approved_models_alone() {
+    let (w, asked) = (World::new(), "us.example.no-such-model");
+    working(&w, &[OPUS, asked]);
+    let (status, v) = say(&w, 1, Some(asked)).await;
+    assert_eq!((status, v["code"].as_str()), (422, Some(MODEL_NOT_A_ROUTE)));
+    let words = v["message"].as_str().unwrap();
+    one_sentence(words);
+    assert!(
+        words.contains("in us-east-1 (") && words.contains(OPUS),
+        "{words}"
+    );
+    assert!(!words.contains(SONNET) && !words.contains(SOL), "{words}");
+}

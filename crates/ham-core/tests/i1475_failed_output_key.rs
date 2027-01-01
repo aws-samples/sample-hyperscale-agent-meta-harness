@@ -24,7 +24,10 @@ fn i1475_the_key_is_a_row_of_the_registry_a_number_from_0_to_16() {
         Key::UiDecisionsDays as usize + 1,
         Key::RunRustOnInstances as usize
     );
-    assert_eq!(Key::ALL.last(), Some(&Key::RunRustOnInstances));
+    assert_eq!(
+        Key::RunRustOnInstances as usize + 1,
+        Key::RunModelRegion as usize
+    );
     let row = key.row();
     assert_eq!(row.file, ("ui", "failed_output_lines"));
     assert_eq!(

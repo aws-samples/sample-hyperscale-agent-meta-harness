@@ -87,7 +87,7 @@
 
 - What becomes of a message (issue 1525; `fate.rs`; tests `tests/i1525_every_state_and_event.rs`):
   - `decide` is the one place. It takes what is stored of the message (`Seen`), what happened (`Event`) and the control item, and answers a `Fate` or a refusal.
-  - Every operation that moves a message calls it, for one message or through `settle` for all open ones. `apply` writes the answer.
+  - Every operation that changes the state of a message calls it, for one message or through `settle` for all open ones. `apply` writes the answer. `interrupts_again` alone gives a waiting message its `now` back without it.
   - A stored item that cannot be read goes through the same function: `Seen::of_bad` reads its legible parts, `bad_attributes` names what is written.
   - A new event or a new state is a new arm of `decide` and a row or a column of the table test, never a condition in an operation.
 
@@ -272,13 +272,13 @@
   - The end `list` shows stands (issue 1525): a later outcome of the worker is refused and changes nothing. That holds for a waiting one too, which `list` shows as `failed` at once.
   - `get_message` stays strict.
   - A waiting message whose item is gone or is not what the list says makes a claim fail only when the claim reaches it (issue 1525).
-    A message sent as `now` behind it goes out first; one behind a message the store could not read does not (issue 1541).
-  - A claim by id of a pending message the list does not name fails as a disagreement and logs no unreadable item (issue 1541).
+    A message sent as `now` behind it goes out first; among the messages the claim asks for, one the store could not read at this moment, wherever it stands, ends the claim before any goes out (issue 1541).
+  - On an open run a claim by id of a pending message the list does not name answers `not-pending` with the state `pending` (issue 1541): no claim of this session takes it, the message behind it goes out, and `next_session` or the finalize reads it from its item.
   - `delivered`, the history of a later session, leaves it out and logs it (issue 1515; tests `tests/i1515_settle_unreadable.rs`).
   - `outcome` settles it (issue 1515; `fate::decide`): it writes the state by attribute and takes the message off the open list.
   - The legible parts keep the fence: another worker's claim or another attempt gets `stale-attempt`; the steps count the claims when the number is not legible.
   - One that left the open list and has no legible state is answered `delivery-unknown` without a write.
-  - A `released` one ends `failed`, or `rejected` on a closed run. `fetch-staged` is answered without a write.
+  - A `released` one ends `failed`, or `rejected` on a closed run. `fetch-staged` of the claim that holds it is answered without a write.
   - `closed_at` tells when the run was closed; control-api compares it with the start that missed the ledger.
 
 - Keys:

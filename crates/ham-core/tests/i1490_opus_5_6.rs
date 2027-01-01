@@ -264,6 +264,7 @@ fn i1490_the_parsed_rows_are_the_models_of_the_brief() {
         alias: Some("opus-5.6".into()),
         default: false,
         default_with_review: true,
+        more_regions: Vec::new(),
         base_model_id: "anthropic.claude-opus-5-6".into(),
         protocol: Protocol::Converse,
         region: "us-east-1".into(),

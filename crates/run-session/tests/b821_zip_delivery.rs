@@ -619,6 +619,27 @@ async fn b850_the_packager_of_a_zip_run_is_told_the_base_the_validator_judges_fr
     assert!(p["package"].get("judgedBaseSha").is_none(), "{p}");
 }
 
+/// Pins the choice between the two bases: the packager of a repository run judges the risk from the staged base, and from the base
+/// of the validator only when the run may deliver workflow files. The gateway is told the same one.
+#[tokio::test]
+async fn i762_the_risk_base_is_the_judged_one_only_with_workflow_files() {
+    for (workflow_files, base) in [(None, SOURCE_HEAD), (Some(true), SOURCE_BASE)] {
+        let mem = follow_up(repo_target());
+        let request = mem.blob(&s3::request_key(RUN)).unwrap();
+        let mut request: StartDirectRunRequest = serde_json::from_slice(&request).unwrap();
+        request.delivery_workflow_files = workflow_files;
+        mem.replace_request(serde_json::to_vec(&request).unwrap());
+        let target = repo_target();
+        let source = Some(SOURCE_BASE);
+        add_run(&mem, SOURCE, "blocked", &target, source, SOURCE_HEAD, None);
+        let p = plan_staged(&mem, staged_on_the_source_head()).await;
+        assert_eq!(p["validate"]["baseSha"], SOURCE_BASE, "{p}");
+        assert_eq!(p["pushPr"]["riskBase"], base, "{p}");
+        let of = &p["package"];
+        assert_eq!(of.get("judgedBaseSha").unwrap_or(&of["baseSha"]), base);
+    }
+}
+
 #[tokio::test]
 async fn b821_a_store_that_cannot_answer_fails_the_plan_so_the_machine_retries_it() {
     let mem = follow_up(repo_target());

@@ -739,12 +739,14 @@ pub enum ModelRead {
     Unreachable(String),
 }
 
-/// What one backend's model list says about `model` on `engine` (`None`: the default engine): a selectable row whose quota is 0 is `QuotaZero`, any
+/// What one backend's model list says about `model` on `engine` (`None`: the default engine) in `region` (issue 1502; `None`: the first of the row; a
+/// Region the row does not offer is `Unlisted`): a selectable row whose quota is 0 there is `QuotaZero`, any
 /// other selectable row `Takes` (a quota the stage could not read does not refuse a run), and no such row `Unlisted`.
 pub fn model_read_of(
     list: &crate::models::ModelList,
     model: &str,
     engine: Option<harness_protocol::common::Engine>,
+    region: Option<&str>,
 ) -> ModelRead {
     let engine = harness_protocol::common::Engine::or_default(engine);
     let row = list.models.iter().find(|r| {
@@ -754,7 +756,10 @@ pub fn model_read_of(
     });
     match row {
         None => ModelRead::Unlisted,
-        Some(r) => match r.tpm_quota.as_ref().map(|q| q.state) {
+        Some(r) if region.is_some_and(|n| !r.regions().any(|of| of == (n, true))) => {
+            ModelRead::Unlisted
+        }
+        Some(r) => match r.quota_in(region).map(|q| q.state) {
             Some(crate::models::QuotaState::Zero) => ModelRead::QuotaZero,
             _ => ModelRead::Takes,
         },

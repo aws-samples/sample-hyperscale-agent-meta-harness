@@ -35,6 +35,7 @@ fn expected(c: &EmitContext) -> Value {
         "sandbox_mode": "danger-full-access",
         "web_search": "disabled",
         "check_for_update_on_startup": false,
+        "log_dir": "/dev/null",
         "model_context_window": 1_000_000,
         "analytics": { "enabled": false },
         "feedback": { "enabled": false },

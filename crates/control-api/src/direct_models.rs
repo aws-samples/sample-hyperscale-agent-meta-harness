@@ -46,7 +46,7 @@ pub fn models_response_of(list: &DirectModels) -> ModelsResponse {
         .map(|m| CatalogRow {
             profile_id: m.id.clone(),
             base_model_id: m.base_model_id.clone(),
-            regions: vec![m.region.clone()],
+            regions: m.regions().iter().map(ToString::to_string).collect(),
             lifecycle: Lifecycle::Active,
             protocol: m.protocol,
             region: m.region.clone(),

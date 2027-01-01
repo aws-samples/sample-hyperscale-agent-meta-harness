@@ -121,7 +121,7 @@ impl StageDeployed {
 }
 
 /// The one line of a start's read that goes to Parameter Store because the variable is not there.
-fn from_parameter_store(read: &str) -> String {
+pub fn from_parameter_store(read: &str) -> String {
     serde_json::json!({ "stageValuesFrom": "parameter-store", "read": read }).to_string()
 }
 /// The read name of the lock item in the lines of `StageReads` (`stageRead`), apart from the SSM reads' `ssmRead`.

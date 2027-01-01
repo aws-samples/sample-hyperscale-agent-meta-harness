@@ -527,6 +527,7 @@ where
 {
     // The engine takes the model in its own form (`acp_model_value`); the route keeps the catalog id.
     let value = acp_model_value(engine, &route.id);
+    collector.note_switch_asked();
     let reported = set_option(client, collector, session_id, "model", &value, timeout).await?;
     if reported.as_ref() == Some(&value) {
         return Ok(());

@@ -315,7 +315,7 @@ impl GoalSettings {
             .filter(|t| !t.is_empty())
             .map_or_else(
                 || DEFAULT_GOAL_TEXT.to_string(),
-                |t| cut_bytes(&t, MAX_GOAL_TEXT).to_string(),
+                |t| t[..t.floor_char_boundary(MAX_GOAL_TEXT)].to_string(),
             );
         let secs =
             |key, default, min, max| Duration::from_secs(number(get, key, default, min, max));
@@ -534,13 +534,4 @@ impl GoalSettings {
             cleared_confirm: self.cleared_confirm,
         }
     }
-}
-
-/// The longest prefix of `s` that is at most `max` bytes and ends on a character boundary.
-fn cut_bytes(s: &str, max: usize) -> &str {
-    let mut end = max.min(s.len());
-    while !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    &s[..end]
 }

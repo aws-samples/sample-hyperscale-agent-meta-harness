@@ -202,11 +202,7 @@ fn cut_payload(v: &Value, cut: usize) -> Value {
     if text.len() <= cut {
         return v.clone();
     }
-    let mut end = cut;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    Value::String(text[..end].to_string())
+    Value::String(text[..text.floor_char_boundary(cut)].to_string())
 }
 
 /// A gap record: a range of the conversation that is not shown in full, with its kind word and a reason.

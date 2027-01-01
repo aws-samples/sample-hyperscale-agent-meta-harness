@@ -49,6 +49,8 @@ aws-smithy-cbor.workspace = true
 aws-smithy-http-client = { workspace = true, features = ["test-util"] }
 aws-smithy-types.workspace = true
 http.workspace = true
+# `test-util`: the paused clock of the time limit of a read (tests/i1548_list_reads.rs).
+tokio = { workspace = true, features = ["test-util"] }
 
 [[test]]
 name = "all"
