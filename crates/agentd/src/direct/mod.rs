@@ -1645,6 +1645,13 @@ async fn start_and_prompt(
         .await
     }
     .await;
+    if !matches!(&result, Ok(end) if end.prompt_started.is_some())
+        && checkout.fresh
+        && checkout.restored.is_none()
+        && let Some(copies) = &st.copies
+    {
+        copies.snapshotter.lock().await.nobody_worked();
+    }
     server.abort();
     let _ = std::fs::remove_file(&configured.ectx.socket);
     result
@@ -1774,13 +1781,6 @@ async fn prompt_engine(
         storage_task,
     )
     .await;
-    if end.prompt_started.is_none()
-        && checkout.fresh
-        && checkout.restored.is_none()
-        && let Some(copies) = &st.copies
-    {
-        copies.snapshotter.lock().await.nobody_worked();
-    }
     drop(client); // closes stdin: ACP engines exit on EOF
     let grace = if end.raw.setup_error.is_some() {
         0

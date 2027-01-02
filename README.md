@@ -1297,7 +1297,7 @@ accepts it, and waits for the stage to use it. On an Enterprise plan, `--rotate-
 - Each run gets its own session: a microVM, or an Instances machine for Rust work and for runs that ask for one. The product states no maximum number of runs at once; your account's AgentCore and Bedrock quotas apply.
 - AgentCore (Amazon Bedrock AgentCore, the AWS service that hosts the agent sessions) allows 5,000 active session workloads per AWS account.
 - AgentCore also allows 25 new sessions per second. Both AgentCore limits are adjustable.
-- Measured with release 5.85 on one stage: one user started 250 small runs (two model calls each) at once. All 250 were created within 4 seconds and all 250 delivered, 7 minutes 43 seconds after the first start, with no throttled model call. In the first minute the stage answered `ham watch` with a temporary error 306 times, because every client read the same run list; the runs were not affected. 250 at once is the largest measured load.
+- Measured with release 5.87 on one stage: one user started 250 small runs (two model calls each) at once. All 250 delivered, about 7 minutes 20 seconds after the first start, with no temporary error of `ham watch` (306 on 5.85) and no throttled model call. 250 at once is the largest measured load.
 - For long runs, model token quotas usually bind first. Only the account owner changes a Bedrock quota. See [Limits](#limits) for the scale boundaries.
 
 ### How it differs

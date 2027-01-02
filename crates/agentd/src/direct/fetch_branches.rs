@@ -165,7 +165,7 @@ pub fn merged_records_step(folder: &str) -> String {
     format!(
         "set -e; B=\"$1\"; R=\"{folder}\"; \
          D=\"$R/lifecycle/runs/$(printf %s \"$B\" | sed -e s,^refs/heads/,, -e s,^harness/,, | tr / -)\"; \
-         if [ -n \"$(git status --porcelain -- \"$R/lifecycle\" \"$R/research\" \"$R/context\")\" ]; then \
+         if [ -n \"$(git status --porcelain --ignore-submodules=none -- \"$R/lifecycle\" \"$R/research\" \"$R/context\")\" ]; then \
          echo \"$0: commit the records of this run first\" >&2; exit 2; fi; \
          git merge --no-commit --no-ff \"origin/$B\" || git rev-parse -q --verify MERGE_HEAD >/dev/null; \
          git rm -r -q -f --ignore-unmatch -- \"$R/lifecycle\" \"$R/research\" \"$R/context\"; \

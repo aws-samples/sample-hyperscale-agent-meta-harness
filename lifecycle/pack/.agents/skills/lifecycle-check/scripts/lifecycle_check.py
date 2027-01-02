@@ -3,17 +3,10 @@
 
 It reads the records of this repository, its AGENTS.md and README and the git history, and prints one line per check:
 
-  LC-1 research    .ham/research/*.md: Question, Sources, Findings with labels, Decision (a heading inside a fenced code block is none)
-  LC-2 context     .ham/context/INDEX.md: origin, date, sha256, licence per row the run added or changed; hashes recompute; size caps
-  LC-3 red-first   .ham/lifecycle/red/*.txt: a failing run kept for each behavior; a test-only commit before the first code commit
-  LC-4 tests-kept  no test file deleted, no skip added (a guarded NOT RUN: skip call is named), no assertions lost: with a base, none below its level
-                   and none but the run's own; with none, none below the peak ("test-fix:" commits are exempt)
-  LC-5 build-test  .ham/lifecycle/LOG.md: well formed, last test run green (this script, the scanner kit and a run noted (at BASE) are no test run), written after the last code commit, no uncommitted code
-  LC-6 loop        .ham/lifecycle/GOAL.md: five labelled lines and numbered checks that name a command; a BLOCKED ending names what is missing
-  LC-7 delivery    root AGENTS.md (build and test, unless your own is unchanged), README.md (run), last commit message (what, why, evidence); a goal
-                   card that says to write no AGENTS.md asks for no root file and fails when the run wrote one; a root file the run did not change and the
-                   path limit (a git diff --name-only or --stat check) of its own card leaves out gives a note
-  LC-8 order       research or context before the first code commit; no secret-shaped string in the records; no cleanup trap that removes more than a checked temp folder
+  LC-1 research, LC-2 context, LC-3 red-first, LC-4 tests-kept, LC-5 build-test, LC-6 loop, LC-7 delivery: the list in SKILL.md says what each asks
+  LC-8 order       research or context, before the first code commit (else a note); no secret-shaped string in the records; no cleanup trap that removes more than a checked temp folder
+
+A `note:` in a value fails nothing: it names a missed order, which no later commit can mend, or a skip or a root file that was put back.
 
 The first line of `.ham/records` may be `off` or a folder that takes the place of .ham: a `LAYOUT ...` line then comes first, and with `off` the checks that need a
 record are NA. Any other value, or records both in .ham and in the folder of earlier runs, is `LIFECYCLE-CHECK ERROR ...` and exit 2.
@@ -246,15 +239,6 @@ def records_off() -> tuple:
     return "NA", "records off (%s says off)" % LAYOUT.locator
 
 
-class Context:
-    """What the checks look at: all commits, where the run starts, the run's commits and their paths."""
-
-    def __init__(self, root: Path, commits: list, start: int) -> None:
-        self.root, self.commits, self.start = root, commits, start
-        self.run = commits[start:]
-        self.touched = {p for c in self.run for p in c.paths()}
-
-
 class Commit:
     def __init__(self, sha: str, subject: str) -> None:
         self.sha, self.subject, self.files = sha, subject, []
@@ -264,7 +248,7 @@ class Commit:
 
 
 def git(root: Path, *args: str) -> tuple:
-    done = subprocess.run(["git", "-C", str(root), "-c", "core.quotepath=false", *args], capture_output=True, text=True,  # nosec B603: argument list, no shell, program is git; B607: bare name git looked up on PATH
+    done = subprocess.run(["git", "-C", str(root), "-c", "core.quotepath=false", *args], capture_output=True, text=True,  # nosec B603: argument list, no shell; B607: git on PATH
                           encoding="utf-8", errors="replace")
     return done.returncode, done.stdout
 
@@ -390,7 +374,9 @@ def first_code(commits: list) -> int:
     return -1
 
 
-ORDER_CHARS = 320  # LC-8 folds the order problem and one cleanup trap with its count
+ORDER_CHARS = 320  # LC-8 folds one cleanup trap with its count and the note of a missed order
+MISSED = "a missed order is named in your last message and is no blocker and no failed check"  # the words of the contract and the skills
+EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"  # git's id of a tree with no file
 
 
 def short(text: str, limit: int = 240) -> str:
@@ -402,7 +388,7 @@ def verdict(problems: list, ok: str, limit: int = 240) -> tuple:
     return ("FAIL", short("; ".join(problems), limit)) if problems else ("PASS", ok)
 
 
-# ---------------------------------------------------------------- the checks
+# ---- the checks
 def check_research(root: Path, commits: list, start: int = 0) -> tuple:
     if LAYOUT.off:
         return records_off()
@@ -554,7 +540,8 @@ def check_red_first(root: Path, commits: list, start: int = 0) -> tuple:
     if not tests_only:
         problems.append("no commit holds tests without code")
     elif tests_only[0] > code_at:
-        problems.append("code was committed (%s) before the first test-only commit (%s)" % (own[code_at].sha[:7], own[tests_only[0]].sha[:7]))
+        note = "note: code was committed (%s) before the first test-only commit (%s); %s" % (own[code_at].sha[:7], own[tests_only[0]].sha[:7], MISSED)
+        return verdict(problems + [note] * bool(problems), "%d red record(s); %d mixed commit(s); %s" % (len(records), mixed, note))
     return verdict(problems, "%d red record(s); test-only commit %s before first code commit %s; %d mixed commit(s)" % (
         len(records), own[tests_only[0]].sha[:7] if tests_only else "-", own[code_at].sha[:7], mixed))
 
@@ -565,13 +552,13 @@ def reports_not_run(line: str, before) -> bool:
                 and TOOL_LOOKUP.search(before) and TOOL_MISSING.search(before))
 
 
-def test_changes(root: Path, start: int = 0, facts: dict = None) -> tuple:
-    """(deleted test files, skip markers added, assertion count after each commit, test lines seen), from `git log -p`. It fills `facts`:
-    "not_run", skip calls that say NOT RUN, and "own", after each commit the assertions the run removed that it had added to the same file.
+def test_changes(root: Path, start: int = 0, facts: dict = None, source=("log", "--topo-order", "--reverse", "-p", "--format=@@@%H%x09%s")) -> tuple:
+    """(deleted test files, skip markers added, assertion count after each commit, test lines seen), from `git log -p` or `source`. Fills `facts`:
+    "not_run", skip calls that say NOT RUN; "own", after each commit the assertions the run removed that it had added to the same file; "cut": files that lost a line.
     A test file the run added and kept cancels one deleted test of the same file name."""
-    proc = subprocess.Popen(["git", "-C", str(root), "-c", "core.quotepath=false", "log", "--topo-order", "--reverse", "-p", "-U0", "--no-color",  # nosec B603: argument list, no shell; B607: git on PATH
-                             "--no-ext-diff", "--no-renames", "--format=@@@%H%x09%s"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    deleted, skipped, totals, not_run, own = [], [], [], [], []
+    proc = subprocess.Popen(["git", "-C", str(root), "-c", "core.quotepath=false", *source, "-U0", "--no-color",  # nosec B603: argument list, no shell; B607: git on PATH
+                             "--no-ext-diff", "--no-renames"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    deleted, skipped, totals, not_run, own, cut = [], [], [], [], [], set()
     running, path, exempt, sha, seen_test, index, tested, before, prev = 0, None, False, "", False, -1, False, None, None
     added, gone, mine = {}, [], {}  # assertion lines: added and removed by this commit, added by the run before
     born = {}  # the test files the run added that are still there, one entry per path
@@ -608,6 +595,8 @@ def test_changes(root: Path, start: int = 0, facts: dict = None) -> tuple:
             born[path] = None
         elif tested and not exempt and line and line[0] in "+-" and not line.startswith(("+++", "---")):
             seen_test = seen_test or index >= start
+            if line[0] == "-":
+                cut.add(path)
             if line[0] == "+" and index >= start and not low.endswith(SHELL_EXT) and not fixture_data(path) and SKIP.search(QUOTED.sub("''", line) if low.endswith(tuple(CODE_EXT)) else line):
                 (not_run if reports_not_run(line, prev) else skipped).append("%s (%s)" % (path, sha[:7]))
             if ASSERTION.search(line):
@@ -623,8 +612,10 @@ def test_changes(root: Path, start: int = 0, facts: dict = None) -> tuple:
         return [], [], [], False
     if sha:
         settle()
-    names = {}  # file name -> how many deletions of that name the run's additions still cancel
-    for kept in born:
+    back = {path for path, _ in deleted}.intersection(born)  # deleted and there again
+    deleted = [d for d in deleted if d[0] not in back]
+    names = {}  # file name -> the deletions the run's additions still cancel
+    for kept in set(born) - back:
         name = kept.rsplit("/", 1)[-1]
         names[name] = names.get(name, 0) + 1
     gone_tests = []
@@ -635,16 +626,21 @@ def test_changes(root: Path, start: int = 0, facts: dict = None) -> tuple:
         else:
             gone_tests.append(label)
     if facts is not None:
-        facts.update(not_run=not_run, own=own)
+        facts.update(not_run=not_run, own=own, cut=cut)
     return gone_tests, skipped, totals, seen_test
 
 
-def check_tests_kept(root: Path, commits: list, start: int = 0) -> tuple:
+def check_tests_kept(root: Path, commits: list, start: int = 0, base: str = "") -> tuple:
     facts = {"not_run": [], "own": []}
     deleted, skipped, totals, seen = test_changes(root, start, facts)
     if not seen and not deleted:
         return "NA", "no test file in the history"
-    problems = []
+    problems, note = [], []
+    if skipped:  # a note once the diff from the base shows no added skip and no line gone
+        end = {}
+        left = test_changes(root, -1, end, ("diff", base or NAMED[0] or EMPTY_TREE, "HEAD"))[1]
+        if end and not left and not any(s.rsplit(" (", 1)[0] in end["cut"] for s in skipped):
+            note, skipped = ["note: skip or xfail added and taken out again: %s" % ", ".join(skipped[:3])], []
     if deleted:
         problems.append("test file deleted: %s" % ", ".join(deleted[:3]))
     if skipped:
@@ -658,10 +654,10 @@ def check_tests_kept(root: Path, commits: list, start: int = 0) -> tuple:
         if kept[-1] < max(kept):
             problems.append("assertions fell from %d to %d" % (max(window), window[-1]))
         level = " (%d at the base, peak %d)" % (window[0], max(window))
-    ok = "%d assertion(s) now%s; no test file deleted; no skip added" % (totals[-1] if totals else 0, level)
+    ok = "%d assertion(s) now%s; no test file deleted; no skip %s" % (totals[-1] if totals else 0, level, "left" if note else "added")
     if facts["not_run"]:
         ok += "; %d skip call(s) report NOT RUN: %s" % (len(facts["not_run"]), ", ".join(facts["not_run"][:3]))
-    return verdict(problems, ok)
+    return verdict(problems + note * bool(problems), "; ".join([ok] + note))
 
 
 def parse_log(text: str) -> tuple:
@@ -852,12 +848,11 @@ def agents_md_written(root: Path, commits: list) -> list:
     return sorted(p for p in paths if p.split("/")[-1].lower() == "agents.md" and (root / p).is_file())
 
 
-def own_root_unchanged(root: Path, agents: str, commits: list) -> bool:
-    """Your own root (no starter, no contract), left unchanged."""
+def own_root(agents: str) -> bool:
+    """Your own root: no starter, no contract."""
     t = agents.lstrip("\ufeff")
     lines = t.split("\n")
-    return (t.strip() > "" and lines[0].rstrip() != CONTRACT_TITLE and "# DOX framework" not in [ln.rstrip() for ln in lines]
-            and "AGENTS.md" not in agents_md_written(root, commits))
+    return t.strip() > "" and lines[0].rstrip() != CONTRACT_TITLE and "# DOX framework" not in [ln.rstrip() for ln in lines]
 
 
 def limits_paths(card: str) -> bool:
@@ -871,12 +866,21 @@ def made_here(root: Path) -> list:
     return [set(re.findall(r"(?m)^(\w+) (?:commit|cherry-pick|revert)\b(?! [(]initial|: %s$)" % SEED_SUBJECT, part)) for part in log]
 
 
+def left_changed(root: Path, name: str) -> bool:
+    """Whether an uncommitted change or the head leaves the file other than at the base, and other than before a starter commit at the base."""
+    bases = [NAMED[0] or EMPTY_TREE]
+    if git(root, "log", "-1", "--format=%s", bases[0])[1].strip() == SEED_SUBJECT:
+        bases.append(bases[0] + "^")
+    return any(name in paths for paths in uncommitted(root)) or all(git(root, "diff", "--quiet", b, "HEAD", "--", name)[0] for b in bases)
+
+
 def root_touched(root: Path, commits: list, name: str) -> bool:
-    """Whether the run changed the file, in a merge or before the base its card names too."""
+    """Whether the run left the file changed, before the base its card names too."""
     seed = [c for c in commits[:1] if c.subject == SEED_SUBJECT and SEED_FILES.issuperset(c.paths())]
-    log = git(root, "log", "-c", "--full-history", "--name-only", "--format=%x00%H", "HEAD", "--", name)[1].split("\0")
     ran = {c.sha for c in commits if c not in seed}.union(*made_here(root) if NAMED[1] != "--base" else [])
-    return any(name in paths for paths in uncommitted(root)) or any(e.split()[0] in ran for e in log if e.split()[1:])
+    log = git(root, "log", "-c", "--full-history", "--name-only", "--format=%x00%H", "HEAD", "--", name)[1].split("\0")
+    hits = {e.split()[0] for e in log if e.split()[1:]} & ran
+    return any(name in paths for paths in uncommitted(root)) or bool(hits) and (left_changed(root, name) or not hits <= {c.sha for c in commits})
 
 
 def admits(path: str, name: str) -> bool:
@@ -1008,10 +1012,13 @@ def check_delivery(root: Path, commits: list, start: int = 0) -> tuple:
     agents, readme = read(root, "AGENTS.md"), read(root, "README.md")
     card = "" if LAYOUT.off else read(root, LAYOUT.goal)
     banned = bans_agents_md(card)
-    own = not banned and own_root_unchanged(root, agents, commits)
+    own = not banned and own_root(agents)
+    changed = [p for p in agents_md_written(root, commits) if banned or own and p == "AGENTS.md"]
+    written = [p for p in changed if left_changed(root, p)]
+    back = ["note: changed and put back: %s" % ", ".join([p for p in changed if p not in written][:3])] * (len(written) < len(changed))
+    own = own and not written
     asked = {}  # root file -> what LC-7 would ask of it
     if banned:
-        written = agents_md_written(root, commits)
         if written:
             problems.append("the goal card says to write no AGENTS.md, and the run wrote %s" % ", ".join(written[:3]))
     elif not agents:
@@ -1029,6 +1036,7 @@ def check_delivery(root: Path, commits: list, start: int = 0) -> tuple:
     problems += commit_problems(last_message(root), commits)
     ok = (("no AGENTS.md written, as the goal card says; " if banned else "your own AGENTS.md, unchanged by the run (no build or test command asked); "
            if own else "AGENTS.md with build and test, ") + "README.md with run, last commit with subject and body")
+    ok, problems = "; ".join([ok] + back), problems + back * bool(problems)
     if left:
         note = "note: %s left as %s, outside the goal card's path limit: %s" % (
             " and ".join(left), "they are" if len(left) > 1 else "it is", "; ".join(asked[n] for n in left))
@@ -1456,16 +1464,6 @@ def run_scripts(root: Path, commits: list) -> list:
     return sorted(paths)
 
 
-def quick_commits(root: Path, commits: list) -> list:
-    """The commits LC-4 of the quick path judges: after the named base, else after the reflog's; none with no base."""
-    if NAMED[0]:
-        return commits
-    base = reflog_base(root)
-    if base == "-":
-        return commits
-    return commits[start_index(root, commits, base):] if base else []
-
-
 def check_order(root: Path, commits: list, start: int = 0) -> tuple:
     problems = ["secret-shaped string in %s" % h for h in secret_hits(root)[:3]]
     traps, note = trap_problems(root, commits)
@@ -1482,14 +1480,15 @@ def check_order(root: Path, commits: list, start: int = 0) -> tuple:
     notes = [i for i, c in enumerate(commits) if any((p.startswith(research + "/") and p.endswith(".md")) or p == index for p in c.paths())]
     if not notes:
         problems.append("no research note or context index in the history")
-    elif notes[0] > code_at:
-        problems.append("the first code commit (%s) comes before the first research or context commit (%s): name the missed order in your last message; do not rewrite history" % (
-            commits[code_at].sha[:7], commits[notes[0]].sha[:7]))
-    return verdict(problems + traps, "research or context first (%s), then code (%s); records hold no secret-shaped string" % (
+    problems += traps
+    if notes and notes[0] > code_at:
+        late = "note: the first code commit (%s) comes before the first research or context commit (%s); %s" % (commits[code_at].sha[:7], commits[notes[0]].sha[:7], MISSED)
+        return verdict(problems + [late] * bool(problems), "records hold no secret-shaped string; " + late + tail, ORDER_CHARS)
+    return verdict(problems, "research or context first (%s), then code (%s); records hold no secret-shaped string" % (
         commits[notes[0]].sha[:7] if notes else "-", commits[code_at].sha[:7]) + tail, ORDER_CHARS)
 
 
-# ---------------------------------------------------------------- the structure mode (the pack as installed, no records)
+# ---- the structure mode (the pack as installed, no records)
 def inside(root: Path, path: Path) -> bool:
     """Whether the file, with every link followed, is below root."""
     try:
@@ -1634,7 +1633,7 @@ def check_tests_kept_quick(root: Path, commits: list, start: int = 0) -> tuple:
         if not base:
             return "NA", "no base known (no --base, no commit in the reflog): pass --base <the commit your work started from>"
         start = start_index(root, commits, base)
-    status, value = check_tests_kept(root, commits, start)
+    status, value = check_tests_kept(root, commits, start, base)
     return status, "%s (since %s, from %s)" % (value, base[:7], src)
 
 

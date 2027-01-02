@@ -41,7 +41,9 @@ use crate::workspace::{
     git_with_env_outside, git_with_env_until, git_with_env_until_input,
 };
 use rustix::fs::{FileType, Mode, OFlags, fstat, open};
+use std::ffi::OsStr;
 use std::io::Read;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1018,8 +1020,9 @@ impl ListedGate {
 
 /// Issue 1345: the NUL-separated paths `paths` of a `diff-index -z` that `update-index` refused as a whole, split into one input for each
 /// listed folder of `specs` (a path joins the first folder whose pathspec takes it; [`ListedFolder::pathspec`]), each input
-/// NUL-separated, an empty folder left out. A path no pathspec takes forms one input of its own.
-fn listed_groups(paths: &[u8], specs: &[&'static str]) -> Vec<Vec<u8>> {
+/// NUL-separated, an empty folder left out. A path no pathspec takes forms one input of its own. So does each path that is a folder in
+/// the work tree `repo` (issue 1549): git refuses an empty submodule, which then keeps no file beside it out.
+fn listed_groups(repo: &Path, paths: &[u8], specs: &[&'static str]) -> Vec<Vec<u8>> {
     let takes = |spec: &str, path: &[u8]| -> bool {
         let Some(folder) = LISTED_FOLDERS.iter().find(|f| f.pathspec == spec) else {
             return false;
@@ -1034,10 +1037,17 @@ fn listed_groups(paths: &[u8], specs: &[&'static str]) -> Vec<Vec<u8>> {
     };
     let mut groups: Vec<Vec<u8>> = vec![Vec::new(); specs.len() + 1];
     for path in paths.split(|b| *b == 0).filter(|p| !p.is_empty()) {
-        let at = specs
-            .iter()
-            .position(|s| takes(s, path))
-            .unwrap_or(specs.len());
+        let at = if std::fs::symlink_metadata(repo.join(OsStr::from_bytes(path)))
+            .is_ok_and(|m| m.is_dir())
+        {
+            groups.push(Vec::new());
+            groups.len() - 1
+        } else {
+            specs
+                .iter()
+                .position(|s| takes(s, path))
+                .unwrap_or(specs.len())
+        };
         groups[at].extend_from_slice(path);
         groups[at].push(0);
     }
@@ -1832,9 +1842,9 @@ impl ScratchRepo {
     /// progress is given up.
     ///
     /// `update-index` is all or nothing: one path it refuses (a folder where the engine's index tracks a file) would keep every other
-    /// listed path out. When it fails, it is called again once for each listed folder with that folder's paths, so the paths of the other
-    /// folders reach the copy ([`listed_groups`]); the answer is then whether any group put entries in and the error of the first group
-    /// that failed, which the caller notes for the worker's log.
+    /// listed path out. When it fails, it is called again once for each listed folder with that folder's paths and once for
+    /// each path that is a folder, so the other paths reach the copy ([`listed_groups`]); the answer is then whether any group put entries
+    /// in and the error of the first group that failed, which the caller notes for the worker's log.
     async fn keep_listed_tracked(&self, tree: &str) -> Result<(bool, Option<String>), String> {
         object_id(tree)?;
         let ListedAsk { specs, stamp } = self
@@ -1894,35 +1904,25 @@ impl ScratchRepo {
             return Ok((false, None));
         }
         let index = self.git_dir.join("index");
-        const UPDATE: [&str; 5] = ["update-index", "--add", "--remove", "-z", "--stdin"];
-        let ended = git_fed_until(
-            &self.repo,
-            &UPDATE,
-            &self.envs(&index),
-            GitInput::File(file),
-            &give_up,
-        )
-        .await;
-        let whole = listed_step(ended, "update-index");
-        let Err(first) = whole else {
+        let update = async |input: GitInput<'_>| {
+            let args = ["update-index", "--add", "--remove", "-z", "--stdin"];
+            let envs = self.envs(&index);
+            let ended = git_fed_until(&self.repo, &args, &envs, input, &give_up).await;
+            listed_step(ended, "update-index")
+        };
+        let Err(first) = update(GitInput::File(file)).await else {
             let _ = std::fs::remove_file(&listed);
             return Ok((true, None));
         };
         let paths = std::fs::read(&listed);
         let _ = std::fs::remove_file(&listed);
         let paths = paths.map_err(io)?;
+        let repo = self.repo.clone();
+        let split = move || listed_groups(&repo, &paths, &specs);
         let mut put_in = false;
         let mut failed = None;
-        for group in listed_groups(&paths, &specs) {
-            let ended = git_fed_until(
-                &self.repo,
-                &UPDATE,
-                &self.envs(&index),
-                GitInput::Bytes(&group),
-                &give_up,
-            )
-            .await;
-            match listed_step(ended, "update-index") {
+        for group in self.on_tree("the listed paths", split).await? {
+            match update(GitInput::Bytes(&group)).await {
                 Ok(()) => put_in = true,
                 Err(e) => {
                     failed.get_or_insert(e);
@@ -2324,8 +2324,8 @@ impl Snapshotter {
         });
     }
 
-    /// Issue 1541: a first session ended and its engine had got no prompt, so what the first reading found is no work. Whoever does not know that
-    /// (a run that was cut off) does not call this, and every difference from the base stays work.
+    /// Issue 1541: the engine process of a first session did not start, or ended before its prompt, so what the first reading found is no
+    /// work. Whoever does not know that (a run that was cut off) does not call this, and every difference from the base stays work.
     pub fn nobody_worked(&mut self) {
         self.untouched = true;
     }
@@ -2341,8 +2341,6 @@ impl Snapshotter {
                 "-z",
                 "--name-only",
                 "--no-renames",
-                // A moved submodule is work also when `.gitmodules` says `ignore = all`.
-                "--ignore-submodules=none",
                 from,
                 tree,
             ];

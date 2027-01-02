@@ -2029,21 +2029,28 @@ impl Store for Mem {
             endpoint: run.runtime_endpoint.clone().unwrap_or_default(),
         })
     }
-    async fn set_run_phase(&self, run_id: &str, phase: GoalPhase) -> Res<()> {
+    async fn set_active_run_phase(
+        &self,
+        run_id: &str,
+        phase: GoalPhase,
+        keep: Option<GoalPhase>,
+        events: &[Envelope],
+    ) -> Res<bool> {
         self.step().await;
-        self.failing("set_run_phase")?;
-        self.0.runs.lock().unwrap().get_mut(run_id).unwrap().phase = phase;
-        Ok(())
-    }
-    async fn set_active_run_phase(&self, run_id: &str, phase: GoalPhase) -> Res<bool> {
-        self.step().await;
-        self.failing("set_run_phase")?;
+        self.failing("set_active_run_phase")?;
+        // The events commit with the phase; a test still fails each of them as `put_event`.
+        for _ in events {
+            self.failing("put_event")?;
+        }
         let mut runs = self.0.runs.lock().unwrap();
         let run = runs.get_mut(run_id).unwrap();
         if run.status != GoalStatus::Active {
             return Ok(false);
         }
-        run.phase = phase;
+        if keep != Some(run.phase) {
+            run.phase = phase;
+        }
+        self.append(events);
         Ok(true)
     }
     async fn set_planning_wait(&self, run_id: &str, reason: Option<&str>) -> Res<bool> {
@@ -2234,16 +2241,6 @@ impl Store for Mem {
         }
         stored.version += 1;
         self.append(std::slice::from_ref(event));
-        Ok(true)
-    }
-    async fn set_delivering(&self, run_id: &str, events: &[Envelope]) -> Res<bool> {
-        if !self
-            .set_active_run_phase(run_id, GoalPhase::Delivering)
-            .await?
-        {
-            return Ok(false);
-        }
-        self.append(events);
         Ok(true)
     }
     async fn put_research_policy(&self, item: &harness_protocol::research::PolicyItem) -> Res<()> {

@@ -34,7 +34,7 @@ import types
 import unittest
 from pathlib import Path
 
-from test_lifecycle_check import BROKEN, HARMLESS, I1478_OLD_ORDER, I1478_ORDER, REPO, SCRIPT, build, git, git_env
+from test_lifecycle_check import BROKEN, HARMLESS, I1552_HARMLESS, REPO, SCRIPT, SCRIPTS_THAT_ARE_CODE, build, git, git_env
 
 EARLIER = REPO / "fixtures" / "lifecycle" / "pack-earlier" / "1.19.0-lifecycle_check.py.txt"
 MIB = 1024 * 1024
@@ -134,16 +134,14 @@ LC7_PATH_LIMIT = {
 }
 LC7_CHANGED = LC7_OWN_ROOT | LC7_PATH_LIMIT
 
-# Pack 1.34.0 changed LC-8 on purpose: issue 1478 rewords its out-of-order problem (renamed_pass maps it, also where it stands first in a value that
-# goes on with "; " and a trap finding), and issue 1476 adds cleanup-trap findings after it. A variant whose LC-8 line still differs from the earlier
-# text only by issue 1476's trap findings belongs here, with its reason; it then differs in the LC-8 line, and in the summary line and exit code when
-# the verdict moved, and agrees on every other line. No golden variant holds a cleanup trap of its own scripts, so the set is empty.
-LC8_CHANGED: set = set()
+# Pack 1.37.0 (issue 1552) makes a missed order a note of LC-3 and LC-8, and a skip taken out again or a root file put back a note of LC-4 and LC-7.
+LC3_CHANGED = {"code committed before any test", "production script committed with the first test", *("%s committed before the first test" % path for path in SCRIPTS_THAT_ARE_CODE)}
+LC8_CHANGED = {"research written after the code"}
+LC4_CHANGED |= {name for name in I1552_HARMLESS if "AGENTS.md" not in name} | {"i1552 two test files of one name deleted and one put back"}
+LC7_CHANGED |= {name for name in I1552_HARMLESS if "AGENTS.md" in name}
 
 # Pack 1.21.0 also names the run that LC-5's PASS line reports: "last test run green" where pack 1.19.0 printed "last run green". The
-# earlier output is read with that one change of the LC-5 line; every other byte must be the same. Pack 1.34.0 (issue 1478) words LC-8's out-of-order
-# problem: the old sentence at the end of the LC-8 line, or first in a folded LC-8 value, is read as the new one (I1478_OLD_ORDER, I1478_ORDER of
-# test_lifecycle_check.py).
+# earlier output is read with that one change of the LC-5 line; every other byte must be the same.
 OLD_PASS, NEW_PASS = "; last run green and logged after the last code commit;", "; last test run green and logged after the last code commit;"
 
 
@@ -151,8 +149,6 @@ def renamed_pass(out: str) -> str:
     def line_now(line: str) -> str:
         if line.startswith("LC-5 "):
             return line.replace(OLD_PASS, NEW_PASS, 1)
-        if line.startswith("LC-8 "):
-            return I1478_OLD_ORDER.sub(lambda m: I1478_ORDER % (m.group(1), m.group(2)), line)
         return line
     return "\n".join(line_now(line) for line in out.split("\n"))
 
@@ -433,6 +429,9 @@ class SameVerdictsCase(unittest.TestCase):
             if name in LC7_CHANGED:
                 self.differs_in_check_alone("LC-7 ", name, repo)
                 continue
+            if name in LC3_CHANGED:
+                self.differs_in_check_alone("LC-3 ", name, repo)
+                continue
             if name in LC8_CHANGED:
                 self.differs_in_check_alone("LC-8 ", name, repo)
                 continue
@@ -537,6 +536,10 @@ class SameVerdictsCase(unittest.TestCase):
                        "merge and test-fix": b"test-fix: drop the side test" in patch and b"Merge the side branch" in patch,
                        "unusual paths": "\u00fc".encode() in patch}[name]
             self.assertTrue(trigger, name)
+            if name == "merge and test-fix":  # the skipped test is gone at the end: its skip is a note, its deletion a failure (issue 1552)
+                self.differs_in_check_4_alone(name, repo)
+                self.assertIn("LC-4 tests-kept FAIL: test file deleted: tests/test_main.py", run(SCRIPT, repo)[1])
+                continue
             out = self.same(name, repo)
             self.assertIn("LC-4 tests-kept ", out, name)
         empty = self.fresh() / "repo"

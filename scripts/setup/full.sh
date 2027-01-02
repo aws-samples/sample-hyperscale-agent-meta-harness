@@ -126,22 +126,22 @@ full_run_names() {
     value=$(pf_rec_get set.HAMH_UTILITY_MODEL)
     from="kept: the stage's record"
   elif [ "${FULL_ACTION:-}" = update ]; then
-    say "  $label     kept as the live stage has them: the stage has no record of its settings yet, so the deploy reads HAMH_UTILITY_MODEL from the live stage and keeps it. You export HAMH_UTILITY_MODEL=off before the update to turn run names, tags and prompt help off, or HAMH_UTILITY_MODEL=default for the default of this Region."
+    say "  $label     kept as the live stage has them: the stage has no record of its settings yet, so the deploy reads HAMH_UTILITY_MODEL from the live stage and keeps it. You export HAMH_UTILITY_MODEL=off before the update to turn run names, tags, prompt help and risk scoring off, or HAMH_UTILITY_MODEL=default for the default of this Region."
     return 0
   fi
   case $value in
     off)
-      say "  $label     off: HAMH_UTILITY_MODEL=off ($from). No model writes run names and tags or gives prompt help, and each run shows a short label cut from the prompt. You export HAMH_UTILITY_MODEL=default before setup to return to the default of this Region."
+      say "  $label     off: HAMH_UTILITY_MODEL=off ($from). No model writes run names and tags, gives prompt help or scores the risk of a delivered change, and each run shows a short label cut from the prompt. You export HAMH_UTILITY_MODEL=default before setup to return to the default of this Region."
       return 0 ;;
     ''|default) ;;
     *) note=" HAMH_UTILITY_MODEL=$value ($from)." ;;
   esac
   full_purposes "$flat" "$row"
   if [ "$live" = 1 ] && [ "$region" = "$REGION" ]; then
-    say "  $label     on: $name serves in this Region what the live stage's purpose list names: run names, tags or prompt help. The stage has no record of its settings yet, so the deploy reads HAMH_UTILITY_PURPOSES from the live stage and keeps it.$note You export HAMH_UTILITY_MODEL=off before the update to turn run names, tags and prompt help off."
+    say "  $label     on: $name serves in this Region what the live stage's purpose list names: run names, tags, prompt help or risk scoring. The stage has no record of its settings yet, so the deploy reads HAMH_UTILITY_PURPOSES from the live stage and keeps it.$note You export HAMH_UTILITY_MODEL=off before the update to turn run names, tags, prompt help and risk scoring off."
     return 0
   fi
-  if [ "$live" = 1 ]; then names=1; tags=1; help=1; fi
+  if [ "$live" = 1 ]; then names=1; tags=1; help=1; risk=1; fi
   [ "$names$tags$help" != 000 ] || return 0
   if [ "$names$tags" = 11 ]; then does="writes a short name and tags for each run in this Region"; gives="writes run names and tags"
   elif [ "$names" = 1 ]; then does="writes a short name for each run in this Region"; gives="writes run names"
@@ -157,7 +157,9 @@ full_run_names() {
     if [ "$risk" = 1 ]; then does="$does. It also scores the risk of each delivered change, which the same export turns off"; fi
     say "  run names:     on: $name $does.$note You export HAMH_UTILITY_MODEL=off before setup to turn $turn off."
   else
-    say "  run names:     off in $REGION: $name $gives only in $region. Your runs work the same and show a short label cut from the prompt. You deploy in $region with --region $region to enable $enable."
+    does=""
+    if [ "$risk" = 1 ]; then does=" It scores the risk of each delivered change only there too."; fi
+    say "  run names:     off in $REGION: $name $gives only in $region.$does Your runs work the same and show a short label cut from the prompt. You deploy in $region with --region $region to enable $enable."
   fi
 }
 

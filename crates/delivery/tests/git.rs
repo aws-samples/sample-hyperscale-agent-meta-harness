@@ -417,3 +417,43 @@ async fn only_a_full_lower_case_id_is_read_from_git_or_handed_to_it() {
         }
     }
 }
+
+/// Issue 1549: `ignore = all` of a submodule in `.gitmodules` hides its move in a checkout. The repositories of the delivery are bare, where
+/// git reads no `.gitmodules`, so both lists name the move, alone and beside another change.
+#[tokio::test]
+async fn i1549_a_moved_submodule_is_in_both_lists_whatever_gitmodules_says() {
+    let (t, git, repo) = setup();
+    let modules = "[submodule \"sub\"]\n\tpath = sub\n\turl = ./sub\n\tignore = all\n";
+    let (work, _) = work_repo(t.path(), "work", &[&[(".gitmodules", modules)]]);
+    let at = |id: char| {
+        let entry = format!("160000,{},sub", id.to_string().repeat(40));
+        common::git(&work, &["update-index", "--add", "--cacheinfo", &entry]);
+        common::git(&work, &["commit", "-q", "-m", "sub"]);
+        common::git(&work, &["rev-parse", "HEAD"])
+    };
+    let (base, moved) = (at('a'), at('b'));
+    std::fs::write(work.join("a.txt"), "a\n").unwrap();
+    common::git(&work, &["add", "a.txt"]);
+    let beside = at('c');
+    assert_eq!(
+        common::git(&work, &["diff-tree", "-r", &base, &moved]),
+        "",
+        "a checkout hides the move"
+    );
+    git.init_bare(&repo).await.unwrap();
+    let remote = Remote {
+        url: work.display().to_string(),
+        credential: None,
+    };
+    git.fetch(&repo, &remote, &["main:refs/heads/main"])
+        .await
+        .unwrap();
+    for (head, want) in [(&moved, vec!["sub"]), (&beside, vec!["a.txt", "sub"])] {
+        let changes = git.diff_tree(&repo, &base, head).await.unwrap();
+        let paths: Vec<_> = changes.iter().map(|c| c.path.as_str()).collect();
+        assert_eq!(paths, want);
+        let deltas = git.deltas(&repo, &base, head).await.unwrap();
+        let paths: Vec<_> = deltas.iter().map(|d| d.path.as_str()).collect();
+        assert_eq!(paths, want);
+    }
+}

@@ -2,12 +2,11 @@
 
 The harness resolves Go modules offline from its module store, which holds only the versions of
 `engine/rules/deps/go-approved-modules.txt`, and its lock step's `go mod tidy` raised the `go` line of `go.mod` to the highest
-`go` directive in the module graph. The only approved pgx (v5.11.0) says `go 1.25.0` and the golang.org/x pins say `go
-1.26.0`, so tidy rewrote `go 1.24`; foundation's merged test asserted `go 1.24`, and the task that added pgx could change
-neither file. Go orders `1.26` below `1.26.0`, so asking for `Go 1.26` would be rewritten too. The gates build with
-GOTOOLCHAIN=local, so the version must also not exceed the gate toolchain the approved list names (`# go:` header). The clean
-room's tier images (`fixtures/ntier/events/cleanroom.json`) must run the same version: the official golang images set
-GOTOOLCHAIN=local too.
+`go` directive in the module graph. The only approved pgx (v5.11.0) says `go 1.25.0` and the golang.org/x pins say `go 1.26.0`,
+so tidy rewrote `go 1.24`; foundation's merged test asserted `go 1.24`, and the task that added pgx could change neither file.
+Go orders `1.26` below `1.26.0`, so asking for `Go 1.26` would be rewritten too. The builds run with GOTOOLCHAIN=local, so the
+version must also not exceed the Go the approved list was resolved with (`# go:` header). The clean room's tier images
+(`fixtures/ntier/events/cleanroom.json`) must run the same version: the official golang images set GOTOOLCHAIN=local too.
 """
 
 from __future__ import annotations
@@ -121,7 +120,7 @@ class EventsPrompt(unittest.TestCase):
 
     def test_the_go_version_is_not_above_the_gate_toolchain(self):
         self.assertLessEqual(go_version(asked()), go_version(gate_toolchain()),
-                             f"the gates build with go{gate_toolchain()} and GOTOOLCHAIN=local")
+                             f"the approved list was resolved with go{gate_toolchain()}, and the builds run with GOTOOLCHAIN=local")
 
     def test_every_clean_room_tier_image_runs_the_go_version_the_prompt_asks_for(self):
         # The official golang images set GOTOOLCHAIN=local, so a tier image older than the module's `go` line cannot build

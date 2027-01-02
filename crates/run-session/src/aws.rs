@@ -1046,44 +1046,6 @@ impl Store for DynamoStore {
             .map_err(|e| unavailable(sdk_context(&e)))
     }
 
-    async fn set_run_phase(&self, run_id: &str, phase: GoalPhase) -> Res<()> {
-        self.client
-            .update_item()
-            .table_name(&self.table)
-            .key("PK", s(keys::run_pk(run_id)))
-            .key("SK", s(keys::META))
-            .update_expression("SET #phase = :p")
-            .condition_expression("attribute_exists(PK)")
-            .expression_attribute_names("#phase", "phase")
-            .expression_attribute_values(":p", phase_word(phase))
-            .send()
-            .await
-            .map(|_| ())
-            .map_err(|e| unavailable(sdk_context(&e)))
-    }
-
-    async fn set_active_run_phase(&self, run_id: &str, phase: GoalPhase) -> Res<bool> {
-        let res = self
-            .client
-            .update_item()
-            .table_name(&self.table)
-            .key("PK", s(keys::run_pk(run_id)))
-            .key("SK", s(keys::META))
-            .update_expression("SET #phase = :p")
-            .condition_expression("#status = :active")
-            .expression_attribute_names("#phase", "phase")
-            .expression_attribute_names("#status", "status")
-            .expression_attribute_values(":p", phase_word(phase))
-            .expression_attribute_values(":active", status_word(GoalStatus::Active))
-            .send()
-            .await;
-        match res {
-            Ok(_) => Ok(true),
-            Err(e) if conditional_failed(&e) => Ok(false),
-            Err(e) => Err(unavailable(sdk_context(&e))),
-        }
-    }
-
     async fn set_planning_wait(&self, run_id: &str, reason: Option<&str>) -> Res<bool> {
         // Issue 1395: the reason beside the status, only while the run is `active`. No version moves, so a write of control-api from an
         // earlier read (a cancel) does not lose to it.
@@ -1325,20 +1287,41 @@ impl Store for DynamoStore {
         self.append_with(still, std::slice::from_ref(event)).await
     }
 
-    async fn set_delivering(&self, run_id: &str, events: &[Envelope]) -> Res<bool> {
-        let phase = Update::builder()
-            .table_name(&self.table)
-            .key("PK", s(keys::run_pk(run_id)))
-            .key("SK", s(keys::META))
-            .update_expression("SET #phase = :p")
-            .condition_expression("#status = :active")
-            .expression_attribute_names("#phase", "phase")
-            .expression_attribute_names("#status", "status")
-            .expression_attribute_values(":p", phase_word(GoalPhase::Delivering))
-            .expression_attribute_values(":active", status_word(GoalStatus::Active))
-            .build()
-            .map_err(|e| unavailable(context(e)))?;
-        self.append_with(phase, events).await
+    async fn set_active_run_phase(
+        &self,
+        run_id: &str,
+        phase: GoalPhase,
+        keep: Option<GoalPhase>,
+        events: &[Envelope],
+    ) -> Res<bool> {
+        let own = |set: &str, only: &str, phases: &[(&str, GoalPhase)]| {
+            let mut u = Update::builder()
+                .table_name(&self.table)
+                .key("PK", s(keys::run_pk(run_id)))
+                .key("SK", s(keys::META))
+                .update_expression(set)
+                .condition_expression(only)
+                .expression_attribute_names("#phase", "phase")
+                .expression_attribute_names("#status", "status")
+                .expression_attribute_values(":active", status_word(GoalStatus::Active));
+            for (name, phase) in phases {
+                u = u.expression_attribute_values(*name, phase_word(*phase));
+            }
+            u.build().map_err(|e| unavailable(context(e)))
+        };
+        let (set, active) = ("SET #phase = :p", "#status = :active");
+        let Some(keep) = keep else {
+            let own = own(set, active, &[(":p", phase)])?;
+            return self.append_with(own, events).await;
+        };
+        let other = "#status = :active AND #phase <> :keep";
+        let moved = own(set, other, &[(":p", phase), (":keep", keep)])?;
+        if self.append_with(moved, events).await? {
+            return Ok(true);
+        }
+        // Refused: the run is over, or its phase is the one that stays. The events alone say which, in a write with the same condition.
+        let same = own("SET #phase = #phase", active, &[])?;
+        self.append_with(same, events).await
     }
 
     async fn put_event(&self, event: &Envelope) -> Res<()> {

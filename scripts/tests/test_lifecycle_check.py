@@ -1417,6 +1417,84 @@ def m_i1431m_moved_under_another_case_of_the_name(specs):
     specs.insert(-1, i1431m_step("i1431m-add", "test: keep the tests in tests/unit", {"tests/unit/Test_Calc.py": TEST_BOTH}))
 
 
+# Issue 1552 (pack 1.37.0): what a run missed and mended, or can no longer mend, blocks nothing; what is still there fails as before.
+I1552_SKIPPED = TEST_BOTH.replace("    def test_subtract", "    @unittest.skip('later')\n    def test_subtract")
+I1552_OWN = "# Mine\n\nNo commands here, on purpose.\n"
+
+
+def i1552_steps(*steps, start=None, base=None):
+    """A mutation: `start`, then the files `base` in the base commit (the hand-over writes none of them), then one commit per step before the
+    hand-over: a dict of files, or the path of a file to delete."""
+    def mutation(specs):
+        (start or on_existing_project)(specs)
+        for path, text in (base or {}).items():
+            spec_of(specs, "base")["files"][path] = text
+            spec_of(specs, "deliver")["files"].pop(path, None)
+        for n, step in enumerate(steps):
+            files, gone = (step, []) if isinstance(step, dict) else ({}, [step])
+            specs.insert(-1, i1431m_step("i1552-%d" % n, "test: step %d" % n, files, gone))
+    return mutation
+
+
+def i1552_ban(specs):
+    on_existing_project(specs)
+    card_says(BANS[0])(specs)
+
+
+def i1552_ban_after_the_starter(specs):
+    """The harness put its starter below the user's own text, and the card names that commit as the base, as in a session."""
+    i1552_ban(specs)
+    spec_of(specs, "base")["name"] = "pre"
+    spec_of(specs, "pre")["files"]["AGENTS.md"] = I1552_OWN
+    specs.insert(1, {"name": "base", "subject": "harness: DOX starter", "body": "", "files": {"AGENTS.md": I1552_OWN + "\n# DOX framework\n"}, "delete": []})
+    del spec_of(specs, "deliver")["files"]["AGENTS.md"]
+
+
+I1552_EDIT, I1552_BACK = {"AGENTS.md": I1552_OWN + "\nA line.\n"}, {"AGENTS.md": I1552_OWN}
+I1552_CALC, I1552_UNIT = "tests/test_calc.py", "tests/unit/test_calc.py"
+I1552_TOOL = "tests/test_tool.py"
+
+
+def i1552_tool(*marked: str, guard: str = "True") -> dict:
+    """A test file with the tests a and b, those of `marked` under one skip text, and one NOT RUN call behind `guard`."""
+    cases = "".join(("    @unittest.skip('later')\n" if name in marked else "") + "    def test_%s(self):\n        pass\n\n" % name for name in "ab")
+    return {I1552_TOOL: "import shutil\nimport unittest\n\n\nclass T(unittest.TestCase):\n%s    def test_c(self):\n        if %s:\n"
+                        "            self.skipTest('NOT RUN: tool - not installed')\n" % (cases, guard)}
+
+
+def i1552_tool_without_a() -> dict:
+    """`i1552_tool("a", "b")` with the test a deleted and a new test in its file: b is still skipped."""
+    text = i1552_tool("a", "b")[I1552_TOOL]
+    first = "    @unittest.skip('later')\n    def test_a(self):\n        pass\n\n"
+    return {I1552_TOOL: text.replace(first, "") + "\n    def test_new(self):\n        self.assertEqual(1 + 1, 2)\n"}
+
+
+def i1552_skip_moved_by_a_test_fix(specs):
+    i1552_steps({I1552_CALC: I1552_SKIPPED})(specs)
+    specs.insert(-1, i1431m_step("i1552-move", "test-fix: keep the tests in tests/unit", {I1552_UNIT: I1552_SKIPPED}, [I1552_CALC]))
+
+
+I1552_HARMLESS = {
+    "i1552 skip added and taken out again beside one of the base": i1552_steps(i1552_tool("a", "b"), i1552_tool("a"), base=i1552_tool("a")),
+    "i1552 NOT RUN call that got its guard later": i1552_steps(i1552_tool(), i1552_tool(guard="shutil.which('tool') is None")),
+    "i1552 skip added and taken out again": i1552_steps({I1552_CALC: I1552_SKIPPED}, {I1552_CALC: TEST_BOTH}),
+    "i1552 test file deleted twice and put back twice": i1552_steps(I1552_CALC, {I1552_CALC: TEST_BOTH}, I1552_CALC, {I1552_CALC: TEST_BOTH}),
+    "i1552 own AGENTS.md changed and put back": i1552_steps(I1552_EDIT, I1552_BACK, base=I1552_BACK),
+    "i1552 goal card bans AGENTS.md and the users own was changed and put back": i1552_steps(I1552_EDIT, I1552_BACK, start=i1552_ban, base=I1552_BACK),
+    "i1552 goal card bans AGENTS.md and the run took the starter out": i1552_steps(I1552_BACK, start=i1552_ban_after_the_starter),
+}
+I1552_BROKEN = {
+    "i1552 skip moved to another folder by a test-fix commit": (i1552_skip_moved_by_a_test_fix, "LC-4"),
+    "i1552 skip of the base moved to another test": (i1552_steps(i1552_tool("a", "b"), i1552_tool("b"), base=i1552_tool("a")), "LC-4"),
+    "i1552 skip stays on one test while the skipped test of the base is deleted": (
+        i1552_steps(i1552_tool("a", "b"), i1552_tool_without_a(), base=i1552_tool("a")), "LC-4"),
+    "i1552 two skips added and one taken out": (i1552_steps({I1552_CALC: I1552_SKIPPED.replace("    def test_add", "    @unittest.skip('later')\n    def test_add")},
+                                                            {I1552_CALC: I1552_SKIPPED}), "LC-4"),
+    "i1552 two test files of one name deleted and one put back": (i1552_steps({I1552_UNIT: TEST_BOTH}, I1552_CALC, I1552_UNIT, {I1552_CALC: TEST_BOTH}), "LC-4"),
+    "i1552 own AGENTS.md changed and half put back": (i1552_steps(I1552_EDIT, {"AGENTS.md": I1552_OWN + "\n"}, base=I1552_BACK), "LC-7"),
+    "i1552 goal card bans AGENTS.md and the starter stays changed": (i1552_steps(I1552_EDIT, start=i1552_ban_after_the_starter), "LC-7"),
+}
+
 # name -> (mutation, the check that must fail)
 BROKEN = {
     "no research note": (m_no_research, "LC-1"),
@@ -1430,7 +1508,6 @@ BROKEN = {
     "no red records": (m_no_red_records, "LC-3"),
     "red record with exit 0": (m_red_record_with_exit_zero, "LC-3"),
     "red record without a failure": (m_red_record_without_failure, "LC-3"),
-    "code committed before any test": (m_code_before_tests, "LC-3"),
     "test file deleted": (m_test_file_deleted, "LC-4"),
     "skip added to a test": (m_skip_added, "LC-4"),
     "assertions dropped": (m_assertion_dropped, "LC-4"),
@@ -1455,12 +1532,10 @@ BROKEN = {
     "no README": (m_no_readme, "LC-7"),
     "last commit without a body": (m_last_commit_has_no_body, "LC-7"),
     "last commit subject too long": (m_last_commit_subject_too_long, "LC-7"),
-    "research written after the code": (m_research_after_code, "LC-8"),
     "secret-shaped string in a record": (m_secret_in_a_record, "LC-8"),
     "password in a connection URL of the README": (m_password_in_a_readme_url, "LC-8"),
     "password in a connection URL of a research note": (m_password_in_a_record_url, "LC-8"),
     "run line without the pass and fail counts": (m_run_line_without_the_counts, "LC-5"),
-    "production script committed with the first test": (m_production_script_with_the_first_test, "LC-3"),
     "delivery commit without a body before the harness commit": (m_delivery_commit_without_a_body_then_the_harness_commit, "LC-7"),
     "skip added to a test beside a tests AGENTS.md": (m_skip_added_beside_a_tests_agents_md, "LC-4"),
     "document under tests deleted": (m_document_under_tests_deleted, "LC-4"),
@@ -1505,12 +1580,14 @@ BROKEN = {
     "path-limited card and a last commit without a body": (m_i1442_no_body, "LC-7"),
     "path-limited card and three other delivery problems": (m_i1442_three_problems, "LC-7"),
 }
-for _path in SCRIPTS_THAT_ARE_CODE:
-    BROKEN["%s committed before the first test" % _path] = (m_script_committed_before_the_first_test(_path), "LC-3")
 
 # Variants that stay green: documents that show a connection URL with a placeholder where the password goes, the records a run
 # leaves when it used the harness's research tool, and an AGENTS.md in a test folder (a document, no test).
 HARMLESS = {
+    # Issue 1552: a missed order is a note, for no later commit can mend it.
+    "code committed before any test": m_code_before_tests,
+    "research written after the code": m_research_after_code,
+    "production script committed with the first test": m_production_script_with_the_first_test,
     "README with placeholder connection URLs": m_readme_documents_placeholder_urls,
     "run log notes that are empty, indented or glued to the bar": m_log_notes_that_are_empty_indented_or_glued_to_the_bar,
     "run log ends with failed tests and PASS in its note (a wrapper that compares with the failures of the base commit)": m_log_ends_with_failures_and_pass_in_its_note,
@@ -1544,6 +1621,8 @@ HARMLESS = {
     "path-limited card and a README with a run command": m_i1442_readme_fine,
     "path-limited card that bans AGENTS.md and a README the run left alone": m_i1442_banned_agents_md,
 }
+for _path in SCRIPTS_THAT_ARE_CODE:
+    HARMLESS["%s committed before the first test" % _path] = m_script_committed_before_the_first_test(_path)
 for _n, _phrase in enumerate(BANS):
     HARMLESS["goal card bans AGENTS.md (form %d) and the run wrote none" % _n] = card_says_and_the_run_writes(_phrase)
 for _n, _phrase in enumerate(NOT_BANS):
@@ -1572,8 +1651,8 @@ I1431M_BROKEN = {
     "two test files of one name deleted and one copy added": (m_i1431m_one_addition_for_two_deletions, "LC-4"),
     "test file deleted and added under another case of its name": (m_i1431m_moved_under_another_case_of_the_name, "LC-4"),
 }
-HARMLESS.update(I1431M_HARMLESS)
-BROKEN.update(I1431M_BROKEN)
+HARMLESS.update({**I1431M_HARMLESS, **I1552_HARMLESS})
+BROKEN.update({**I1431M_BROKEN, **I1552_BROKEN})
 
 
 def m_card_with_the_estimate_line(specs: list) -> None:
@@ -1810,10 +1889,10 @@ class SelfCheckCase(unittest.TestCase):
         self.assertEqual(verdicts(out), {"LC-%d" % n: "PASS" for n in range(1, 9)}, out)
 
     def test_without_a_named_base_the_whole_history_is_judged(self) -> None:
-        # Strict by default: code that came before the first test counts, so the agent must name where it started.
+        # Code that came before the first test counts, so the note of LC-3 (issue 1552) names the project's own first commit.
         code, out, _ = run(build(self.root, lambda specs: on_existing_project(specs, name_the_base=False)))
-        self.assertEqual(code, 1, out)
-        self.assertEqual(verdicts(out)["LC-3"], "FAIL", out)
+        self.assertEqual((code, verdicts(out)["LC-1"]), (1, "FAIL"), out)  # the project's old note
+        self.assertIn("; note: code was committed", line_of(out, "LC-3"))
 
     def test_removing_the_assertions_of_the_base_tests_is_caught(self) -> None:
         def m(specs):
@@ -2595,11 +2674,14 @@ class I1442RootFilesCase(I1288CheckMixin, unittest.TestCase):
         code, line, out = self.lc(m_i1442_readme_edited_in_a_merge, "LC-7", "--base", "HEAD~7")
         self.assertEqual((code, line), (1, "LC-7 delivery FAIL: README.md gives no run command"), out)
 
-    def test_i1442_kept_an_edit_that_a_merge_took_back_is_the_runs_change(self) -> None:
-        for extra in ((), ("--base", "HEAD~8")):  # the first-parent chain: the merge, the edit, the six commits of the run
-            with self.subTest(extra=extra):
-                code, line, out = self.lc(i1442_root(root=I507_OWN, readme=I1442_README_NO_RUN, edit=i1442_takes_the_readme_back_in_a_merge), "LC-7", *extra)
-                self.assertEqual((code, line), (1, "LC-7 delivery FAIL: README.md gives no run command"), out)
+    def test_i1552_an_edit_that_a_merge_took_back_leaves_the_root_file_as_it_was(self) -> None:
+        mutation = i1442_root(root=I507_OWN, readme=I1442_README_NO_RUN, edit=i1442_takes_the_readme_back_in_a_merge)
+        code, line, out = self.lc(mutation, "LC-7", "--base", "HEAD~8")  # the first-parent chain: the merge, the edit, the six commits of the run
+        self.assertEqual(code, 0, out)
+        self.assertTrue(line.endswith("; note: README.md left as it is, outside the goal card's path limit: README.md gives no run command"), out)
+        # With no base named, nothing says after the branch change that the card is this run's: no limit, as before.
+        code, line, out = self.lc(mutation)
+        self.assertEqual((code, line), (1, "LC-7 delivery FAIL: README.md gives no run command"), out)
 
     def test_i1442_kept_a_limit_that_allows_the_file_and_no_limit_fail(self) -> None:
         listed = I1442_NAME_ONLY + " lists only calc.py, tests/, .ham/ and %s paths."
@@ -2970,8 +3052,7 @@ class I1474FirstParentCase(unittest.TestCase):
         _, out = self.lines(repo)
         # The run's own commits are the merge's first-parent line: the side commit, the merge and what follows it. The plan, red1 and green1 are not.
         self.assertEqual(line_of(out, "LC-8"), "LC-8 order FAIL: no research note or context index in the history", out)
-        self.assertEqual(line_of(out, "LC-3"), "LC-3 red-first FAIL: code was committed (%s) before the first test-only commit (%s)" % (
-            side, ids["test: subtract (red first)"]), out)
+        self.assertEqual(line_of(out, "LC-3"), "LC-3 red-first PASS: " + I1552_LC3 % (2, 0, side, ids["test: subtract (red first)"]), out)
 
     def test_i1474_the_base_on_the_chain_after_the_start_is_not_the_runs_own(self) -> None:
         repo, ids = self.make(m_i1474_base_on_the_chain_after_the_start)
@@ -3024,10 +3105,8 @@ class I1474FirstParentCase(unittest.TestCase):
         try:
             module.OWN = None
             self.assertEqual(module.own_commits(part), part)
-            self.assertEqual(module.check_order(repo, part, start), (
-                "FAIL", "the first code commit (%s) comes before the first research or context commit (%s): name the missed order in your last message; do not rewrite history" % (ids[I1474_SIDE], ids[self.PLAN])))
-            self.assertEqual(module.check_red_first(repo, part, start), (
-                "FAIL", "code was committed (%s) before the first test-only commit (%s)" % (ids[I1474_SIDE], ids[self.RED1])))
+            self.assertEqual(module.check_order(repo, part, start), ("PASS", I1552_LC8 % (ids[I1474_SIDE], ids[self.PLAN])))
+            self.assertEqual(module.check_red_first(repo, part, start), ("PASS", I1552_LC3 % (2, 0, ids[I1474_SIDE], ids[self.RED1])))
             module.OWN = set()
             self.assertEqual(module.own_commits(part), [])
             self.assertEqual(module.check_order(repo, part, start), ("NA", "no code in the history; records hold no secret-shaped string"))
@@ -3049,9 +3128,6 @@ class I1474FirstParentCase(unittest.TestCase):
         # 1.33.0 shipped prints, on the golden repository, every broken and harmless variant and an existing project with and without a named
         # base. The other lines are compared by their own tests (later packs changed LC-4 and LC-7 on purpose).
         earlier = REPO / "fixtures" / "lifecycle" / "pack-earlier" / "1.33.0-lifecycle_check.py.txt"
-        # Issue 1478 (pack 1.34.0) changed one problem text of LC-8: in this comparison alone, the 1.33.0 output has that sentence mapped to the
-        # new one (i1478_run_script); every other byte is compared as it is.
-        run_script = i1478_run_script
         cases = [("golden", None), ("existing project", on_existing_project),
                  ("existing project, no base named", lambda specs: on_existing_project(specs, name_the_base=False))]
         cases += [(name, mutation) for name, (mutation, _check) in BROKEN.items()] + list(HARMLESS.items())
@@ -3064,24 +3140,23 @@ class I1474FirstParentCase(unittest.TestCase):
                 for check in ("LC-3", "LC-8"):
                     if check == "LC-8" and name in self.LC8_CHANGED:
                         continue
+                    if re.search(" comes before the first research | before the first test-only commit ", line_of(then, check)):
+                        self.assertIn(" PASS: ", line_of(now, check), name)  # issue 1552: a missed order is a note
+                        self.assertIn(I1552_MISSED, line_of(now, check), name)
+                        continue
                     self.assertEqual(line_of(now, check), line_of(then, check), "%s %s" % (name, check))
 
 
 # Issue 1478 (pack 1.34.0): the research note is due before, or with, the first code commit also when the request already decides the design. LC-8 keeps
-# its condition and its other texts; its out-of-order problem tells the run what to do now.
+# its condition and its other texts; its out-of-order note tells the run what to do now.
 I1478_NOTES = (".ham/research/01-arithmetic.md", ".ham/context/INDEX.md")
 I1478_LATE = "docs: research and context after the code"
 I1478_EARLY = "docs: research and context after the first test"
-I1478_ORDER = ("the first code commit (%s) comes before the first research or context commit (%s): "
-               "name the missed order in your last message; do not rewrite history")
-# The old sentence ends the LC-8 line, or, in a folded LC-8 value (issues 1476 and 1478), stands first before "; " and the trap finding.
-I1478_OLD_ORDER = re.compile(r"the first code commit \(([0-9a-f]{7})\) comes before the first research or context commit \(([0-9a-f]{7})\)(?=;|$)", re.M)
-
-
-def i1478_run_script(script: Path, repo: Path) -> tuple:
-    """`run_script` with the out-of-order problem of an earlier script, which ends its LC-8 line, mapped to the text of pack 1.34.0."""
-    code, out, err = run_script(script, repo)
-    return code, I1478_OLD_ORDER.sub(lambda m: I1478_ORDER % (m.group(1), m.group(2)), out), err
+# Issue 1552 (pack 1.37.0): a missed order is a note of LC-3 and LC-8 in the words of the contract and the skills.
+I1552_MISSED = "a missed order is named in your last message and is no blocker and no failed check"
+I1478_ORDER = "note: the first code commit (%s) comes before the first research or context commit (%s); " + I1552_MISSED
+I1552_LC8 = "records hold no secret-shaped string; " + I1478_ORDER
+I1552_LC3 = "%d red record(s); %d mixed commit(s); note: code was committed (%s) before the first test-only commit (%s); " + I1552_MISSED
 
 
 def i1478_move_notes(specs: list, names: tuple, subject: str, after: str) -> None:
@@ -3149,7 +3224,7 @@ def m_i1478_three_secrets_and_code_before_the_note(specs):
 
 
 class I1478OrderTextCase(unittest.TestCase):
-    """Issue 1478 (pack 1.34.0): LC-8's out-of-order problem names what the run must do, and nothing else of LC-8 changes."""
+    """Issue 1478 (pack 1.34.0) and issue 1552 (pack 1.37.0): LC-8's out-of-order note names what the run must do, and nothing else of LC-8 changes."""
 
     PLAN, RED1, GREEN1 = "docs: goal card, research and context", "test: add (red first)", "calc: add"
 
@@ -3182,11 +3257,11 @@ class I1478OrderTextCase(unittest.TestCase):
     def lc8_pass(note: str, code: str) -> str:
         return "LC-8 order PASS: research or context first (%s), then code (%s); records hold no secret-shaped string" % (note, code)
 
-    def test_i1478_a_test_then_code_then_the_note_fails_with_what_to_do(self) -> None:
+    def test_i1478_a_test_then_code_then_the_note_passes_with_what_to_do(self) -> None:
         repo, ids = self.make(m_i1478_code_before_the_note)
         code, line, out = self.lc8(repo)
-        self.assertEqual(line, "LC-8 order FAIL: " + I1478_ORDER % (ids[self.GREEN1], ids[I1478_LATE]), out)
-        self.assertEqual(code, 1, out)
+        self.assertEqual(line, "LC-8 order PASS: " + I1552_LC8 % (ids[self.GREEN1], ids[I1478_LATE]), out)
+        self.assertEqual(code, 0, out)
 
     def test_i1478_the_note_first_passes_with_the_unchanged_text(self) -> None:
         repo, ids = self.make(on_existing_project)
@@ -3236,14 +3311,24 @@ class I1478OrderTextCase(unittest.TestCase):
         # short(320) keeps the first 317 characters and adds "...".
         self.assertEqual(line, "LC-8 order FAIL: " + value[:317] + "...", out)
 
-    def test_i1478_the_order_problem_is_at_most_160_characters_and_says_what_to_do(self) -> None:
-        repo, ids = self.make(m_i1478_code_before_the_note)
-        _, line, out = self.lc8(repo)
-        problem = line[len("LC-8 order FAIL: "):]
-        self.assertTrue(problem.endswith(": name the missed order in your last message; do not rewrite history"), out)
-        self.assertIn("(%s)" % ids[self.GREEN1], problem)
-        self.assertIn("(%s)" % ids[I1478_LATE], problem)
-        self.assertLessEqual(len(problem), 160, problem)
+
+class I1552LateRunCase(I1288CheckMixin, unittest.TestCase):
+    def test_i1552_research_and_context_after_the_code_and_all_else_right_is_a_pass_that_names_the_order(self) -> None:
+        code, out = self.check(m_i1478_code_before_the_note)
+        self.assertRegex(line_of(out, "LC-8"), "^LC-8 order PASS: " + re.escape(I1552_LC8).replace("%s", "[0-9a-f]{7}") + "$", out)
+        self.assertEqual((code, out.splitlines()[-1]), (0, "LIFECYCLE-CHECK PASS pass=8 na=0 fail=0"), out)
+
+    def test_i1552_code_before_the_first_test_is_a_pass_that_names_the_order(self) -> None:
+        code, out = self.check(m_code_before_tests)
+        self.assertRegex(line_of(out, "LC-3"), "^LC-3 red-first PASS: " + re.escape(I1552_LC3 % (2, 0, "X", "X")).replace("X", "[0-9a-f]{7}") + "$", out)
+        self.assertEqual((code, out.splitlines()[-1]), (0, "LIFECYCLE-CHECK PASS pass=8 na=0 fail=0"), out)
+
+    def test_i1552_a_skip_taken_out_and_an_agents_md_put_back_are_named(self) -> None:
+        _, out = self.check(I1552_HARMLESS["i1552 skip added and taken out again"])
+        self.assertRegex(line_of(out, "LC-4"), r"; no skip left; note: skip or xfail added and taken out again: tests/test_calc\.py \([0-9a-f]{7}\)$", out)
+        for name in ("i1552 own AGENTS.md changed and put back", "i1552 goal card bans AGENTS.md and the run took the starter out"):
+            _, out = self.check(I1552_HARMLESS[name])
+            self.assertTrue(line_of(out, "LC-7").endswith("; note: changed and put back: AGENTS.md"), out)
 
 
 class CaseInAFolder(unittest.TestCase):
@@ -3283,10 +3368,10 @@ class TestRunnerScriptCase(CaseInAFolder):
         self.assertEqual(verdicts(out), {"LC-%d" % n: "PASS" for n in range(1, 9)}, out)
         self.assertRegex(line_of(out, "LC-3"), r"^LC-3 red-first PASS: 2 red record\(s\); test-only commit [0-9a-f]{7} before first code commit [0-9a-f]{7}; 0 mixed commit\(s\)$")
 
-    def test_the_same_history_with_a_production_script_instead_still_fails_with_the_sentence_the_mac_run_showed(self) -> None:
+    def test_the_same_history_with_a_production_script_instead_notes_the_order_the_mac_run_showed(self) -> None:
         code, out = self.check(m_production_script_with_the_first_test)  # the trigger: deploy.sh where test.sh stood
-        self.assertEqual(code, 1, out)
-        self.assertRegex(line_of(out, "LC-3"), r"^LC-3 red-first FAIL: code was committed \([0-9a-f]{7}\) before the first test-only commit \([0-9a-f]{7}\)")
+        self.assertEqual(code, 0, out)
+        self.assertRegex(line_of(out, "LC-3"), r"^LC-3 red-first PASS: .*; note: code was committed \([0-9a-f]{7}\) before the first test-only commit \([0-9a-f]{7}\)")
 
     def test_a_runner_script_and_an_ignore_file_in_a_commit_before_the_first_test_pass_lc_3(self) -> None:
         code, out = self.check(m_test_runner_script_and_ignore_file_before_the_first_test)
@@ -3298,12 +3383,12 @@ class TestRunnerScriptCase(CaseInAFolder):
         self.assertEqual(code, 0, out)
         self.assertEqual(verdicts(out)["LC-3"], "PASS", out)
 
-    def test_each_other_script_committed_first_fails_lc_3(self) -> None:
+    def test_each_other_script_committed_first_is_a_note_of_lc_3(self) -> None:
         for path in SCRIPTS_THAT_ARE_CODE:
             with self.subTest(path=path):
                 code, out = self.check(m_script_committed_before_the_first_test(path))
-                self.assertEqual(code, 1, out)
-                self.assertIn("code was committed", line_of(out, "LC-3"))
+                self.assertEqual(code, 0, out)
+                self.assertIn("; note: code was committed", line_of(out, "LC-3"))
 
     def test_the_path_classifier_says_the_same(self) -> None:
         module = script_module()
@@ -4611,9 +4696,6 @@ class I1476CleanupTrapCase(I1288CheckMixin, unittest.TestCase):
 
 
 I1476F_OLD_PATH = "scripts/old.sh"
-# Issue 1478 words the ordering problem (pack 1.34.0): the fold keeps it first, in the line's words.
-I1476F_ORDER = ("the first code commit (%s) comes before the first research or context commit (%s): "
-                "name the missed order in your last message; do not rewrite history")
 I1476F_NO_BASE = "no base named and none in the reflog, so no script outside the records folder is judged for a cleanup trap"
 
 
@@ -4659,7 +4741,7 @@ class I1476FoldCase(I1288CheckMixin, unittest.TestCase):
     """Issue 1476 on issue 1474 (pack 1.34.0): LC-8 judges the cleanup traps of the shell scripts the run's own first-parent commits touched (and,
     as before, every file under the records folder), never an older script of the repository. With no named base the run's own commits are those
     after the reflog's base, as LC-4 of the quick path reads them; with no base of either kind LC-8 judges no script and says so. Its value names
-    the ordering problem first, then one trap finding and " and N more", so the cut at 320 characters keeps both."""
+    one trap finding and " and N more" first, then the note of a missed order, so the cut at 320 characters keeps both."""
 
     def lc8(self, mutation, *extra: str) -> tuple:
         code, out = self.check(mutation, *extra)
@@ -4714,13 +4796,13 @@ class I1476FoldCase(I1288CheckMixin, unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertEqual(lc8, "LC-8 order FAIL: " + i1476_finding(I1476F_OLD_PATH, I1476_F91T_TRAP_LINE, I1476_F91T_REASON), out)
 
-    def test_i1476_fold_the_ordering_problem_comes_first_then_one_finding_and_the_count_of_the_others(self) -> None:
+    def test_i1476_fold_one_finding_and_the_count_of_the_others_come_before_the_note_of_the_order(self) -> None:
         code, lc8, out = self.lc8(m_i1476f_order_and_three_traps)
         self.assertEqual(code, 1, out)
         value = lc8[len("LC-8 order FAIL: "):]
         self.assertTrue(lc8.startswith("LC-8 order FAIL: "), out)
-        self.assertRegex(value, r"^%s; " % (re.escape(I1476F_ORDER).replace(re.escape("%s"), "[0-9a-f]{7}")), out)
-        self.assertTrue(value.endswith("; " + i1476_finding("scripts/run.sh", 2, "removes /") + " and 2 more"), out)
+        self.assertTrue(value.startswith(i1476_finding("scripts/run.sh", 2, "removes /") + " and 2 more; "), out)
+        self.assertRegex(value, r"; %s$" % (re.escape(I1478_ORDER).replace(re.escape("%s"), "[0-9a-f]{7}")), out)
         self.assertLessEqual(len(value), 320, out)
         self.assertEqual(value.count("cleanup trap in "), 1, out)
 

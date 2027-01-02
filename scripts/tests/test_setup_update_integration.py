@@ -650,11 +650,11 @@ class PlanLinesCase(IntBase):
         # a stage without a record: the way to turn the model off names every purpose it stops
         line = self.names_line(self.run_full(*self.DRY))
         self.assertIn("kept as the live stage has them", line)
-        self.assertIn("You export HAMH_UTILITY_MODEL=off before the update to turn run names, tags and prompt help off,", line)
+        self.assertIn("You export HAMH_UTILITY_MODEL=off before the update to turn run names, tags, prompt help and risk scoring off,", line)
         # the model off: no purpose is served
         self.seed_record(HAMH_UTILITY_MODEL="off")
         line = self.names_line(self.run_full(*self.DRY))
-        self.assertIn("off: HAMH_UTILITY_MODEL=off (kept: the stage's record). No model writes run names and tags or gives prompt help, and each run shows a short label cut from the prompt.", line)
+        self.assertIn("off: HAMH_UTILITY_MODEL=off (kept: the stage's record). No model writes run names and tags, gives prompt help or scores the risk of a delivered change, and each run shows a short label cut from the prompt.", line)
 
     def test_b668_the_run_names_line_follows_the_purpose_list_that_applies(self) -> None:
         self.with_registry(REAL_REGISTRY.read_text())
@@ -684,7 +684,15 @@ class PlanLinesCase(IntBase):
         self.drop_record()
         line = self.names_line(self.run_full(*self.DRY, HAMH_UTILITY_MODEL="haiku"))
         self.assertIn("the deploy reads HAMH_UTILITY_PURPOSES from the live stage and keeps it", line)
+        self.assertIn("run names, tags, prompt help or risk scoring.", line)
+        self.assertIn("to turn run names, tags, prompt help and risk scoring off.", line)
         self.assertNotIn("writes a short name and tags for each run", line)
+        # where the model does not run, the line names every purpose the list may hold
+        catalog = self.repo / "crates/ham-core/assets/utility-models.json"
+        catalog.write_text(catalog.read_text(encoding="utf-8").replace('"us-east-1"', '"us-west-2"'), encoding="utf-8")
+        self.git("commit", "-qam", "the model in another Region")
+        line = self.names_line(self.run_full(*self.DRY, HAMH_UTILITY_MODEL="haiku"))
+        self.assertIn("only in us-west-2. It scores the risk of each delivered change only there too.", line)
 
     def test_b812_fix_a_stage_without_a_record_gets_no_image_and_commit_comparison_and_the_plan_says_so(self) -> None:
         self.with_registry()

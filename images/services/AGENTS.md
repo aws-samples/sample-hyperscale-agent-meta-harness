@@ -2,7 +2,7 @@
 
 ## Purpose
 
-The native services the worker image of stage `direct` carries: PostgreSQL 16, MariaDB 11.4, Valkey 9 and mailpit 1.31.2.
+The native services the worker image of stage `direct` carries: PostgreSQL 16, MariaDB 11.4, Valkey 9 and mailpit 1.35.1.
 `images/worker-python/ham-services.sh` starts PostgreSQL 16 from here (`/usr/bin/postgres`, `initdb`, `psql`) and RabbitMQ from
 `images/worker-python/broker.lock`; nothing in the line starts MariaDB, Valkey or mailpit, so they are a trim candidate: dropping their
 rpm, lib and mailpit rows, the `svc` user and the build-spec version checks frees an estimated 90 to 100 MiB (mailpit alone is 26 MB) of

@@ -260,7 +260,7 @@ fn the_skills_member_stays_inside_the_requests_limits() {
         .flat_map(|s| &s.files)
         .map(|f| f.content.len())
         .sum();
-    // Pack 1.36.0 (issue 1518) is 185,074 bytes: text that said a thing twice left it. The skills have no size of their own in the protocol; the pack stays small so that it leaves the request room for the user's
+    // Pack 1.36.0 (issue 1518) is 185,074 bytes: text that said a thing twice left it. Pack 1.37.0 (issue 1552) is 185,315 bytes. The skills have no size of their own in the protocol; the pack stays small so that it leaves the request room for the user's
     // own files.
     assert!(
         total < 181 * 1024,

@@ -253,7 +253,7 @@ fn the_default_rules_state_the_environment_of_the_cloud_session() {
         "docker compose is not installed",
         "Python 3.12 with uv",
         "Node 24 with npm and pnpm",
-        "Go 1.27.1",
+        "Go 1.27.5",
         "Corretto 21 with Maven 3.9.16",
         "loopback package proxy only",
         "127.0.0.1:3128",
@@ -517,7 +517,7 @@ fn the_default_rules_say_the_session_has_rust_and_how_to_work_with_it() {
     for kept in [
         "Python 3.12 with uv",
         "Node 24 with npm and pnpm",
-        "Go 1.27.1",
+        "Go 1.27.5",
         "Corretto 21 with Maven 3.9.16",
     ] {
         assert!(installed.contains(kept), "the line keeps {kept:?}");

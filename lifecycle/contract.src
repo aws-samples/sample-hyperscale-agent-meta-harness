@@ -73,7 +73,7 @@ A how-question (design, tooling, test approach) is no record: decide it and note
    committed for you as harness: turn N. Your last message lists the NOT DONE lines, then each check as PASS or FAIL with its command and counts.
    With a card, each message that ends a prompt also says "Estimate <N> cycles; the work took <M>." Skill: lifecycle-delivery (LC-7).
 8. Self-check. Run python3 "${HAMH_ENGINE_CONFIG_ROOT:-.agents}/skills/lifecycle-check/scripts/lifecycle_check.py" (never a copy found elsewhere) and fix
-   what it names before your last message. If you cannot run it, log NOT RUN | lifecycle_check.py | <reason>. Skill: lifecycle-check (LC-8).
+   each FAIL before your last message. If you cannot run it, log NOT RUN | lifecycle_check.py | <reason>. Skill: lifecycle-check (LC-8).
 
 %% all
 Outside this checkout. An item that needs another repository, a deployment, credentials or a person is not a blocker. Do not search for it and change nothing
@@ -107,8 +107,8 @@ is unchanged, change no file, test or card, do not mark the goal complete, and a
 
 Rules for every step
 %% full auto
-- Write each record from what you saw, right after you saw it; never from memory or to match a check. If you
-  missed a step, say so in your last message. Do not backfill red records or logs.
+- Record at once what you saw, never from memory or to match a check; backfill none. Say what you
+  missed: a missed order is named in your last message and is no blocker and no failed check.
 - The estimate is a forecast: nothing stops at it and it never permits a done claim.
 %% quick
 - Write each claim from what you observed, right after you observed it; never from memory or to match a check. If you

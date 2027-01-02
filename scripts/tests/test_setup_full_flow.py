@@ -572,6 +572,7 @@ class FullRunNamesPlanCase(FullBase):
         for env, named in (({}, True), ({"HAMH_UTILITY_PURPOSES": "run-name,risk-score"}, True), ({"HAMH_UTILITY_PURPOSES": "run-name"}, False)):
             with self.subTest(env):
                 self.assertIs("scores the risk of each delivered change, which the same export turns off." in self.line_with("us-east-1", **env), named)
+                self.assertIs("It scores the risk of each delivered change only there too." in self.line_with("us-west-2", **env), named)
 
     def test_b668_an_exported_list_is_followed_where_the_model_does_not_run_too(self) -> None:
         self.with_catalog()

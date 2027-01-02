@@ -1387,7 +1387,7 @@ async fn i1510_a_report_session_whose_start_failed_after_the_invoke_is_closed_by
         mem.fail("close_messages", throttled());
     }
     for _ in 0..2 {
-        mem.fail("set_run_phase", throttled());
+        mem.fail("set_active_run_phase", throttled());
     }
     let ask = json!({"op": "start-session", "runId": RUN, "taskToken": "t2", "staged": staged(), "slice": 2});
     let ask: Op = serde_json::from_value(ask).unwrap();

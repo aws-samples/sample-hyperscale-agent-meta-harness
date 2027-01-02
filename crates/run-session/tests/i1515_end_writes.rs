@@ -18,7 +18,7 @@ use run_session::events;
 use run_session::ops::{Deps, Op, handle};
 use run_session::ports::Store;
 use serde_json::{Value, json};
-use support::fakes::Mem;
+use support::fakes::{MODEL, Mem};
 
 const RUN: &str = "01M4X3Q7R9S0V1W2X3Y4Z5A6B7";
 const MS: u64 = 1_790_000_000_000;
@@ -126,13 +126,92 @@ async fn i1504_the_write_that_blocks_a_run_stores_its_phase() {
 async fn i1515_a_run_that_is_over_is_not_told_to_be_delivering() {
     let word = [events::goal_delivering(RUN, MS)];
     let (fake, _) = table("active");
-    assert!(store(&fake).set_delivering(RUN, &word).await.unwrap());
+    let (phase, table_store) = (GoalPhase::Delivering, store(&fake));
+    let set = table_store.set_active_run_phase(RUN, phase, None, &word);
+    assert!(set.await.unwrap());
     let m = meta(&fake);
     assert_eq!(s_of(m.get("phase")).as_deref(), Some("delivering"));
     assert_eq!(n_of(m.get("version")), Some(3), "no version moves");
     assert_eq!(ids(&fake).len(), 1);
     let (fake, _) = table("blocked");
-    assert!(!store(&fake).set_delivering(RUN, &word).await.unwrap());
+    let table_store = store(&fake);
+    let set = table_store.set_active_run_phase(RUN, phase, None, &word);
+    assert!(!set.await.unwrap());
+    assert!(ids(&fake).is_empty());
+}
+
+/// Issue 1550: the phase `green` and the words of the start are one write of the real store too. On a run that is over neither stands.
+#[tokio::test]
+async fn i1550_a_run_that_is_over_is_not_told_to_be_at_work() {
+    let model = run_session::prepare::model_spec(MODEL).unwrap();
+    let words = [
+        events::goal_active(RUN, MS),
+        events::session_started(RUN, MS, Engine::CLINE, &model, false),
+    ];
+    // With and without a phase that stays: the first session's start names one, a later session's does not.
+    for keep in [None, Some(GoalPhase::Delivering)] {
+        for status in ["blocked", "complete", "paused", "stalled", "cleared"] {
+            let (fake, _) = table(status);
+            let before = s_of(meta(&fake).get("phase"));
+            let table_store = store(&fake);
+            let set = table_store.set_active_run_phase(RUN, GoalPhase::Green, keep, &words);
+            assert!(!set.await.unwrap(), "{status}, {keep:?}");
+            assert!(ids(&fake).is_empty(), "{status}: {:?}", ids(&fake));
+            assert_eq!(s_of(meta(&fake).get("phase")), before, "{status}");
+        }
+    }
+    let (fake, _) = table("active");
+    let table_store = store(&fake);
+    // The retry of a start writes the same words again: they stand once.
+    for _ in 0..2 {
+        let set = table_store.set_active_run_phase(RUN, GoalPhase::Green, None, &words);
+        assert!(set.await.unwrap());
+        assert_eq!(s_of(meta(&fake).get("phase")).as_deref(), Some("green"));
+        assert_eq!(ids(&fake), words.each_ref().map(|w| w.event_id.clone()));
+        assert_eq!(n_of(meta(&fake).get("version")), Some(3));
+    }
+}
+
+/// Issue 1550: the first session's write of `green` leaves a stored `delivering`. It still stores the words that are not there and answers that
+/// the run is active.
+#[tokio::test]
+async fn i1550_the_write_of_green_keeps_a_stored_delivering() {
+    let model = run_session::prepare::model_spec(MODEL).unwrap();
+    let words = [
+        events::goal_active(RUN, MS),
+        events::session_started(RUN, MS, Engine::CLINE, &model, false),
+    ];
+    let keep = Some(GoalPhase::Delivering);
+    let with_phase = |status: &str, phase: &str| {
+        let (fake, _) = table(status);
+        let mut item = meta(&fake);
+        item.insert("phase".into(), json!({"S": phase}));
+        fake.put(Value::Object(item));
+        fake
+    };
+    for (stored, want) in [
+        ("planning", "green"),
+        ("green", "green"),
+        ("delivering", "delivering"),
+    ] {
+        let fake = with_phase("active", stored);
+        let table_store = store(&fake);
+        // One word is stored already: the write adds the other one.
+        table_store.put_event(&words[0]).await.unwrap();
+        for _ in 0..2 {
+            let set = table_store.set_active_run_phase(RUN, GoalPhase::Green, keep, &words);
+            assert!(set.await.unwrap(), "{stored}: the run is active");
+            assert_eq!(s_of(meta(&fake).get("phase")).as_deref(), Some(want));
+            assert_eq!(s_of(meta(&fake).get("status")).as_deref(), Some("active"));
+            assert_eq!(n_of(meta(&fake).get("version")), Some(3));
+            assert_eq!(ids(&fake), words.each_ref().map(|w| w.event_id.clone()));
+        }
+    }
+    // A run that is over in the phase `delivering` gets neither.
+    let fake = with_phase("blocked", "delivering");
+    let table_store = store(&fake);
+    let set = table_store.set_active_run_phase(RUN, GoalPhase::Green, keep, &words);
+    assert!(!set.await.unwrap());
     assert!(ids(&fake).is_empty());
 }
 

@@ -1114,6 +1114,36 @@ async fn i1541_line_ends_that_git_would_change_are_no_work_of_a_session_that_nev
     assert_eq!(record["headSha"], record["baseSha"], "{record}");
 }
 
+/// Issue 1541: nor are they when the engine process could not be started. The `python3` of the check before the start leaves the lock that fails
+/// the end commit.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1541_line_ends_that_git_would_change_are_no_work_when_the_engine_cannot_be_started() {
+    let mut opts = crlf_repository();
+    opts.rules = vec![]; // their check would start the engine first
+    opts.repo_files.push((
+        "pyproject.toml",
+        "[project]\nname = \"x\"\n\n[project.optional-dependencies]\ntest = [\"i1541-never-installed\"]\n",
+    ));
+    let d = Direct::start(opts).await;
+    let bin = d.dir.join("engine-bin");
+    let engine = bin.join("fake-acp-engine");
+    std::fs::write(bin.join("python3"), "#!/bin/sh\ntouch .git/index.lock\n").unwrap();
+    std::fs::set_permissions(
+        bin.join("python3"),
+        std::fs::metadata(&engine).unwrap().permissions(),
+    )
+    .unwrap();
+    std::fs::write(&engine, "#!/no-such-interpreter\n").unwrap();
+    d.invoke().await;
+    let detail = d.summary().detail.unwrap();
+    assert!(
+        detail.contains("engine start:"),
+        "TRIGGER PRESENT: {detail}"
+    );
+    let record = end_record(&d);
+    assert_eq!(record["headSha"], record["baseSha"], "{record}");
+}
+
 /// Root invariant 9: what the engine did is in the copy of the end, also a new mode alone, and also when the session is invoked again on the tree
 /// that holds it and that second engine changes nothing.
 #[tokio::test(flavor = "multi_thread")]

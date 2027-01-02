@@ -396,7 +396,7 @@ Owned by `crates/AGENTS.md`.
   `ham doctor --json` and the three forms of `ham runs --json` (`cli::runs_answer`: one read of `Api::throttled_limits`, tried once for at most `api_multi::TIMER_DEADLINE`, of the backend `--backend` names, else of every backend at once; `updatingBackends` names the ones that update). Absent, false or unread adds nothing. `cli::say_unread` takes the
   health of the backends from before that read, so its failure names no backend.
 - The `Tests` line of a blocked run: `report::tests_of_blocked` reads it with `Api::test_report`, because there is no zip; `ham watch` asks once for its card and
-  `App::maybe_download` once per opened run (`Effect::ReadTests`), again after a failed read with the next answer about the run. The line names no file of a zip. A failed read shows nothing. A paused run has its zip and takes the line from it.
+  `App::maybe_download` once per opened run (`Effect::ReadTests`), again after a failed read with the next answer about the run, until three reads have failed; opening the run again starts over. The line names no file of a zip. A failed read shows nothing. A paused run has its zip and takes the line from it.
 - The switch of the account's Bedrock data retention mode before a start:
   `ControlPlane::put_data_retention(target, mode)` is defaulted to `None` like the read; `HttpsPlane` sends
   `PUT https://bedrock.<region>.amazonaws.com/data-retention` with `{"mode": mode}`, signed for `bedrock` with the user's own credentials, and `Backends` forwards it to the backend named.

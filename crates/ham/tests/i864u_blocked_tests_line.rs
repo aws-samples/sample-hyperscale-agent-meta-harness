@@ -250,14 +250,16 @@ async fn i1541_the_line_of_a_blocked_run_names_no_file_for_the_commands_it_count
     }
 }
 
-/// Issue 1541: a stage that did not answer is asked again with the next read of the run; a run without a report is asked about once.
+/// Issue 1541: a stage that did not answer is asked again with the next read of the run, three times at most; a run without a report is asked
+/// about once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn i1541_the_terminal_app_asks_again_for_a_report_it_could_not_read() {
     use std::sync::atomic::Ordering;
     let fake = Fake::start().await;
     for (label, with_report, down, asked) in [
-        ("i1541-again", true, true, 2),
-        ("i1541-once", false, false, 1),
+        ("i1541-again", true, 1, 2),
+        ("i1541-once", false, 0, 1),
+        ("i1541-never", true, usize::MAX, 3),
     ] {
         let run = blocked(&fake, label, with_report).await;
         let plane = HttpsPlane::new(&fake.endpoint, Signer::new(REGION, creds())).unwrap();
@@ -273,7 +275,7 @@ async fn i1541_the_terminal_app_asks_again_for_a_report_it_could_not_read() {
             while let Some(e) = todo.pop() {
                 let read = matches!(e, Effect::ReadTests { .. });
                 reads += usize::from(read);
-                let fails = u32::from(read && down && reads == 1);
+                let fails = u32::from(read && reads <= down);
                 fake.faults.v1_fail_from.store(fails, Ordering::SeqCst);
                 let answer = perform(&api, &dir, e).await;
                 fake.faults.v1_fail_from.store(0, Ordering::SeqCst);
@@ -284,5 +286,15 @@ async fn i1541_the_terminal_app_asks_again_for_a_report_it_could_not_read() {
             todo = app.tick();
         }
         assert_eq!(reads, asked, "{label}");
+        // Who opens the run again gets another try, also without another run in between; an answer that came stays.
+        todo.extend(app.open_run(&run));
+        let mut read = false;
+        while let Some(e) = todo.pop() {
+            read |= matches!(e, Effect::ReadTests { .. });
+            if let Some(m) = perform(&api, &dir, e).await {
+                todo.extend(app.update(m));
+            }
+        }
+        assert_eq!(read, asked == 3, "{label} opened again");
     }
 }

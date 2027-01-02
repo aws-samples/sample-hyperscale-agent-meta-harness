@@ -125,6 +125,16 @@ class ClonedQuickCase(Base):
         self.assertNotIn("test_old.py", out)
         self.assertNotIn(self.repos.old_delete[:7], lc4(out))
 
+    def test_i1552_a_skip_the_quick_run_took_out_again_is_a_note_beside_a_skip_of_the_base(self) -> None:
+        # The reflog's base holds a skip of its own: read from any other start, the diff would show it as one the run left.
+        self.repos.quick_commit()
+        for text, subject in ((SKIPPED, "Park a test"), (TEST_FIX, "Run it again")):
+            write(self.repos.repo, {"tests/test_calc.py": text})
+            self.repos.commit(self.repos.repo, subject + "\n\n" + BODY + "\nFlow: quick")
+        code, out = run(self.repos.repo)
+        self.assertRegex(lc4(out), r"^LC-4 tests-kept PASS: .*; note: skip or xfail added and taken out again: tests/test_calc\.py ")
+        self.assertEqual(code, 0, out)
+
 
 class NoReflogCase(Base):
     def test_i1171_the_base_option_limits_lc4_on_the_quick_path(self) -> None:

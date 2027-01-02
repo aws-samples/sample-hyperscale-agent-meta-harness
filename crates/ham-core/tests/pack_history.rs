@@ -980,7 +980,7 @@ fn the_pack_is_version_1_27_0_and_its_contract_puts_the_records_in_the_hidden_fo
     // the contract is unchanged. Pack 1.33.0: the research and loop habits, a goal path limit in the Records paragraph and
     // LC-7, fenced code in LC-1; the records stay in the hidden folder. Pack 1.34.0 (issues 1474, 1476 and 1478): LC-8 and LC-3 over the run's own
     // first-parent commits, the cleanup-trap rule of LC-8, the contract's temp-folder bullet, the LC-8 order text and research item 8.
-    assert_eq!(pack::version(), "1.36.0");
+    assert_eq!(pack::version(), "1.37.0");
     assert!(pack::CONTRACT.contains(".ham/lifecycle/GOAL.md"));
     assert!(!pack::CONTRACT.contains("docs/lifecycle"));
 }
@@ -1970,7 +1970,7 @@ fn i1442_the_history_names_the_1_31_0_texts_and_an_install_replaces_them() {
 #[test]
 fn i1447_the_history_names_the_1_32_0_texts_and_an_install_replaces_them() {
     // Pack 1.34.0 (issues 1474 and 1476) keeps the 1.32.0 entries.
-    assert_eq!(pack::version(), "1.36.0");
+    assert_eq!(pack::version(), "1.37.0");
     for (label, old) in [("auto", OLD_AUTO_1_32_0), ("full", OLD_FULL_1_32_0)] {
         assert_eq!(
             History::pack().earlier_version("AGENTS.md", old.as_bytes()),
@@ -2098,7 +2098,7 @@ const OLD_CHECK_SKILL_1_33_0: &str =
 
 #[test]
 fn i1476_an_install_replaces_an_unedited_1_33_0_text_of_each_changed_file() {
-    assert_eq!(pack::version(), "1.36.0");
+    assert_eq!(pack::version(), "1.37.0");
     for (label, old) in [
         ("auto", OLD_AUTO_1_33_0),
         ("full", OLD_FULL_1_33_0),
@@ -2175,7 +2175,7 @@ fn i1476_an_install_replaces_an_unedited_1_33_0_text_of_each_changed_file() {
 // copy is kept.
 #[test]
 fn i1478_the_history_names_the_1_33_0_texts_and_an_install_replaces_them() {
-    let new_line = "name the missed order in your last message; do not rewrite history";
+    let new_line = "a missed order is named in your last message";
     let item_8 = "8. On the eight steps, a request that already decides the design";
     for (skill, file, old, new) in [
         (
@@ -2219,7 +2219,14 @@ fn i1478_the_history_names_the_1_33_0_texts_and_an_install_replaces_them() {
     }
 }
 
-// Pack 1.35.0 (issue 1442, the open part) changed one sentence of the `auto` and `full` texts and one line of the delivery skill. Each 1.34.0 text is the new one with those words put back, and its SHA-256 shows it. A machine that holds an unedited copy gets the
+const OLD_AUTO_1_36_0: &str =
+    include_str!("../../../fixtures/lifecycle/pack-earlier/1.36.0-AGENTS.md.txt");
+const OLD_FULL_1_36_0: &str =
+    include_str!("../../../fixtures/lifecycle/pack-earlier/1.36.0-AGENTS-full.md.txt");
+const OLD_RESEARCH_1_36_0: &str =
+    include_str!("../../../fixtures/lifecycle/pack-earlier/1.36.0-lifecycle-research-SKILL.md.txt");
+
+// Pack 1.35.0 (issue 1442, the open part) changed one sentence of the `auto` and `full` texts and one line of the delivery skill. Each 1.34.0 text is that of 1.36.0 (the skill: the new one) with those words put back, and its SHA-256 shows it. A machine that holds an unedited copy gets the
 // new text from `ham rules init`, and an edited copy is kept.
 #[test]
 fn i1442_an_install_replaces_an_unedited_1_34_0_text() {
@@ -2246,7 +2253,12 @@ fn i1442_an_install_replaces_an_unedited_1_34_0_text() {
         ),
     ] {
         let new = pack::contract_text(flow);
-        let old = back(new, words);
+        let last = if flow == LifecycleFlow::Auto {
+            OLD_AUTO_1_36_0
+        } else {
+            OLD_FULL_1_36_0
+        };
+        let old = back(last, words);
         assert_eq!(sha(old.as_bytes()), want, "{}", flow.word());
         let dir = scratch(&format!("i1442-rule-{}", flow.word()));
         let rule = dir.join(pack::CONTRACT_RULE);
@@ -2277,4 +2289,36 @@ fn i1442_an_install_replaces_an_unedited_1_34_0_text() {
         pack::install_skill_file(&skills, skill, "SKILL.md", new).unwrap(),
         Installed::Updated { was }
     );
+}
+
+// Pack 1.37.0 (issue 1552) says in the contract and the research skill that a missed order is no blocker. An unedited 1.36.0 text is replaced by
+// `ham rules init`, and an edited one is kept.
+#[test]
+fn i1552_an_install_replaces_an_unedited_1_36_0_text_and_keeps_an_edited_one() {
+    let cases = |old: &str| {
+        let was = "1.36.0".to_string();
+        [
+            (old.to_string(), Installed::Updated { was }),
+            (format!("{old}\n- mine\n"), Installed::KeptEdited),
+        ]
+    };
+    for (flow, old) in [
+        (LifecycleFlow::Auto, OLD_AUTO_1_36_0),
+        (LifecycleFlow::Full, OLD_FULL_1_36_0),
+    ] {
+        let dir = scratch(&format!("i1552-rule-{}", flow.word()));
+        for (text, want) in cases(old) {
+            write(&dir.join(pack::CONTRACT_RULE), &text);
+            let got = pack::install_rule(&dir, pack::CONTRACT_RULE, pack::contract_text(flow));
+            assert_eq!(got.unwrap(), want, "{}", flow.word());
+        }
+    }
+    let skill = "lifecycle-research";
+    let new = pack_text(".agents/skills/lifecycle-research/SKILL.md");
+    let skills = scratch("i1552-research");
+    for (text, want) in cases(OLD_RESEARCH_1_36_0) {
+        write(&skills.join(skill).join("SKILL.md"), &text);
+        let got = pack::install_skill_file(&skills, skill, "SKILL.md", new);
+        assert_eq!(got.unwrap(), want);
+    }
 }

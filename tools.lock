@@ -14,7 +14,7 @@ targets = ["aarch64-apple-darwin", "aarch64-unknown-linux-gnu", "aarch64-unknown
 # Node runs in [containers].node through scripts/node.sh (an older host has glibc 2.26 < 2.28), or, in its direct mode, on a host whose
 # node prints v<host_node> and whose pnpm prints the pnpm below (NODE_SH_MODE, issue 1448).
 # host_node equals the worker image's Node, the node rows of images/tools/lang/lang.lock.
-host_node = "24.21.0"
+host_node = "24.24.0"
 pnpm = "12.29.0"
 pnpm_integrity = "sha512-3q6a4pKKUXx0tiL0aCmoYSZcAk2KJvCQDVUaiU8CaVG4w6i/oJzM2hUtNUra4p/eozZn9nrWsZwHlFClI5oocQ=="
 aws_cdk = "2.1143.0"

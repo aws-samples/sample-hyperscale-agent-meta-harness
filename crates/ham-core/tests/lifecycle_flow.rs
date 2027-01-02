@@ -130,8 +130,8 @@ const OLD_CHECK_SKILL_1_23_0: &str =
 const PINS: [(LifecycleFlow, usize, &str); 3] = [
     (
         LifecycleFlow::Full,
-        10815,
-        "260d846982d04ce066e3601e747e7c277b2114331a99583e290055d1f841721d",
+        10811,
+        "c51b43033dc69efe591811772a16c9c7739e2f71488feddd9f2e316d3c37852f",
     ),
     (
         LifecycleFlow::Quick,
@@ -140,8 +140,8 @@ const PINS: [(LifecycleFlow, usize, &str); 3] = [
     ),
     (
         LifecycleFlow::Auto,
-        13471,
-        "b7f15f52f33e7c4439072920641db9cb7b304061e6daee741913d5d5be0d5160",
+        13467,
+        "8f6f3d19d2d01ecded8a9a299f4b453be3d68d9cc1d8dad5e4159d4cff3a4d05",
     ),
 ];
 
@@ -597,7 +597,7 @@ fn the_pack_is_version_1_27_0_and_its_contract_is_the_auto_text() {
     // the file the harness keeps it in. Pack 1.29.0 (issue 1348): a test a run adds passes without the .ham records and the git history. Pack 1.32.0
     // keeps the contract texts; pack 1.33.0 (issue 1442) ends the Records paragraph with the path-limit sentence; pack
     // 1.34.0 (issues 1474, 1476 and 1478) adds the bullet on temp folders in scripts.
-    assert_eq!(pack::version(), "1.36.0");
+    assert_eq!(pack::version(), "1.37.0");
     let lock: serde_json::Value = serde_json::from_str(pack::LOCK).unwrap();
     assert_eq!(
         lock["files"]["AGENTS.md"].as_str(),
@@ -1391,7 +1391,7 @@ fn i1262_rules_init_replaces_an_unedited_1_25_0_copy_and_keeps_an_edited_one() {
     // Pack 1.27.0 changes no contract text and no delivery skill of 1.26.0, so the 1.25.0 texts are still the earlier
     // texts this case reads; pack 1.28.0 (issue 1301) adds the 1.27.0 texts and keeps them, and 1.29.0 (issue 1348) the 1.28.0 texts; 1.32.0,
     // 1.33.0 and 1.34.0 (issues 1474, 1476 and 1478) keep them all.
-    assert_eq!(pack::version(), "1.36.0");
+    assert_eq!(pack::version(), "1.37.0");
     for (label, old) in [("auto", OLD_AUTO_1_25_0), ("full", OLD_FULL_1_25_0)] {
         assert_eq!(
             History::pack().earlier_version("AGENTS.md", old.as_bytes()),
@@ -1468,7 +1468,7 @@ const OLD_QUICK_1_27_0: &str =
 #[test]
 fn d1301fix_rules_init_replaces_an_unedited_1_27_0_copy_and_keeps_an_edited_one() {
     // Issue 1301: the 1.27.0 texts joined the history by hash only, and this case feeds them through it (packs 1.29.0 to 1.34.0 keep them).
-    assert_eq!(pack::version(), "1.36.0");
+    assert_eq!(pack::version(), "1.37.0");
     for (label, old, digest) in [
         (
             "auto",
@@ -1587,7 +1587,7 @@ fn i1348_rules_init_replaces_an_unedited_1_28_0_copy_and_keeps_an_edited_one() {
     // the self-check and the check and delivery skills, and pack 1.33.0 the contract, the
     // self-check and the check, delivery, research and loop skills, and pack 1.34.0 (issues 1474, 1476 and 1478) the contract, the self-check and the
     // check, build-and-test and research skills, so these texts are still the 1.28.0 ones.
-    assert_eq!(pack::version(), "1.36.0");
+    assert_eq!(pack::version(), "1.37.0");
     for (label, old) in [
         ("auto", OLD_AUTO_1_28_0),
         ("full", OLD_FULL_1_28_0),

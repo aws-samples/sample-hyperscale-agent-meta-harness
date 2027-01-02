@@ -8,9 +8,9 @@
 use crate::support;
 
 use harness_protocol::api::v1::StartWhen;
-use harness_protocol::direct::DirectOutcome;
+use harness_protocol::direct::{DirectOutcome, s3};
 use harness_protocol::envelope::{Envelope, EventType, Payload};
-use harness_protocol::goal::GoalStatus;
+use harness_protocol::goal::{GoalPhase, GoalStatus};
 use harness_protocol::messages::{MessageMode, SendMessageRequest};
 use harness_protocol::orchestration::ExecutionEnd;
 use harness_protocol::store::AgentStatus;
@@ -282,6 +282,222 @@ async fn i1515_the_events_of_the_delivery_stand_only_on_a_delivered_run() {
             at += 1;
         }
         assert!(lost > 0, "TRIGGER PRESENT: {other:?}");
+    }
+}
+
+/// Issue 1550: the engine did not start, and the run is blocked before `start-session`, which invoked the session, has made its own last calls.
+/// From then on nothing says that the run is at work: the store puts a late event behind the end, and `ham` would exit 10 in place of 12.
+#[tokio::test]
+async fn i1550_a_start_that_outlives_its_run_does_not_say_that_it_is_at_work() {
+    let mut late = 0;
+    for at in 1.. {
+        let mem = Mem::default();
+        mem.seed(repo_target(), "Add percent_change(a, b)", MODEL);
+        mem.put_summary(&summary(DirectOutcome::StoppedSetupFailed, None, false));
+        mem.step_calls();
+        let ask =
+            json!({"op": "start-session", "runId": RUN, "taskToken": "t", "staged": staged()});
+        let mut start = Box::pin(call(&mem, ask));
+        if polls(&mut start, at).await.is_some() {
+            break;
+        }
+        if mem.turn().is_none_or(|t| t.invoked_at.is_none()) {
+            continue;
+        }
+        late += 1;
+        let session = json!({"turn": turn_output(false), "failure": {}});
+        let plan =
+            json!({"op": "plan-delivery", "runId": RUN, "staged": staged(), "session": session});
+        let plan = call(&mem, plan).await.unwrap();
+        call(&mem, blocked_op(&plan)).await.unwrap();
+        let written = mem.event_writes().len();
+        polls(&mut start, usize::MAX).await;
+        let behind = &mem.event_writes()[written..];
+        assert!(behind.is_empty(), "start-session at call {at}: {behind:?}");
+        assert_eq!(mem.run().status, GoalStatus::Blocked);
+        assert_eq!(mem.agent().unwrap().status, AgentStatus::Stopped);
+    }
+    assert!(late > 0, "TRIGGER PRESENT");
+}
+
+fn start_op() -> Value {
+    json!({"op": "start-session", "runId": RUN, "taskToken": "t2", "staged": staged()})
+}
+
+/// The run is at work or delivers: its session was not ended, and the two words of the start stand once each.
+fn announced_once(mem: &Mem, case: &str) {
+    assert!(mem.stops().is_empty(), "{case}: the session was ended");
+    assert_eq!(mem.agent().unwrap().status, AgentStatus::Running, "{case}");
+    let mut at_work = told(mem, EventType::GoalStatus);
+    at_work.retain(|v| v["phase"] == json!("green"));
+    assert_eq!(at_work.len(), 1, "{case}: {at_work:?}");
+    assert_eq!(told(mem, EventType::SessionStarted).len(), 1, "{case}");
+}
+
+/// A run whose session was invoked and wrote its work, and whose start failed at its announcement: the phase is still `planning`.
+async fn unannounced() -> Mem {
+    let mem = Mem::default();
+    mem.seed(repo_target(), "Add percent_change(a, b)", MODEL);
+    mem.put_bundle();
+    mem.put_summary(&summary(DirectOutcome::ReportedDone, None, true));
+    for _ in 0..2 {
+        mem.fail("set_active_run_phase", throttled());
+    }
+    call(&mem, start_op()).await.unwrap_err();
+    assert!(mem.turn().unwrap().invoked_at.is_some());
+    assert_eq!(mem.run().phase, GoalPhase::Planning, "TRIGGER PRESENT");
+    assert!(mem.events().is_empty(), "TRIGGER PRESENT");
+    mem
+}
+
+/// Issue 1550: a start that is asked again for an invoked session leaves the phase as it is when the run delivers, whether the delivery began
+/// before it or comes in front of any of its calls.
+#[tokio::test]
+async fn i1550_a_repeated_start_leaves_a_delivering_run_as_it_is() {
+    for at in 0.. {
+        let mem = worked().await;
+        mem.step_calls();
+        let mut start = Box::pin(call(&mem, start_op()));
+        if polls(&mut start, at).await.is_some() {
+            assert!(at > 1, "TRIGGER PRESENT");
+            break;
+        }
+        call(&mem, plan_op()).await.unwrap();
+        let ack = polls(&mut start, usize::MAX).await.unwrap().unwrap();
+        assert_eq!(ack["alreadyInvoked"], true, "at call {at}: {ack}");
+        assert_eq!(mem.run().phase, GoalPhase::Delivering, "at call {at}");
+    }
+}
+
+/// Issue 1550: the run is delivered in front of any call of a repeated start. Its machine may still make the test report (issue 1527), and who
+/// ends the run ends the session, so the repeated start does not.
+#[tokio::test]
+async fn i1550_a_repeated_start_does_not_end_the_session_of_a_delivered_run() {
+    for announced in [true, false] {
+        for at in 1.. {
+            let mem = if announced {
+                worked().await
+            } else {
+                unannounced().await
+            };
+            mem.step_calls();
+            let mut start = Box::pin(call(&mem, start_op()));
+            if polls(&mut start, at).await.is_some() {
+                assert!(at > 1, "TRIGGER PRESENT");
+                break;
+            }
+            mem.set_run_status_raw(GoalStatus::Complete);
+            polls(&mut start, usize::MAX).await;
+            let case = format!("announced {announced}, at call {at}");
+            assert!(mem.stops().is_empty(), "{case}: the session was ended");
+        }
+    }
+}
+
+/// Issue 1550: the same when the announcement of the first attempt failed, so the repeated start reads `planning`. It makes that announcement
+/// good, and a delivery in front of any of its calls stays.
+#[tokio::test]
+async fn i1550_a_repeated_start_that_reads_planning_keeps_a_delivery() {
+    for at in 0.. {
+        let mem = unannounced().await;
+        mem.step_calls();
+        let case = format!("at call {at}");
+        let mut start = Box::pin(call(&mem, start_op()));
+        if polls(&mut start, at).await.is_some() {
+            assert!(at > 1, "TRIGGER PRESENT");
+            assert_eq!(mem.run().phase, GoalPhase::Green, "no delivery");
+            announced_once(&mem, "no delivery");
+            break;
+        }
+        call(&mem, plan_op()).await.unwrap();
+        let ack = polls(&mut start, usize::MAX).await.unwrap().unwrap();
+        assert_eq!(ack["alreadyInvoked"], true, "{case}: {ack}");
+        assert_eq!(mem.run().phase, GoalPhase::Delivering, "{case}");
+        announced_once(&mem, &case);
+    }
+}
+
+/// Issue 1550: the same for the first start, whose session can end as soon as it was invoked.
+#[tokio::test]
+async fn i1550_a_first_start_keeps_a_delivery_that_came_before_its_announcement() {
+    let mut early = 0;
+    for at in 1.. {
+        let mem = Mem::default();
+        mem.seed(repo_target(), "Add percent_change(a, b)", MODEL);
+        mem.put_bundle();
+        mem.put_summary(&summary(DirectOutcome::ReportedDone, None, true));
+        mem.step_calls();
+        let mut start = Box::pin(call(&mem, start_op()));
+        if polls(&mut start, at).await.is_some() {
+            assert_eq!(mem.run().phase, GoalPhase::Green, "no delivery");
+            break;
+        }
+        if mem.invocations().is_empty() {
+            continue;
+        }
+        early += 1;
+        let case = format!("at call {at}");
+        call(&mem, plan_op()).await.unwrap();
+        polls(&mut start, usize::MAX).await.unwrap().unwrap();
+        assert_eq!(mem.run().phase, GoalPhase::Delivering, "{case}");
+        announced_once(&mem, &case);
+    }
+    assert!(early > 0, "TRIGGER PRESENT");
+}
+
+/// Issue 1550: a repair session starts on the `delivering` of the delivery that was refused and turns it to `green`. A start of it that is asked
+/// again leaves the `delivering` of its own delivery.
+#[tokio::test]
+async fn i1550_a_repair_session_turns_delivering_to_green() {
+    let mut start_two = start_op();
+    start_two["slice"] = json!(2);
+    let mut plan_two = plan_op();
+    plan_two["session"]["turn"]["turn"] = json!(2);
+    plan_two["loop"] = json!({"slice": 2});
+    for at in 0.. {
+        let mem = worked().await;
+        call(&mem, plan_op()).await.unwrap();
+        assert_eq!(mem.run().phase, GoalPhase::Delivering, "TRIGGER PRESENT");
+        let plan = json!({"slice": 2, "engineS": 600, "last": true, "baseSha": BASE, "sessionsBefore": 1, "plannedAtMs": T0,
+            "restore": {"kind": "bundle", "key": s3::bundle_key_t(RUN, 1), "head": HEAD},
+            "secretFindings": [{"ruleId": "generic-api-key", "path": "a.md", "line": 3, "commit": HEAD}]});
+        let plan = serde_json::to_vec(&plan).unwrap();
+        mem.put_blob(&s3::slice_record_key(RUN, 2), plan);
+        call(&mem, start_two.clone()).await.unwrap();
+        assert_eq!(mem.run().phase, GoalPhase::Green);
+        mem.put_bundle_t(2);
+        mem.put_summary_t(2, &summary(DirectOutcome::ReportedDone, None, true));
+        mem.step_calls();
+        let mut start = Box::pin(call(&mem, start_two.clone()));
+        if polls(&mut start, at).await.is_some() {
+            assert!(at > 1, "TRIGGER PRESENT");
+            break;
+        }
+        call(&mem, plan_two.clone()).await.unwrap();
+        polls(&mut start, usize::MAX).await.unwrap().unwrap();
+        assert_eq!(mem.run().phase, GoalPhase::Delivering, "at call {at}");
+    }
+}
+
+/// Issue 1550: the run delivers without the words of its start, whose announcement failed, and is blocked in front of any call of the repeated
+/// start: no word of it lands behind the end.
+#[tokio::test]
+async fn i1550_a_repeated_start_writes_no_word_behind_the_end() {
+    for at in 1.. {
+        let mem = unannounced().await;
+        let plan = call(&mem, plan_op()).await.unwrap();
+        mem.step_calls();
+        let mut start = Box::pin(call(&mem, start_op()));
+        if polls(&mut start, at).await.is_some() {
+            assert!(at > 1, "TRIGGER PRESENT");
+            break;
+        }
+        call(&mem, blocked_op(&plan)).await.unwrap();
+        let written = mem.event_writes().len();
+        polls(&mut start, usize::MAX).await;
+        let behind = &mem.event_writes()[written..];
+        assert!(behind.is_empty(), "at call {at}: {behind:?}");
+        assert_eq!(mem.run().status, GoalStatus::Blocked);
     }
 }
 

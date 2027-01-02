@@ -748,25 +748,6 @@ async fn a_pin_that_cannot_be_set_for_want_of_a_run_item_is_invalid_and_other_er
 }
 
 #[tokio::test]
-async fn the_phase_is_set_by_name() {
-    let r = json10(vec![(200, "{}"), (500, DDB_500)]);
-    let s = ddb(&r);
-    s.set_run_phase(RUN, GoalPhase::Green).await.unwrap();
-    assert_eq!(
-        s.set_run_phase(RUN, GoalPhase::Delivering)
-            .await
-            .unwrap_err()
-            .error_type(),
-        "RunSessionUnavailable"
-    );
-    let b = &bodies(&r)[0];
-    assert_eq!(b["UpdateExpression"], "SET #phase = :p");
-    assert_eq!(b["ConditionExpression"], "attribute_exists(PK)");
-    assert_eq!(b["ExpressionAttributeNames"]["#phase"], "phase");
-    assert_eq!(b["ExpressionAttributeValues"][":p"], json!({"S": "green"}));
-}
-
-#[tokio::test]
 async fn a_default_pin_is_replaced_only_while_it_is_still_the_stored_pin() {
     // Issue 654: a retry that runs on the microVM replaces the `DEFAULT` pin an Instances attempt left; another attempt that replaced it first wins.
     let mut pinned = run_json();
@@ -807,18 +788,30 @@ async fn a_default_pin_is_replaced_only_while_it_is_still_the_stored_pin() {
 async fn the_phase_of_an_active_run_is_set_only_while_the_run_is_active() {
     // Issue 654: `start-session` writes the phase after its last read of the run; the condition keeps a discard that lands in between from being
     // marked green.
-    let r = json10(vec![(200, "{}"), (400, CCF), (500, DDB_500)]);
+    let r = json10(vec![
+        (200, "{}"),
+        (400, &cancelled(&["ConditionalCheckFailed"])),
+        (500, DDB_500),
+    ]);
     let s = ddb(&r);
-    assert!(s.set_active_run_phase(RUN, GoalPhase::Green).await.unwrap());
-    assert!(!s.set_active_run_phase(RUN, GoalPhase::Green).await.unwrap());
+    assert!(
+        s.set_active_run_phase(RUN, GoalPhase::Green, None, &[])
+            .await
+            .unwrap()
+    );
+    assert!(
+        !s.set_active_run_phase(RUN, GoalPhase::Green, None, &[])
+            .await
+            .unwrap()
+    );
     assert_eq!(
-        s.set_active_run_phase(RUN, GoalPhase::Green)
+        s.set_active_run_phase(RUN, GoalPhase::Green, None, &[])
             .await
             .unwrap_err()
             .error_type(),
         "RunSessionUnavailable"
     );
-    let b = &bodies(&r)[0];
+    let b = &bodies(&r)[0]["TransactItems"][0]["Update"];
     assert_eq!(b["UpdateExpression"], "SET #phase = :p");
     assert_eq!(b["ConditionExpression"], "#status = :active");
     assert_eq!(b["ExpressionAttributeNames"]["#phase"], "phase");

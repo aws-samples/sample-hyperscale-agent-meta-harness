@@ -10,7 +10,7 @@ version: 0.2
 env:
   variables:
     # Built from the source of the tools.lock version with the Go toolchain of images/tools/gitleaks.lock; the build is reproducible, so its SHA-256 is a pin.
-    GITLEAKS_SHA256: c1e5d7312000dc63d44357fd290e5cd50d1ad2de071ca2f9fd2fd7e8df9944cd
+    GITLEAKS_SHA256: ec1b10cad875c3a9a9b9e12b939bca0afd4148f7630b4da6630f108f3ddb3100
     IMAGE_MAX_MB: "600"
 phases:
   pre_build:

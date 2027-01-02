@@ -6,6 +6,24 @@ The root `VERSION` file supplies the version shown on every terminal screen as `
 
 ## [Unreleased]
 
+## [5.88] - 2027-01-02
+
+### Changed
+
+- Sessions use Go 1.27.5, Node 24.24.0 with npm 11.21.3, PostgreSQL 16.16 (also the offline image `postgres:16`), Valkey 9.0.9, Podman 6.2.1 and Mailpit 1.35.1. Maven stays at 3.9.16. Update the stage.
+
+### Fixed
+
+- A run with finished work no longer ends as stopped because it saved code before its research notes or before its first test. The self-check now names the missed order and does not fail for it. Update `ham`. The update replaces the files of your rules pack that you have not edited.
+
+- When the engine of a run never starts, `ham watch` always exits with code 12. Before, it could exit with 10, the code of a run that is still at work, when the start and the end of the run came at the same moment. Update the stage.
+
+- When the engine program itself cannot start, line endings that Git converts no longer make the run appear as complete. Update the stage.
+
+- When a run moves a submodule to another commit, the delivery holds that change, also when `.gitmodules` sets `ignore = all` or Git hides the change. A commit that exists only inside the submodule and was not pushed is still not delivered. Update the stage.
+
+- If the terminal app cannot read the test report of a blocked run, it stops after three attempts. Open the run again to try again. Update `ham`.
+
 ## [5.87] - 2027-01-01
 
 ### Added

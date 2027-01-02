@@ -52,8 +52,14 @@ fn beside(fake: &Fake, first: &str) {
         .next()
         .map(|(k, v)| (k.clone(), v.clone()))
         .unwrap();
+    // One character that `first` does not have there, so no made-up id is the id of `first`.
+    let other = if first.as_bytes()[22] == b'0' {
+        '1'
+    } else {
+        '0'
+    };
     for n in 1..250 {
-        let id = format!("{}{n:03}", &first[..23]);
+        let id = format!("{}{other}{n:03}", &first[..22]);
         let (mut run, mut item) = (run.clone(), item.clone());
         run.run_id.clone_from(&id);
         item.run_id.clone_from(&id);

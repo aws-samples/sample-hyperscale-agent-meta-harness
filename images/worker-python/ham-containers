@@ -64,7 +64,7 @@ PYTHON = "/usr/bin/python3.12"
 SUBID_START = 200000
 SUBID_COUNT = 65536
 API_VERSION = "1.44"
-LIBPOD_API_VERSION = "6.1.4"  # the pinned podman-static release (containers.lock); a test keeps the two equal
+LIBPOD_API_VERSION = "6.2.1"  # the pinned podman-static release (containers.lock); a test keeps the two equal
 ENGINE_ENV = {
     "DOCKER_HOST": "unix:///var/run/docker.sock",
     "CONTAINER_HOST": "unix:///var/run/docker.sock",

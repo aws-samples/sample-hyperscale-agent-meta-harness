@@ -37,6 +37,7 @@ use harness_protocol::direct::{
     MAX_STATE_MESSAGE_BYTES, REPORT_SKIPPED_NO_TIME, TestReport, TestReportStatus,
     TestReportSummary, banned_claim_word, head_chars, message_preview, report_not_ready_reason, s3,
 };
+use harness_protocol::goal::GoalPhase;
 use harness_protocol::output_pins::{OutputPin, OutputPins};
 use harness_protocol::research::ThirdPartyMode;
 use harness_protocol::runtime::TurnOutcome;
@@ -1447,7 +1448,9 @@ async fn tell_delivering<S: Store>(
         events::artifact_ready(run_id, planned_at_ms, slice, &ready),
         events::goal_delivering(run_id, planned_at_ms),
     ];
-    store.set_delivering(run_id, &words).await?;
+    store
+        .set_active_run_phase(run_id, GoalPhase::Delivering, None, &words)
+        .await?;
     Ok(())
 }
 

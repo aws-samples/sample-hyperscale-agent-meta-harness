@@ -1194,3 +1194,5 @@ mod i1525_nested_runs;
 mod i1543_result_files;
 
 mod i1531_codex_system_error;
+
+mod i1549_ignored_submodule;

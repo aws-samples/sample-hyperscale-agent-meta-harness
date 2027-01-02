@@ -17,7 +17,7 @@ while read -r _ rel _ _ sha; do
   echo "CONTAINERS-CHECK OK /opt/harness/containers/$rel $sha"
 done < <(awk '$1 == "member" && $3 == "arm64"' "$lock")
 # The output goes to a variable first: under pipefail a reader that exits early (grep -q) can make the writer exit 141.
-out=$(run --entrypoint /opt/harness/containers/bin/podman "$img" --version); grep -q 'podman version 6\.1\.4' <<<"$out"
+out=$(run --entrypoint /opt/harness/containers/bin/podman "$img" --version); grep -q 'podman version 6\.2\.1' <<<"$out"
 out=$(run --entrypoint /opt/harness/containers/bin/crun "$img" --version); grep -q 'crun version' <<<"$out"
 out=$(run --entrypoint /opt/harness/containers/lib/netavark "$img" --version); grep -q netavark <<<"$out"
 run --entrypoint sh "$img" -c 'test -x /opt/harness/bin/ham-containers && test -x /opt/harness/bin/docker && test -x /opt/harness/containers/lib/pasta && test -s /opt/harness/containers/images/postgres-16.rootfs.tar.xz && test -s /opt/harness/containers/images/postgres-16.config.json && test -s /etc/containers/policy.json'

@@ -268,10 +268,26 @@ fn git_command(dir: &Path, args: &[&str]) -> Command {
 /// [`git_command`] for arguments of any kind, a path that is no UTF-8 text among them.
 fn git_command_of<S: AsRef<std::ffi::OsStr>>(dir: &Path, args: &[S]) -> Command {
     let mut cmd = Command::new("git");
-    cmd.args(GIT_GUARDS).args(args);
+    guarded_args(&mut cmd, args);
     clean_git_env(&mut cmd);
     cmd.current_dir(dir);
     cmd
+}
+
+/// [`GIT_GUARDS`] and the call's own arguments. Issue 1549: a call that lists differences names a submodule whose commit moved whatever
+/// `.gitmodules` says (`ignore = all` hides it, and git lets no `-c` setting for all submodules outrank that file). `status` is left as it is:
+/// it names a staged move by itself, and with the option it would also name an edit inside a submodule, which no commit can take.
+fn guarded_args<S: AsRef<std::ffi::OsStr>>(cmd: &mut Command, args: &[S]) {
+    let lists = args.first().is_some_and(|a| {
+        ["diff", "diff-index", "diff-tree"]
+            .iter()
+            .any(|n| a.as_ref() == *n)
+    });
+    let (name, rest) = args.split_at(usize::from(lists));
+    cmd.args(GIT_GUARDS)
+        .args(name)
+        .args(lists.then_some("--ignore-submodules=none"))
+        .args(rest);
 }
 
 /// The environment of every agentd git call: only the variables of [`passes_to_git`], no system or global configuration, no prompt.
@@ -297,7 +313,8 @@ fn git_command_outside(dir: &Path, args: &[&str]) -> Command {
         return git_command(dir, args);
     }
     let mut cmd = Command::new("git");
-    cmd.arg("-C").arg(dir).args(GIT_GUARDS).args(args);
+    cmd.arg("-C").arg(dir);
+    guarded_args(&mut cmd, args);
     clean_git_env(&mut cmd);
     cmd.current_dir("/");
     cmd
@@ -1939,7 +1956,7 @@ pub struct MissedEdits {
     /// The files whose content differs from HEAD although the engine's index showed no change: committed in `commit`.
     pub committed: Vec<String>,
     /// The paths left as HEAD holds them: a file HEAD has and the work tree lacks, whose removal the index did not show (an entry behind
-    /// the skip-worktree or the assume-unchanged bit), and an entry that is no file and no link (a submodule).
+    /// the skip-worktree or the assume-unchanged bit).
     pub left: Vec<String>,
 }
 
@@ -2053,11 +2070,11 @@ async fn by_content_differences(
 /// The turn commit ([`commit_turn_as`]) stages with `git add -A` on the engine's own index, and that index decides by its cached stat
 /// data and its bits whether a file changed: an entry behind the assume-unchanged or the skip-worktree bit is not read, and an entry
 /// whose size and time still match a file edited in place reads as clean. Here the tree is read again in an index of agentd's own under
-/// `scratch`, agentd's root-owned data directory ([`by_content_differences`]). A file or a link that differs or is new is copied into the
-/// engine's index with `update-index --index-info`: a new entry, so no bit and no stat data of the old one stays. The staged set is then
-/// checked to be exactly those paths (otherwise the index is put back to HEAD's tree and nothing is committed), and they are committed as
-/// [`AGENT_AUTHOR`] with [`by_content_message`]. A path HEAD has that the tree lacks is not removed, and an entry of another kind is not
-/// touched: both are named in [`MissedEdits::left`]. With `state` the repository's settings are compared with it before the reading that
+/// `scratch`, agentd's root-owned data directory ([`by_content_differences`]). A file, a link or a submodule's commit (issue 1549) that
+/// differs or is new is copied into the engine's index with `update-index --index-info`: a new entry, so no bit and no stat data of the
+/// old one stays. The staged set is then checked to be exactly those paths (otherwise the index is put back to HEAD's tree and nothing is
+/// committed), and they are committed as [`AGENT_AUTHOR`] with [`by_content_message`]. A path HEAD has that the tree lacks is not
+/// removed: it is named in [`MissedEdits::left`]. With `state` the repository's settings are compared with it before the reading that
 /// applies clean filters and before the commit, as the turn commit does. A repository with no commit has nothing to compare with.
 pub async fn commit_missed_edits(
     wt: &Worktree,
@@ -2100,7 +2117,7 @@ pub async fn commit_missed_edits_except(
         .filter(|d| !except.contains(&d.path))
         .partition(|d| {
             matches!(d.status, b'M' | b'T' | b'A')
-                && matches!(d.mode.as_str(), "100644" | "100755" | "120000")
+                && matches!(d.mode.as_str(), "100644" | "100755" | "120000" | "160000")
                 && is_object_id(&d.object)
         });
     let mut found = MissedEdits {

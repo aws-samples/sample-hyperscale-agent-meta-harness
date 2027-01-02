@@ -27,7 +27,7 @@ env:
     CODEX_ACP_SHA256: a1c465ed2667750c1edf30dd459889bb975f7e011a48ea5f64463687ffe4a23b
     # The gate tool set's binaries: the linux arm64 build of the tools.lock uv pin, and gitleaks built from the source of the tools.lock version with the Go
     # toolchain of images/tools/gitleaks.lock. The build is reproducible, so its SHA-256 is a pin: a different value stops the build.
-    GITLEAKS_SHA256: c1e5d7312000dc63d44357fd290e5cd50d1ad2de071ca2f9fd2fd7e8df9944cd
+    GITLEAKS_SHA256: ec1b10cad875c3a9a9b9e12b939bca0afd4148f7630b4da6630f108f3ddb3100
     UV_URL: https://github.com/astral-sh/uv/releases/download/0.12.18/uv-aarch64-unknown-linux-musl.tar.gz
     UV_ARCHIVE_SHA256: 0796973fb3eea8095078c3d0659bd17a5f6789a71b8dd85caff2483178f78ac3
     UV_SHA256: d11e7511d3615551f82151ee865e24d6b4d9585ed7ac398c79b009c181f5502d
@@ -126,7 +126,7 @@ phases:
       - >-
         if [ "$LANG_FAMILY" = direct ]; then
         T="$REPO_URI:${IMAGE_TAG:-$SOURCE_SHA}"; L=/opt/harness/gate-tools/lang/bin;
-        docker run --rm --entrypoint $L/go "$T" version | grep -q 'go1.27.1 linux/arm64'
+        docker run --rm --entrypoint $L/go "$T" version | grep -q 'go1.27.5 linux/arm64'
         && docker run --rm --entrypoint $L/java "$T" -version 2>&1 | grep -q 'Corretto-21.0.12.12.1'
         && docker run --rm -e PATH=$L:/usr/local/bin:/usr/bin:/bin --entrypoint mvn "$T" -v | grep -q 'Apache Maven 3.9.16'
         && docker run --rm --entrypoint bash "$T" -c 'command -v curl >/dev/null && command -v unzip >/dev/null && command -v git >/dev/null && command -v cc >/dev/null && command -v ld >/dev/null && command -v diff >/dev/null && command -v patch >/dev/null && command -v jq >/dev/null && command -v openssl >/dev/null && command -v pip >/dev/null && ! test -e /opt/harness/gate-tools/lang/bin/golangci-lint && ! test -e /opt/harness/gate-tools/lang/bin/gradle && ! test -e /opt/harness/gate-tools/lang/bin/cargo-llvm-cov && ! ls /opt/harness/gate-tools/lang/rust/lib/rustlib/*/bin/llvm-profdata'

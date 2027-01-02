@@ -33,11 +33,11 @@ use ham_core::models::builtin_catalog;
 use harness_core::engine_profile::bundled_profile;
 use harness_protocol::common::{Engine, Transport};
 use harness_protocol::direct::{
-    DIRECT_AGENT_ID, DIRECT_TASK_ID, DIRECT_TURN, DirectInvocationRequest, DirectKind,
-    DirectModelSpec, DirectSlice, InputRef, MAX_DIRECT_BODY_BYTES, MAX_DIRECT_TIMEOUT_S,
-    MAX_SLICES, MAX_SNAPSHOT_EVERY_S, MIN_SNAPSHOT_EVERY_S, snapshot_every_s_ok,
-    validate_direct_invocation,
+    DIRECT_AGENT_ID, DIRECT_TASK_ID, DIRECT_TURN, DirectInvocationRequest, DirectKind, DirectSlice,
+    InputRef, MAX_DIRECT_BODY_BYTES, MAX_DIRECT_TIMEOUT_S, MAX_SLICES, MAX_SNAPSHOT_EVERY_S,
+    MIN_SNAPSHOT_EVERY_S, snapshot_every_s_ok, validate_direct_invocation,
 };
+use harness_protocol::envelope::Envelope;
 use harness_protocol::goal::{GoalPhase, GoalStatus};
 use harness_protocol::runtime::{InvocationAccepted, PackagesToken, RepoSource};
 use harness_protocol::store::{CredsBinding, ResumePath, TurnItem};
@@ -158,6 +158,15 @@ where
     if active {
         return Ok(());
     }
+    end_inactive(deps, run_id).await
+}
+
+/// Ends the session of a run that is no longer active; the error says so.
+async fn end_inactive<S, T, M, R, B, P>(deps: &Deps<S, T, M, R, B, P>, run_id: &str) -> Res<()>
+where
+    S: Store,
+    R: Sessions,
+{
     // The end is tried twice at once: the reaper of the discard may have finished already, and an aborted execution retries nothing.
     twice(|| end_session_first(deps, run_id)).await?;
     Err(RunSessionError::Invalid(format!(
@@ -558,12 +567,20 @@ where
             RunSessionError::Unavailable(format!("the Turn item of {run_id} is not readable"))
         })?;
     let started_ms = turn.started_at_ms.unwrap_or(now_ms);
+    // A later session announces itself through agentd's own new-session event.
+    let words = if n == 1 {
+        vec![
+            events::goal_active(run_id, started_ms),
+            events::session_started(run_id, started_ms, engine, &model, reads_back),
+        ]
+    } else {
+        Vec::new()
+    };
 
     // 4. a turn that was invoked is not invoked again
     if turn.invoked_at.is_some() && !moved {
-        if n == 1 {
-            announce(deps, run_id, started_ms, engine, &model, reads_back).await?;
-        }
+        // On a run that is over, the op that ended it ends the session: a delivered run may still make its report.
+        twice(|| announce(deps, run_id, true, &words)).await?;
         if n > 1 && plan.report_only {
             crate::messages::close_report_session(&deps.store, run_id).await;
         }
@@ -816,22 +833,14 @@ where
         tell_machine(deps, &run, text, started_ms).await;
     }
 
-    // 7. recorded: invoked, working, announced. Issue 654: the phase is written only while the run is active, the first write after the last
-    // read above: a discard that landed after that read is not marked green, and the session it would leave running is ended here.
+    // 7. recorded: invoked, working, announced. A repair session starts on `delivering` and turns it to `green`.
     twice(|| deps.store.mark_turn_invoked(run_id, DIRECT_AGENT_ID, n)).await?;
-    if !twice(|| deps.store.set_active_run_phase(run_id, GoalPhase::Green)).await? {
-        twice(|| end_session_first(deps, run_id)).await?;
-        return Err(RunSessionError::Invalid(format!(
-            "run {run_id} is no longer active; the session this attempt started was ended"
-        )));
-    }
-    if n == 1 {
-        twice(|| announce(deps, run_id, started_ms, engine, &model, reads_back)).await?;
+    if !twice(|| announce(deps, run_id, n == 1, &words)).await? {
+        end_inactive(deps, run_id).await?;
     }
     if n > 1 && plan.report_only {
         crate::messages::close_report_session(&deps.store, run_id).await;
     }
-    // A renewed session announces itself through agentd's own new-session event; the phase above says the run is working again.
     Ok(StartAck {
         runtime_session_id: session,
         qualifier,
@@ -1360,24 +1369,18 @@ where
     )))
 }
 
-/// Rows 2 and 3 of the event table: Cline is working (the caller has set the Run item's phase).
-async fn announce<S, T, M, R, B, P>(
+/// The run is working: the phase `green` with `words` (rows 2 and 3 of the event table, for the first session), in one write that holds only
+/// while the run is active. `false`: it ended meanwhile and is not told to be at
+/// work; a first attempt then ends the session it would leave running. With `keep_delivering` a stored `delivering` stays, which only the
+/// write can tell: the session may have ended by now, and the run delivers.
+async fn announce<S: Store, T, M, R, B, P>(
     deps: &Deps<S, T, M, R, B, P>,
     run_id: &str,
-    started_ms: u64,
-    engine: Engine,
-    model: &DirectModelSpec,
-    reads_back: bool,
-) -> Res<()>
-where
-    S: Store,
-{
+    keep_delivering: bool,
+    words: &[Envelope],
+) -> Res<bool> {
+    let keep = keep_delivering.then_some(GoalPhase::Delivering);
     deps.store
-        .put_event(&events::goal_active(run_id, started_ms))
-        .await?;
-    deps.store
-        .put_event(&events::session_started(
-            run_id, started_ms, engine, model, reads_back,
-        ))
+        .set_active_run_phase(run_id, GoalPhase::Green, keep, words)
         .await
 }

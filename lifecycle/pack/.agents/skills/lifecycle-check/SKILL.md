@@ -17,18 +17,18 @@ description: Check your own lifecycle records with the bundled script before you
    records it reads that folder and starts with LAYOUT records in <dir>; when both hold records it prints an ERROR line and exits 2. The paths below are the default ones:
    LC-1 research: .ham/research notes have question, sources, labelled findings and a decision (a heading inside a fenced code block counts for none)
    LC-2 context: .ham/context/INDEX.md rows the run added or changed have origin, date, sha256 and licence; hashes of files in the repository recompute
-   LC-3 red-first: red records exist, and a commit with tests only comes before the first code commit
+   LC-3 red-first: red records exist, and a commit with tests only, before the first code commit
    LC-4 tests-kept: no test deleted, no skip added, the number of assertions not lower; on the quick path the run's commits only (--base, else the reflog; NA with none).
      With a base the count may fall from your own peak when you remove assertions you added, never below the level at the base; the line names both.
      A skip call (skipTest(, pytest.skip(, t.Skip() whose message starts NOT RUN: is named, not failed, right after an added
      line that finds the tool missing (which(, command -v, LookPath()
-   LC-5 build-test: .ham/lifecycle/LOG.md is well formed, its last test run (not this script, the kit or a run noted (at BASE)) green and made after the last code commit
+   LC-5 build-test: .ham/lifecycle/LOG.md is well formed, its last test run (not this script, the kit or a run noted (at BASE)) green and made after the last code commit; no uncommitted code
    LC-6 loop: GOAL.md has the five labels and numbered checks with commands; BLOCKED: names what is missing
-   LC-7 delivery: AGENTS.md, README.md and the last commit message are in order
+   LC-7 delivery: AGENTS.md (build and test; your own unchanged one is fine), README.md (run), last commit (what, why, evidence)
    LC-8 order: research or context came before code; no secret-shaped string in the records; no cleanup on exit that removes more than a checked temp folder (in the records folder and in the scripts your own commits touched after the base, else the reflog's; with neither, the records folder only)
 3. Fix genuine defects in the work, commit, and run it again. Paste its last line into your closing message. A DOX-LINT line before it (a root that names scripts/dox_lint.py under Verification) is that lint's result, from the repository's own copy when there is one: it joins no check; fix what it names.
-4. Do not backfill a red record or a log line from memory, edit the script, or rewrite history to make a line pass. If a step
-   was missed and cannot be repeated, leave the line failing and say so in your closing message.
+4. Do not backfill a red record or a log line from memory, edit the script, or rewrite history to make a line pass. A `note:` fails
+   nothing: a missed order is named in your last message and is no blocker and no failed check.
 5. A pass shows that the records are in order. It does not show that the code is right: the checks of the goal card do that.
 
 # Scanner kit

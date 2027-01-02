@@ -27,7 +27,7 @@ import setup_runner_support as sup
 from setup_waits import GroupProcess, limit, wait_for
 
 RUST = "1.98.1"
-GO = "1.27.1"
+GO = "1.27.5"
 ZIG = "0.16.0"
 ZIGBUILD = "0.23.4"
 LAMBDA = "1.9.2"

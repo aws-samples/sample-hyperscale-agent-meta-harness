@@ -1021,11 +1021,10 @@ pub struct App {
     /// The Unix time of the run's first event and of its completion, read from the events (the header counts between them).
     run_started: Option<i64>,
     run_ended: Option<i64>,
-    /// The ids of the `turn.ended` events read, and how many of them the detail was asked for (the totals are as of that turn).
+    /// The ids of the `turn.ended` events read, and how many of them the detail was asked for (the totals are as of that turn); `None` before the
+    /// first page of a run, which is read together with its detail: only turns that end after it ask for the totals again.
     turn_ids: HashSet<String>,
-    turns_asked: usize,
-    /// The first page of a run is read together with its detail; only turns that end after it ask for the totals again.
-    first_pages: bool,
+    turns_asked: Option<usize>,
     /// The alerts for the Runs list: which runs waited at the last read. The first read only seeds it.
     alerts: Alerts,
     alerts_seeded: bool,
@@ -1213,6 +1212,8 @@ pub struct App {
     /// zip is not there or holds no report. Issue 864: those of a blocked run come from the stage, asked once; empty from the ask on, and for a
     /// run without a report.
     pub(crate) tests: Option<String>,
+    /// The failed reads of [`Effect::ReadTests`] since the run was opened.
+    tests_failed: u32,
     /// The word of the `Flow` row of the delivered zip, read once with the tests line; `None` while the zip is
     /// not there or records no flow.
     pub(crate) flow: Option<String>,
@@ -1337,8 +1338,7 @@ impl App {
             run_started: None,
             run_ended: None,
             turn_ids: HashSet::new(),
-            turns_asked: 0,
-            first_pages: true,
+            turns_asked: None,
             alerts: Alerts::new(),
             alerts_seeded: false,
             notify_on: false,
@@ -1421,6 +1421,7 @@ impl App {
             dashboard_error: None,
             download: DownloadState::None,
             tests: None,
+            tests_failed: 0,
             flow: None,
             check: None,
             clone: CloneState::None,
@@ -1902,6 +1903,9 @@ impl App {
             Mode::Browse
         };
         let changed = self.focused_run() != Some(run_id);
+        if std::mem::take(&mut self.tests_failed) > 2 {
+            self.tests = None;
+        }
         let mut answer_rows = vec![];
         if changed {
             self.keep_answer();
@@ -1949,8 +1953,7 @@ impl App {
             self.run_started = None;
             self.run_ended = None;
             self.turn_ids.clear();
-            self.turns_asked = 0;
-            self.first_pages = true;
+            self.turns_asked = None;
             self.refresh();
             // The wait for a full prompt belonged to the run that was on screen; the run now on screen leaves the earlier runs of the
             // history, and the one that was on screen joins them.
@@ -6711,16 +6714,13 @@ impl App {
                         effects.extend(self.runs_catch_up());
                         // The totals are as of the last turn that ended: a turn that ends after the first read asks for them again.
                         let turns = self.turn_ids.len();
-                        if self.first_pages {
-                            self.first_pages = false;
-                            self.turns_asked = turns;
-                        } else if turns > self.turns_asked {
-                            self.turns_asked = turns;
-                            if let Some(run_id) = self.focused_run() {
-                                effects.push(Effect::LoadDetail {
-                                    run_id: run_id.to_string(),
-                                });
-                            }
+                        let asked = self.turns_asked.replace(turns);
+                        if asked.is_some_and(|asked| turns > asked)
+                            && let Some(run_id) = self.focused_run()
+                        {
+                            effects.push(Effect::LoadDetail {
+                                run_id: run_id.to_string(),
+                            });
                         }
                         effects
                     }
@@ -7073,8 +7073,9 @@ impl App {
 
     fn tests_read(&mut self, run_id: &str, words: Option<String>) -> Vec<Effect> {
         if self.focused_run() == Some(run_id) {
-            // Issue 1541: after a failed read the next answer about the run asks again.
-            self.tests = words;
+            // Issue 1541: after a failed read the next answer about the run asks again, until three have failed or the person opens the run again.
+            self.tests_failed += u32::from(words.is_none());
+            self.tests = words.or_else(|| (self.tests_failed > 2).then(String::new));
         }
         vec![]
     }

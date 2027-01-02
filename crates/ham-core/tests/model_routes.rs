@@ -347,8 +347,8 @@ fn i898_claude_fable_5_2_and_the_gpt_6_2_models_are_measured_pairs() {
 }
 
 /// The lists the release ships for the other engine, id by id, beside the lists of the default engine above. Its rows have no
-/// second profile and it has no row of GLM 5.3. Every pair with a new model that these lists hold passed in the switch record, which moved
-/// the conversations through the pinned Cline, or later, for Claude Fable 5.2.
+/// second profile and it has no row of GLM 5.3. Every pair with a new model that these lists hold passed a measured switch. The switch
+/// record moved the conversations through the pinned Cline; the pairs with Claude Fable 5.2 were measured later.
 #[test]
 fn b862_the_lists_of_the_other_engine_are_those_of_the_design() {
     let catalog = builtin_catalog();

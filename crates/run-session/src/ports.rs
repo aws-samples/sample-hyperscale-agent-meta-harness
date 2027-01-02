@@ -220,16 +220,6 @@ pub trait Store: Send + Sync {
         from: &str,
         pin: &Pin,
     ) -> impl Future<Output = Res<Pin>> + Send;
-    /// Sets the Run item's `phase` (no version change, as the dispatcher's pin).
-    fn set_run_phase(&self, run_id: &str, phase: GoalPhase)
-    -> impl Future<Output = Res<()>> + Send;
-    /// Sets the Run item's `phase` only while the run is `active` (no version change); `false` when it is not, a discard that landed after the
-    /// caller's last read included.
-    fn set_active_run_phase(
-        &self,
-        run_id: &str,
-        phase: GoalPhase,
-    ) -> impl Future<Output = Res<bool>> + Send;
     /// Issue 1395: the reason of a run that waits at planning for CodeCommit (`Some`: `statusReason` is set) or that no longer waits
     /// (`None`: it is taken off), only while the run is `active`; no version moves. `false` when the run is not active.
     fn set_planning_wait(
@@ -333,11 +323,14 @@ pub trait Store: Send + Sync {
         run: &RunItem,
         event: &Envelope,
     ) -> impl Future<Output = Res<bool>> + Send;
-    /// Issue 1515: sets the phase `delivering` with `events` in one write, only while the run is `active` (no version change). `false` when it
-    /// is not: a run that is over is not told to be at work.
-    fn set_delivering(
+    /// Sets the Run item's `phase` with the `events` that say so in one write, only while the run is `active` (no version change). `false`
+    /// when it is not: nothing is written, so a run that is over is not told to be at work. A stored phase `keep`
+    /// stays: the `events` are written and the answer is `true` all the same.
+    fn set_active_run_phase(
         &self,
         run_id: &str,
+        phase: GoalPhase,
+        keep: Option<GoalPhase>,
         events: &[Envelope],
     ) -> impl Future<Output = Res<bool>> + Send;
     /// Writes one event item; the same id again is the same item.

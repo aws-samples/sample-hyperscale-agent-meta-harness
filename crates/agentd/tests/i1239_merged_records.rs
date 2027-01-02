@@ -517,3 +517,26 @@ async fn i1239_a_run_without_fetch_branch_gets_no_such_line() {
     assert!(!first.contains("lifecycle/runs/"), "{first}");
     assert!(!first.contains(MERGED_RECORDS_NAME), "{first}");
 }
+
+/// Issue 1549: a submodule below the records whose commit moved is such a change too, also when `.gitmodules` says `ignore = all`: the step
+/// takes the folder out, and the moved commit with it.
+#[test]
+fn i1549_the_step_refuses_while_a_submodule_below_the_records_moved() {
+    let dir = tempfile::tempdir().unwrap();
+    let (repo, _, _) = two_runs(dir.path(), "harness/01RUNOTHER", true);
+    let sub = repo.join(".ham/research/sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    git(&sub, &["init", "-q"]);
+    git(&sub, &["commit", "-q", "--allow-empty", "-m", "one"]);
+    write(
+        &repo,
+        ".gitmodules",
+        b"[submodule \"sub\"]\n\tpath = .ham/research/sub\n\turl = ./sub\n\tignore = all\n",
+    );
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "a submodule"]);
+    git(&sub, &["commit", "-q", "--allow-empty", "-m", "two"]);
+    let moved = git(&sub, &["rev-parse", "HEAD"]);
+    assert_eq!(run_step(&repo, "harness/01RUNOTHER").status.code(), Some(2));
+    assert_eq!(git(&sub, &["rev-parse", "HEAD"]), moved);
+}
